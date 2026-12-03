@@ -1,0 +1,266 @@
+package alert
+
+import (
+	"fmt"
+	"math"
+	"net/url"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/trick77/toolkit/notify"
+
+	"github.com/trick77/radar/internal/level"
+	"github.com/trick77/radar/internal/store"
+)
+
+// maxText caps a message's title and body together, in characters: Pushover takes 1024, the rest is headroom.
+const maxText = 1000
+
+// Caps for untrusted pieces of a message, in characters.
+const (
+	maxID      = 64
+	maxVersion = 64
+	maxLine    = 160
+)
+
+// titleSep separates a title's parts: a middot with an en space on each side.
+const titleSep = " · "
+
+// strength orders the triggers, strongest first.
+var strength = []string{level.TriggerCompromised, level.TriggerKEV, level.TriggerExploit, level.TriggerCritical,
+	level.TriggerEPSS, level.TriggerHigh}
+
+// strongTriggers push even on a finding already pushed at its level.
+var strongTriggers = map[string]bool{level.TriggerKEV: true, level.TriggerExploit: true,
+	level.TriggerCompromised: true}
+
+// triggerRank is a trigger's place in strength; an unknown trigger sorts last.
+func triggerRank(t string) int {
+	for i, s := range strength {
+		if s == t {
+			return i
+		}
+	}
+	return len(strength)
+}
+
+// reason words a trigger for a person.
+func reason(trigger string, sg store.Signal) string {
+	switch trigger {
+	case level.TriggerKEV:
+		return "exploited in the wild (CISA KEV)"
+	case level.TriggerExploit:
+		return "public exploit available"
+	case level.TriggerCritical:
+		return "critical severity"
+	case level.TriggerEPSS:
+		return "EPSS " + strconv.Itoa(int(math.Round(sg.EPSS*100))) + "%"
+	case level.TriggerHigh:
+		return "high severity"
+	case level.TriggerCompromised:
+		return "release reported as compromised"
+	}
+	return notify.Plain(trigger, maxID)
+}
+
+// reasons words triggers, joined by commas.
+func reasons(triggers []string, sg store.Signal) string {
+	out := make([]string, 0, len(triggers))
+	for _, t := range triggers {
+		out = append(out, reason(t, sg))
+	}
+	return strings.Join(out, ", ")
+}
+
+// runes counts the characters of s.
+func runes(s string) int { return utf8.RuneCountInString(s) }
+
+// clip shortens trusted text to max characters, ending in "…" when it was cut.
+func clip(s string, max int) string {
+	if max < 1 {
+		return ""
+	}
+	if runes(s) <= max {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:max-1]) + "…"
+}
+
+// findingInput is what a finding's push is made of.
+type findingInput struct {
+	finding store.Finding
+	product store.Product
+	vuln    store.Vuln
+	signal  store.Signal
+	// escalated lists the new triggers of a finding pushed before (or unmuted); nil on a first push.
+	escalated []string
+}
+
+// links is where a message points to: empty strings leave a link out.
+type links struct{ details, mute string }
+
+// findingLinks are the links of a finding's push; none without a public URL.
+func findingLinks(publicURL string, secret []byte, f store.Finding) links {
+	if publicURL == "" {
+		return links{}
+	}
+	return links{
+		details: publicURL + "/v/" + url.PathEscape(f.VulnID),
+		mute:    publicURL + "/m/" + Token(secret, f.ID),
+	}
+}
+
+// findingMessage is the title and body of a finding's push: at most maxText characters together; the summary is
+// clipped first, then the title, never a link.
+func findingMessage(in findingInput, l links) (title, body string) {
+	f := in.finding
+	prefix := "Patch soon: "
+	if f.Level == store.LevelNow {
+		prefix = "Patch now: "
+	}
+	title = prefix + in.product.Name + " " + f.Running + titleSep + notify.Plain(f.VulnID, maxID)
+
+	var rest []string
+	rest = append(rest, "Why: "+reasons(f.Triggers, in.signal))
+	affected := "Affected: " + f.Component + " " + notify.Plain(f.Version, maxVersion)
+	if f.Version != f.Running {
+		affected += " (running " + f.Running + ")"
+	}
+	rest = append(rest, affected)
+	if f.FixedIn != "" {
+		rest = append(rest, "Fix: upgrade to "+notify.Plain(f.FixedIn, maxVersion)+" or later")
+	} else {
+		rest = append(rest, "No fixed version known yet")
+	}
+	if f.Verdict == store.VerdictUnknown {
+		rest = append(rest, "Affectedness could not be verified")
+	}
+	if l.details != "" {
+		rest = append(rest, "Details: "+l.details)
+	}
+	if l.mute != "" {
+		rest = append(rest, "Mute: "+l.mute)
+	}
+	var head []string
+	if len(in.escalated) > 0 {
+		head = append(head, "Escalated: "+reasons(in.escalated, in.signal))
+	}
+
+	summary := in.vuln.Summary
+	if strings.TrimSpace(summary) == "" {
+		summary = in.vuln.Details
+	}
+	fixed := runes(title) + runes(strings.Join(append(head, rest...), "\n"))
+	// The summary takes what is left, its line break included.
+	if budget := maxText - fixed - 1; strings.TrimSpace(summary) != "" && budget > 0 {
+		head = append(head, notify.Plain(summary, budget))
+	}
+	body = strings.Join(append(head, rest...), "\n")
+	if over := runes(title) + runes(body) - maxText; over > 0 {
+		title = clip(title, runes(title)-over)
+	}
+	return title, body
+}
+
+// levelCounts counts open findings per level.
+type levelCounts struct{ now, soon, watch int }
+
+func (c *levelCounts) add(lvl string) {
+	switch lvl {
+	case store.LevelNow:
+		c.now++
+	case store.LevelSoon:
+		c.soon++
+	default:
+		c.watch++
+	}
+}
+
+func (c levelCounts) String() string {
+	return fmt.Sprintf("%d now, %d soon, %d watch", c.now, c.soon, c.watch)
+}
+
+// fitLines joins lines as a body that keeps title and body within maxText: lines that do not fit are dropped from
+// the end and counted in a last "…and n more" line.
+func fitLines(title string, lines []string) string {
+	budget := maxText - runes(title)
+	if all := strings.Join(lines, "\n"); runes(all) <= budget {
+		return all
+	}
+	for n := len(lines) - 1; n > 0; n-- {
+		s := strings.Join(lines[:n], "\n") + "\n" + fmt.Sprintf("…and %d more", len(lines)-n)
+		if runes(s) <= budget {
+			return s
+		}
+	}
+	return clip(fmt.Sprintf("…and %d more", len(lines)), budget)
+}
+
+// listedFinding is a finding as a summary lists it.
+type listedFinding struct {
+	finding store.Finding
+	summary string
+}
+
+// maxListed is how many `now` findings a baseline summary lists.
+const maxListed = 5
+
+// baselineMessage is a product's summary after its first ingest: the open findings per level and its first `now`
+// findings.
+func baselineMessage(prod store.Product, counts levelCounts, nowFindings []listedFinding) (title, body string) {
+	title = "Radar watches " + prod.Name
+	lines := []string{"Open findings: " + counts.String()}
+	if counts == (levelCounts{}) {
+		lines = []string{"No open findings."}
+	}
+	if len(nowFindings) > 0 {
+		lines = append(lines, "Patch now:")
+	}
+	for i, lf := range nowFindings {
+		if i == maxListed {
+			lines = append(lines, fmt.Sprintf("…and %d more", len(nowFindings)-maxListed))
+			break
+		}
+		lines = append(lines, listLine(lf))
+	}
+	return title, fitLines(title, lines)
+}
+
+// listLine is one finding of a list: its id and summary on one line.
+func listLine(lf listedFinding) string {
+	id := notify.Plain(lf.finding.VulnID, maxID)
+	if strings.TrimSpace(lf.summary) == "" {
+		return "- " + id
+	}
+	return "- " + id + " " + notify.Plain(lf.summary, max(1, maxLine-runes(id)-3))
+}
+
+// digestProduct is a product's line in the weekly digest.
+type digestProduct struct {
+	name   string
+	counts levelCounts
+}
+
+// digestFinding is a `now` finding in the weekly digest.
+type digestFinding struct {
+	vulnID, product, running string
+}
+
+// digestMessage is the weekly digest: open findings per level and per product, the `now` findings by name.
+func digestMessage(week string, total levelCounts, prods []digestProduct, nowFindings []digestFinding) (title,
+	body string) {
+	title = "Radar weekly digest" + titleSep + week
+	lines := []string{"Open findings: " + total.String()}
+	for _, p := range prods {
+		lines = append(lines, p.name+": "+p.counts.String())
+	}
+	if len(nowFindings) > 0 {
+		lines = append(lines, "Patch now:")
+	}
+	for _, df := range nowFindings {
+		lines = append(lines, "- "+notify.Plain(df.vulnID, maxID)+" on "+df.product+" "+df.running)
+	}
+	return title, fitLines(title, lines)
+}

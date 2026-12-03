@@ -14,7 +14,9 @@ import (
 	"github.com/trick77/ship/kit/logging"
 	"github.com/trick77/ship/kit/run"
 	"github.com/trick77/ship/kit/version"
+	"github.com/trick77/toolkit/notify"
 
+	"github.com/trick77/radar/internal/alert"
 	"github.com/trick77/radar/internal/config"
 	"github.com/trick77/radar/internal/httpapi"
 	"github.com/trick77/radar/internal/poll"
@@ -41,10 +43,46 @@ func main() {
 		slog.Error("fatal", logging.Err(err))
 		os.Exit(1)
 	}
+	if len(os.Args) > 1 && os.Args[1] == "notify-test" {
+		if err := notifyTest(log); err != nil {
+			log.Error("notify test failed", logging.Err(err))
+			os.Exit(1)
+		}
+		return
+	}
 	if err := serve(log); err != nil {
 		log.Error("fatal", logging.Err(err))
 		os.Exit(1)
 	}
+}
+
+// channels builds the notification channels; nil when none is configured. Errors never quote a URL.
+func channels(cfg config.Config) (alert.Sender, []string, error) {
+	if len(cfg.NotifyURLs) == 0 {
+		return nil, nil, nil
+	}
+	ch, err := notify.NewChannels(cfg.NotifyURLs)
+	if err != nil {
+		return nil, nil, fmt.Errorf("BACKEND_NOTIFY_URLS: %w", err)
+	}
+	return ch, ch.Labels(), nil
+}
+
+// notifyTest sends a test message through every configured channel.
+func notifyTest(log *slog.Logger) error {
+	cfg, err := config.Load(os.Getenv)
+	if err != nil {
+		return err
+	}
+	sender, labels, err := channels(cfg)
+	if err != nil {
+		return err
+	}
+	if err := alert.New(alert.Options{Sender: sender, Log: log}).Test(context.Background()); err != nil {
+		return err
+	}
+	log.Info("test message sent", "channels", labels)
+	return nil
 }
 
 func serve(log *slog.Logger) error {
@@ -72,22 +110,45 @@ func serve(log *slog.Logger) error {
 		return fmt.Errorf("sync watchlist: %w", err)
 	}
 	log.Info("watchlist synced", "products", len(wl.Products))
+	sender, labels, err := channels(cfg)
+	if err != nil {
+		return err
+	}
+	if sender == nil {
+		log.Info("no notification channel configured (BACKEND_NOTIFY_URLS): alerts are stored but not sent")
+	} else {
+		log.Info("notification channels", "channels", labels)
+	}
+	secret, err := alert.LoadSecret(cfg.MuteSecret, cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	alerter := alert.New(alert.Options{Store: st, Sender: sender, Log: log.With("component", "alert"),
+		PublicURL: cfg.PublicURL, Secret: secret})
 	// The poller ends with the run context; stop it before the store closes, also when the server fails to start.
 	var polling sync.WaitGroup
 	defer func() {
 		stop()
 		polling.Wait()
 	}()
+	events := httpapi.NewHub()
+	defer events.Close()
 	if cfg.Offline {
 		log.Info("offline: poller not started")
 	} else {
 		poller := poll.New(poll.Options{
-			Store:   st,
-			Sources: poll.NewSources(source.NewClient(nil), poll.SourceConfig{GitHubToken: cfg.GitHubToken, NVDKey: cfg.NVDKey}),
-			Log:     log.With("component", "poll"),
-			Fast:    cfg.PollFast,
-			Slow:    cfg.PollSlow,
-			Daily:   cfg.PollDaily,
+			Store:    st,
+			Sources:  poll.NewSources(source.NewClient(nil), poll.SourceConfig{GitHubToken: cfg.GitHubToken, NVDKey: cfg.NVDKey}),
+			Log:      log.With("component", "poll"),
+			Fast:     cfg.PollFast,
+			Slow:     cfg.PollSlow,
+			Daily:    cfg.PollDaily,
+			OnChange: events.Publish,
+			AfterPass: func(ctx context.Context) {
+				if err := alerter.Run(ctx); err != nil && ctx.Err() == nil {
+					log.Error("alerts", logging.Err(err))
+				}
+			},
 		})
 		polling.Go(func() {
 			if err := poller.Run(ctx); err != nil {
@@ -95,7 +156,10 @@ func serve(log *slog.Logger) error {
 			}
 		})
 	}
-	srv := httpx.NewServer(cfg.Addr, httpapi.New(log, web.Dist()))
+	srv := httpx.NewServer(cfg.Addr, httpapi.New(httpapi.Deps{Log: log, Dist: web.Dist(), Store: st, Secret: secret,
+		Events: events}))
+	// An open event stream is never idle: without this, shutdown would wait out its timeout.
+	srv.RegisterOnShutdown(events.Close)
 	log.Info("listening", "addr", cfg.Addr)
 	return httpx.Serve(ctx, srv, shutdownTimeout)
 }
