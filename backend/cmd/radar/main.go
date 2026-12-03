@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/trick77/ship/kit/httpx"
@@ -16,6 +17,8 @@ import (
 
 	"github.com/trick77/radar/internal/config"
 	"github.com/trick77/radar/internal/httpapi"
+	"github.com/trick77/radar/internal/poll"
+	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
 	"github.com/trick77/radar/internal/watch"
 	"github.com/trick77/radar/web"
@@ -69,6 +72,29 @@ func serve(log *slog.Logger) error {
 		return fmt.Errorf("sync watchlist: %w", err)
 	}
 	log.Info("watchlist synced", "products", len(wl.Products))
+	// The poller ends with the run context; stop it before the store closes, also when the server fails to start.
+	var polling sync.WaitGroup
+	defer func() {
+		stop()
+		polling.Wait()
+	}()
+	if cfg.Offline {
+		log.Info("offline: poller not started")
+	} else {
+		poller := poll.New(poll.Options{
+			Store:   st,
+			Sources: poll.NewSources(source.NewClient(nil), poll.SourceConfig{GitHubToken: cfg.GitHubToken, NVDKey: cfg.NVDKey}),
+			Log:     log.With("component", "poll"),
+			Fast:    cfg.PollFast,
+			Slow:    cfg.PollSlow,
+			Daily:   cfg.PollDaily,
+		})
+		polling.Go(func() {
+			if err := poller.Run(ctx); err != nil {
+				log.Error("poller stopped", logging.Err(err))
+			}
+		})
+	}
 	srv := httpx.NewServer(cfg.Addr, httpapi.New(log, web.Dist()))
 	log.Info("listening", "addr", cfg.Addr)
 	return httpx.Serve(ctx, srv, shutdownTimeout)

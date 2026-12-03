@@ -1,0 +1,512 @@
+package poll
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/trick77/radar/internal/source"
+	"github.com/trick77/radar/internal/source/signal"
+	"github.com/trick77/radar/internal/store"
+	"github.com/trick77/radar/internal/vercmp"
+)
+
+func TestReleases(t *testing.T) {
+	p := litellmProduct
+	p.Repo = ""
+	e := newEnv(t, p)
+	e.src.releases["litellm/litellm"] = []source.Release{{Version: "1.82.0"}}
+	e.run(t, e.p.PassFast)
+	if rel := e.activity(t, "release"); len(rel) != 0 {
+		t.Fatalf("release activity before the baseline = %+v", rel)
+	}
+	e.src.releases["litellm/litellm"] = []source.Release{{Version: "1.82.0"}, {Version: "1.83.7"},
+		{Version: "1.84.0rc1", Prerelease: true}}
+	e.run(t, e.p.PassFast)
+	rel := e.activity(t, "release")
+	if len(rel) != 1 || rel[0].Text != "LiteLLM 1.83.7 released" || rel[0].ProductID != "litellm" {
+		t.Fatalf("release activity = %+v", rel)
+	}
+	rs, err := e.st.Releases(ctx, "litellm", "litellm")
+	if err != nil || len(rs) != 3 {
+		t.Errorf("releases = %+v %v", rs, err)
+	}
+
+	e.src.relErr = errors.New("pypi down")
+	e.run(t, e.p.PassFast)
+	if st := e.state(t, "pypi"); st.ErrText != "pypi down" {
+		t.Errorf("pypi state = %+v", st)
+	}
+}
+
+func TestBootFailure(t *testing.T) {
+	e := newEnv(t, bootProduct)
+	e.src.bootErr = errors.New("bom: boot 3.4.0: status 404")
+	e.run(t, e.p.PassFast)
+	if st := e.state(t, SrcBOM); st.LastErr == nil {
+		t.Errorf("bom state = %+v", st)
+	}
+	// Unchanged versions are not written again.
+	e.src.bootErr = nil
+	e.src.boot["3.4.0"] = map[string]string{"spring-boot": "3.4.0"}
+	e.run(t, e.p.PassFast)
+	e.run(t, e.p.PassFast)
+	if cvs, err := e.st.ComponentVersions(ctx, "spring"); err != nil || len(cvs) != 1 {
+		t.Errorf("component versions = %+v %v", cvs, err)
+	}
+}
+
+// A jdk product's baseline waits for NVD; the NVD window starts 120 days back, then at the stored cursor.
+func TestNVD(t *testing.T) {
+	e := newEnv(t, javaProduct)
+	e.src.add("java", SrcOpenJDK)
+	nvdAdv := source.Advisory{Source: "nvd", ID: "CVE-2026-5", Severity: source.SeverityCritical,
+		Affected: []source.Affected{{Package: jdkPkg, Ranges: []vercmp.Range{{Introduced: "25", Fixed: "25.0.6"}}}}}
+	e.src.nvd["java"] = []source.Advisory{nvdAdv}
+
+	e.run(t, e.p.PassFast)
+	if e.product(t, "java").BaselineAt != nil {
+		t.Fatal("baseline before NVD")
+	}
+	e.run(t, e.p.PassSlow)
+	first := e.clk.Now()
+	if got := e.src.nvdSince["java"]; !got.Equal(first.Add(-120 * 24 * time.Hour)) {
+		t.Errorf("first NVD window from %v", got)
+	}
+	if e.product(t, "java").BaselineAt == nil {
+		t.Fatal("baseline not set after NVD")
+	}
+	f := one(t, e.findings(t, store.FindingQuery{}))
+	if f.VulnID != "CVE-2026-5" || !f.Baseline || f.Level != store.LevelNow {
+		t.Errorf("finding = %+v", f)
+	}
+	if st := e.state(t, SrcNVD); st.Cursor != first.Format(time.RFC3339) {
+		t.Errorf("nvd cursor = %q", st.Cursor)
+	}
+
+	e.src.advErr[SrcNVD] = errors.New("nvd: status 503")
+	e.run(t, e.p.PassSlow)
+	if got := e.src.nvdSince["java"]; !got.Equal(first) {
+		t.Errorf("second NVD window from %v, want %v", got, first)
+	}
+	if st := e.state(t, SrcNVD); st.Cursor != first.Format(time.RFC3339) || st.ErrText != "nvd: status 503" {
+		t.Errorf("nvd state after failure = %+v", st)
+	}
+}
+
+func TestExploitSignals(t *testing.T) {
+	p := litellmProduct
+	p.Repo = ""
+	e := newEnv(t, p)
+	e.src.add("litellm", SrcOSV,
+		pypiAdvisory("osv", "GHSA-aaaa-bbbb-cccc", []string{"CVE-2026-3"}, source.SeverityLow, vercmp.Range{Introduced: "1.0"}),
+		pypiAdvisory("osv", "CVE-2026-4", nil, source.SeverityLow, vercmp.Range{Introduced: "9.0"}))
+	e.run(t, e.p.PassFast)
+
+	e.src.kevErr = errors.New("kev down")
+	e.src.nuclei = map[string]string{"CVE-2026-3": "http/cves/2026/CVE-2026-3.yaml", "CVE-2026-4": "x.yaml"}
+	e.src.kev = nil
+	e.run(t, e.p.PassSlow)
+	f := one(t, e.findings(t, store.FindingQuery{}))
+	if f.Level != store.LevelNow || !slices.Equal(f.Triggers, []string{"exploit"}) {
+		t.Errorf("finding = %+v", f)
+	}
+	if ex := e.activity(t, "exploit"); len(ex) != 1 || ex[0].VulnID != "CVE-2026-3" {
+		t.Errorf("exploit activity = %+v (no activity for a vuln without an open finding)", ex)
+	}
+	if sg := e.signal(t, "CVE-2026-4"); sg.ExploitRef != "x.yaml" {
+		t.Errorf("signal without finding = %+v", sg)
+	}
+	if st := e.state(t, SrcKEV); st.ErrText != "kev down" {
+		t.Errorf("kev state = %+v", st)
+	}
+
+	// KEV without a date counts from now; both feeds down write nothing.
+	e.src.kevErr = nil
+	e.src.kev = map[string]signal.KEVEntry{"CVE-2026-3": {CVE: "CVE-2026-3"}}
+	e.run(t, e.p.PassSlow)
+	if sg := e.signal(t, "CVE-2026-3"); sg.KEVAdded == nil || !sg.KEVAdded.Equal(e.clk.Now()) {
+		t.Errorf("kev signal = %+v", sg)
+	}
+	e.src.kevErr, e.src.nucErr = errors.New("a"), errors.New("b")
+	e.run(t, e.p.PassSlow)
+}
+
+func TestEPSS(t *testing.T) {
+	p := litellmProduct
+	p.Repo = ""
+	e := newEnv(t, p)
+	e.run(t, e.p.PassDaily) // no CVEs yet: nothing asked
+
+	e.src.add("litellm", SrcOSV, pypiAdvisory("osv", "GHSA-aaaa-bbbb-cccc", []string{"CVE-2026-3", "CVE-2026-6"},
+		source.SeverityLow, vercmp.Range{Introduced: "1.0"}))
+	e.run(t, e.p.PassFast)
+	e.src.epss = map[string]signal.EPSSScore{"CVE-2026-3": {Score: 0.2, Percentile: 0.5}, "CVE-2026-6": {Score: 0.6, Percentile: 0.9}}
+	e.run(t, e.p.PassDaily)
+	sg := e.signal(t, "CVE-2026-3")
+	if sg.EPSS != 0.6 || sg.EPSSPercentile != 0.9 || sg.EPSSDate.IsZero() {
+		t.Errorf("signal = %+v", sg)
+	}
+	if f := one(t, e.findings(t, store.FindingQuery{})); !slices.Equal(f.Triggers, []string{"epss"}) {
+		t.Errorf("finding = %+v", f)
+	}
+	e.run(t, e.p.PassDaily) // unchanged: nothing written
+
+	e.src.epssErr = errors.New("epss down")
+	e.run(t, e.p.PassDaily)
+	if st := e.state(t, SrcEPSS); st.ErrText != "epss down" {
+		t.Errorf("epss state = %+v", st)
+	}
+	snaps, err := e.st.Snapshots(ctx, "litellm", "2026-12-01")
+	if err != nil || len(snaps) != 1 || snaps[0].Now != 1 {
+		t.Errorf("snapshots = %+v %v", snaps, err)
+	}
+}
+
+func TestRedHat(t *testing.T) {
+	p := litellmProduct
+	p.Repo = ""
+	e := newEnv(t, p)
+	var advs []source.Advisory
+	for _, id := range []string{"CVE-2026-10", "CVE-2026-11", "CVE-2026-12"} {
+		advs = append(advs, pypiAdvisory("osv", id, nil, source.SeverityLow, vercmp.Range{Introduced: "1.0"}))
+	}
+	e.src.add("litellm", SrcOSV, advs...)
+	e.run(t, e.p.PassFast)
+
+	e.src.redhat["CVE-2026-11"] = signal.RedHatRating{Severity: source.SeverityHigh, Score: 7.5}
+	e.run(t, e.p.PassDaily)
+	if !slices.Equal(e.src.rhCalls, []string{"CVE-2026-10", "CVE-2026-11", "CVE-2026-12"}) {
+		t.Errorf("calls = %v", e.src.rhCalls)
+	}
+	if f := one(t, e.findings(t, store.FindingQuery{VulnID: "CVE-2026-11"})); f.Level != store.LevelSoon {
+		t.Errorf("finding = %+v", f)
+	}
+	if sg := e.signal(t, "CVE-2026-10"); sg.RedHatChecked.IsZero() || sg.RedHatSeverity != source.SeverityNone {
+		t.Errorf("unknown to red hat = %+v", sg)
+	}
+
+	// Rate limited: the pass stops asking after the first answer.
+	e.src.rhCalls = nil
+	e.src.rhErr = &source.StatusError{URL: "https://access.redhat.com/x", Code: 429}
+	e.run(t, e.p.PassDaily)
+	if len(e.src.rhCalls) != 1 {
+		t.Errorf("calls when rate limited = %v", e.src.rhCalls)
+	}
+	// Another error: every vuln is still tried.
+	e.src.rhCalls = nil
+	e.src.rhErr = errors.New("boom")
+	e.run(t, e.p.PassDaily)
+	if len(e.src.rhCalls) != 3 {
+		t.Errorf("calls on errors = %v", e.src.rhCalls)
+	}
+}
+
+func TestRedHatBudget(t *testing.T) {
+	p := litellmProduct
+	p.Repo = ""
+	e := newEnv(t, p)
+	aliases := make([]string, maxRedHat+1)
+	for i := range aliases {
+		aliases[i] = fmt.Sprintf("CVE-2025-%d", 1000+i)
+	}
+	// A vuln whose CVE list exceeds the budget is not asked about.
+	e.src.add("litellm", SrcOSV, pypiAdvisory("osv", "GHSA-aaaa-bbbb-cccc", aliases, source.SeverityLow,
+		vercmp.Range{Introduced: "1.0"}))
+	e.run(t, e.p.PassFast)
+	e.run(t, e.p.PassDaily)
+	if len(e.src.rhCalls) != 0 {
+		t.Errorf("calls = %d", len(e.src.rhCalls))
+	}
+}
+
+func TestCycles(t *testing.T) {
+	e := newEnv(t, javaProduct, litellmProduct)
+	e.src.cycles["java"] = []source.Cycle{{Line: "25", LTS: true, EOLKnown: true, Latest: "25.0.5"}}
+	e.run(t, e.p.PassDaily)
+	cs, err := e.st.Cycles(ctx, "java")
+	if err != nil || len(cs) != 1 || cs[0].Line != "25" {
+		t.Errorf("cycles = %+v %v", cs, err)
+	}
+	if st := e.state(t, SrcEOL); st.LastOK == nil {
+		t.Errorf("eol state = %+v", st)
+	}
+	e.src.cycleErr = errors.New("eol down")
+	e.run(t, e.p.PassDaily)
+	if st := e.state(t, SrcEOL); st.ErrText != "eol down" {
+		t.Errorf("eol state = %+v", st)
+	}
+}
+
+func TestAdvisoryErrors(t *testing.T) {
+	p := litellmProduct
+	p.Repo = ""
+	e := newEnv(t, p)
+	e.src.plainErr = errors.New("no answer")
+	e.run(t, e.p.PassFast)
+	if st := e.state(t, SrcAdvisory); st.ErrText != "no answer" {
+		t.Errorf("state = %+v", st)
+	}
+	e.src.plainErr = nil
+	// An advisory the store refuses is skipped; the rest is stored.
+	e.src.add("litellm", SrcOSV, source.Advisory{Source: "osv"},
+		pypiAdvisory("osv", "CVE-2026-1", nil, source.SeverityLow, vercmp.Range{Introduced: "1.0"}))
+	e.run(t, e.p.PassFast)
+	one(t, e.findings(t, store.FindingQuery{}))
+}
+
+func TestSourceErrorsText(t *testing.T) {
+	e := &SourceErrors{Errs: map[string]error{"osv": errors.New("a"), "ghsa": errors.New("b")}}
+	if e.Error() != "ghsa: b; osv: a" {
+		t.Errorf("Error = %q", e.Error())
+	}
+}
+
+// fixtures maps a request path prefix to the adapter fixture served for it; the longest prefix wins.
+var fixtures = map[string]string{
+	"/osv/v1/query":                          "osv/testdata/osv-query-litellm.json",
+	"/gh/repos/":                             "ghsa/testdata/ghsa-litellm.json",
+	"/nvd/rest/json/cves/2.0":                "nvd/testdata/nvd-php-cpe.json",
+	"/jdk/groups/vulnerability/advisories/":  "openjdk/testdata/openjdk-advisories-index.html",
+	"/jdk/groups/vulnerability/advisories/2": "openjdk/testdata/openjdk-advisory-2026-11-17.html",
+	"/wpv/core/":                             "wpvuln/testdata/wpvuln-core-7.1.4.json",
+	"/wpv/plugin/":                           "wpvuln/testdata/wpvuln-plugin-elementor.json",
+	"/pypi/pypi/":                            "release/testdata/pypi-litellm.json",
+	"/maven/org/springframework/boot/spring-boot-dependencies/": "bom/testdata/boot-dependencies-3.4.0.pom",
+	"/maven/org/springframework/boot/spring-boot/":              "release/testdata/maven-spring-boot-metadata.xml",
+	"/adoptium/":                    "release/testdata/adoptium-25-versions.json",
+	"/php/":                         "release/testdata/php-active.json",
+	"/packagist/":                   "release/testdata/packagist-moodle.json",
+	"/wp/core/":                     "release/testdata/wp-version-check.json",
+	"/wp/plugins/":                  "release/testdata/wp-plugin-elementor.json",
+	"/eol/api/spring-boot.json":     "release/testdata/eol-spring-boot.json",
+	"/eol/api/eclipse-temurin.json": "release/testdata/eol-temurin.json",
+	"/eol/api/php.json":             "release/testdata/eol-php.json",
+	"/eol/api/wordpress.json":       "release/testdata/eol-wordpress.json",
+	"/eol/api/moodle.json":          "release/testdata/eol-moodle.json",
+	"/kev":                          "signal/testdata/kev.json",
+	"/epss":                         "signal/testdata/epss.json",
+	"/nuclei":                       "signal/testdata/nuclei-cves.json",
+	"/redhat/CVE-2021-44228.json":   "signal/testdata/redhat-java4shell.json",
+}
+
+func fixtureServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		best := ""
+		for prefix := range fixtures {
+			if strings.HasPrefix(r.URL.Path, prefix) && len(prefix) > len(best) {
+				best = prefix
+			}
+		}
+		if best == "" {
+			http.NotFound(w, r)
+			return
+		}
+		b, err := os.ReadFile(filepath.Join("..", "source", fixtures[best]))
+		if err != nil {
+			t.Error(err)
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write(b)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func realConfig(base string) SourceConfig {
+	return SourceConfig{
+		GitHubToken: "ghp_secret", NVDKey: "nvd-secret",
+		OSVURL: base + "/osv", GitHubURL: base + "/gh", NVDURL: base + "/nvd", OpenJDKURL: base + "/jdk",
+		WPVulnURL: base + "/wpv", PyPIURL: base + "/pypi", MavenURL: base + "/maven", PHPURL: base + "/php",
+		PackagistURL: base + "/packagist", WordPressURL: base + "/wp", AdoptiumURL: base + "/adoptium",
+		EOLURL: base + "/eol", KEVURL: base + "/kev", EPSSURL: base + "/epss", NucleiURL: base + "/nuclei",
+		RedHatURL: base + "/redhat",
+		Now:       func() time.Time { return time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC) },
+	}
+}
+
+func target(name, role string, running []string, pkgs ...source.PackageRef) Target {
+	return Target{Component: store.Component{Name: name, Role: role}, Packages: pkgs, Running: running}
+}
+
+func TestRealSources(t *testing.T) {
+	srv := fixtureServer(t)
+	s := NewSources(nil, realConfig(srv.URL))
+	since := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+
+	type call struct {
+		p     store.Product
+		comps []Target
+		since time.Time
+		want  []string // sources with at least one advisory
+	}
+	php := source.PackageRef{Ecosystem: "PHP", Name: "php"}
+	corretto := source.PackageRef{Ecosystem: "JDK", Name: "corretto-25"}
+	wpCore := source.PackageRef{Ecosystem: "WordPress", Name: "core"}
+	elementor := source.PackageRef{Ecosystem: "WordPress-plugin", Name: "elementor"}
+	moodle := source.PackageRef{Ecosystem: "Packagist", Name: "moodle/moodle"}
+	for name, c := range map[string]call{
+		"pypi": {store.Product{ID: "litellm", Kind: "pypi", Repo: "BerriAI/litellm"},
+			[]Target{target("litellm", store.RoleSelf, nil, litellmPkg)}, time.Time{}, []string{SrcOSV, SrcGHSA}},
+		"jdk": {store.Product{ID: "java", Kind: "jdk"},
+			[]Target{target("java", store.RoleSelf, nil, corretto)}, time.Time{}, []string{SrcOpenJDK}},
+		"php": {store.Product{ID: "php", Kind: "php"},
+			[]Target{target("php", store.RoleSelf, nil, php)}, time.Time{}, []string{SrcGHSA}},
+		"php nvd": {store.Product{ID: "php", Kind: "php"},
+			[]Target{target("php", store.RoleSelf, nil, php)}, since, []string{SrcNVD}},
+		"pypi nvd": {store.Product{ID: "litellm", Kind: "pypi"},
+			[]Target{target("litellm", store.RoleSelf, nil, litellmPkg)}, since, nil},
+		"wordpress": {store.Product{ID: "wp", Kind: "wordpress"},
+			[]Target{target("wp", store.RoleSelf, []string{"7.1.4"}, wpCore),
+				target("elementor", store.RolePlugin, []string{"7.1.4"}, elementor)}, time.Time{},
+			[]string{SrcGHSA, SrcWPVuln}},
+		"packagist": {store.Product{ID: "moodle", Kind: "packagist"},
+			[]Target{target("moodle", store.RoleSelf, nil, moodle)}, time.Time{}, nil},
+		"maven-boot": {store.Product{ID: "spring", Kind: "maven-boot"},
+			[]Target{target("tomcat", store.RoleManaged, nil, tomcatPkg)}, time.Time{}, nil},
+	} {
+		out, err := s.Advisories(ctx, c.p, c.comps, c.since)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		for _, src := range c.want {
+			if len(out[src]) == 0 {
+				t.Errorf("%s: no %s advisories: %v", name, src, out)
+			}
+		}
+		if name == "jdk" {
+			for _, a := range out[SrcOpenJDK] {
+				for _, af := range a.Affected {
+					if af.Package.Name == "temurin-25" {
+						t.Errorf("jdk: package not renamed: %+v", af.Package)
+					}
+				}
+			}
+		}
+	}
+
+	for name, c := range map[string]struct {
+		p    store.Product
+		t    Target
+		none bool
+	}{
+		"pypi":      {store.Product{ID: "litellm", Kind: "pypi"}, target("litellm", store.RoleSelf, nil, litellmPkg), false},
+		"boot":      {store.Product{ID: "spring", Kind: "maven-boot"}, target("spring-boot", store.RoleSelf, nil, tomcatPkg), false},
+		"managed":   {store.Product{ID: "spring", Kind: "maven-boot"}, target("tomcat", store.RoleManaged, nil, tomcatPkg), true},
+		"jdk":       {store.Product{ID: "java", Kind: "jdk"}, target("java", store.RoleSelf, nil, jdkPkg), false},
+		"php":       {store.Product{ID: "php", Kind: "php"}, target("php", store.RoleSelf, nil, php), false},
+		"packagist": {store.Product{ID: "moodle", Kind: "packagist"}, target("moodle", store.RoleSelf, nil, moodle), false},
+		"wp core":   {store.Product{ID: "wp", Kind: "wordpress"}, target("wp", store.RoleSelf, nil, wpCore), false},
+		"wp plugin": {store.Product{ID: "wp", Kind: "wordpress"}, target("elementor", store.RolePlugin, nil, elementor), false},
+		"unknown":   {store.Product{ID: "x", Kind: "other"}, target("x", store.RoleSelf, nil, php), true},
+		"no pkg":    {store.Product{ID: "x", Kind: "pypi"}, target("x", store.RoleSelf, nil), true},
+	} {
+		rs, err := s.Releases(ctx, c.p, c.t)
+		if err != nil || c.none != (len(rs) == 0) {
+			t.Errorf("releases %s = %d, %v", name, len(rs), err)
+		}
+	}
+	if _, err := s.Releases(ctx, store.Product{Kind: "jdk"}, target("j", store.RoleSelf, nil,
+		source.PackageRef{Ecosystem: "JDK", Name: "temurin"})); err == nil {
+		t.Error("jdk release without a major: no error")
+	}
+
+	for kind, want := range map[string]bool{"maven-boot": true, "jdk": true, "php": true, "wordpress": true, "pypi": false} {
+		cs, err := s.Cycles(ctx, store.Product{ID: kind, Kind: kind})
+		if err != nil || want != (len(cs) > 0) {
+			t.Errorf("cycles %s = %d, %v", kind, len(cs), err)
+		}
+	}
+	// moodle was remembered from the calls above.
+	if cs, err := s.Cycles(ctx, store.Product{ID: "moodle", Kind: "packagist"}); err != nil || len(cs) == 0 {
+		t.Errorf("moodle cycles = %d, %v", len(cs), err)
+	}
+	if cs, err := s.Cycles(ctx, store.Product{ID: "other", Kind: "packagist"}); err != nil || len(cs) != 0 {
+		t.Errorf("other packagist cycles = %d, %v", len(cs), err)
+	}
+
+	vs, err := s.BootVersions(ctx, "3.4.0", []Target{
+		target("spring-boot", store.RoleSelf, nil, source.PackageRef{Ecosystem: "Maven", Name: "org.springframework.boot:spring-boot"}),
+		target("spring-framework", store.RoleManaged, nil, source.PackageRef{Ecosystem: "Maven", Name: "org.springframework:spring-core"}),
+		target("tomcat", store.RoleManaged, nil, tomcatPkg),
+		target("unknown", store.RoleManaged, nil, source.PackageRef{Ecosystem: "Maven", Name: "x:y"}),
+	})
+	if err != nil || vs["spring-boot"] != "3.4.0" || vs["spring-framework"] == "" || vs["tomcat"] == "" || len(vs) != 3 {
+		t.Errorf("boot versions = %v, %v", vs, err)
+	}
+	if _, err := s.BootVersions(ctx, "", nil); err == nil {
+		t.Error("empty boot version: no error")
+	}
+
+	if kev, err := s.KEV(ctx); err != nil || len(kev) == 0 {
+		t.Errorf("kev = %d, %v", len(kev), err)
+	}
+	if ep, err := s.EPSS(ctx, []string{"CVE-2026-42208"}); err != nil || len(ep) == 0 {
+		t.Errorf("epss = %v, %v", ep, err)
+	}
+	if nu, err := s.Nuclei(ctx); err != nil || len(nu) == 0 {
+		t.Errorf("nuclei = %d, %v", len(nu), err)
+	}
+	if r, ok, err := s.RedHat(ctx, "CVE-2021-44228"); err != nil || !ok || r.Severity == source.SeverityNone {
+		t.Errorf("redhat = %+v %v %v", r, ok, err)
+	}
+}
+
+func TestRealSourcesFailures(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "down", http.StatusBadGateway)
+	}))
+	defer srv.Close()
+	s := NewSources(source.NewClient(nil), realConfig(srv.URL))
+	for _, p := range []store.Product{
+		{ID: "java", Kind: "jdk"}, {ID: "wp", Kind: "wordpress"}, {ID: "php", Kind: "php"},
+	} {
+		comps := []Target{target(p.ID, store.RoleSelf, []string{"1.0"}, source.PackageRef{Ecosystem: "JDK", Name: "temurin-25"}),
+			target("plug", store.RolePlugin, nil, source.PackageRef{Ecosystem: "WordPress-plugin", Name: "plug"})}
+		_, err := s.Advisories(ctx, p, comps, time.Time{})
+		var se *SourceErrors
+		if !errors.As(err, &se) || len(se.Errs) == 0 {
+			t.Errorf("%s: err = %v", p.ID, err)
+			continue
+		}
+		if strings.Contains(err.Error(), "secret") {
+			t.Errorf("%s: credential in %q", p.ID, err)
+		}
+	}
+	if _, err := s.KEV(ctx); err == nil {
+		t.Error("kev: no error")
+	}
+	if _, err := s.Nuclei(ctx); err == nil {
+		t.Error("nuclei: no error")
+	}
+	if _, err := s.EPSS(ctx, []string{"CVE-2026-1"}); err == nil {
+		t.Error("epss: no error")
+	}
+	if _, _, err := s.RedHat(ctx, "CVE-2026-1"); err == nil {
+		t.Error("redhat: no error")
+	}
+	if _, err := s.Cycles(ctx, store.Product{Kind: "php"}); err == nil {
+		t.Error("cycles: no error")
+	}
+}
+
+func TestScrub(t *testing.T) {
+	s := NewSources(nil, SourceConfig{GitHubToken: "ghp_tok", NVDKey: "nvdkey"}).(*realSources)
+	if err := s.scrub(errors.New("bad ghp_tok and nvdkey")); err.Error() != "bad [redacted] and [redacted]" {
+		t.Errorf("scrub = %q", err)
+	}
+	plain := errors.New("plain")
+	if got := s.scrub(plain); !errors.Is(got, plain) || s.scrub(nil) != nil {
+		t.Error("scrub changed a clean error")
+	}
+}

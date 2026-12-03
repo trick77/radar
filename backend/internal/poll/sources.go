@@ -1,0 +1,432 @@
+package poll
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/trick77/radar/internal/source"
+	"github.com/trick77/radar/internal/source/bom"
+	"github.com/trick77/radar/internal/source/ghsa"
+	"github.com/trick77/radar/internal/source/nvd"
+	"github.com/trick77/radar/internal/source/openjdk"
+	"github.com/trick77/radar/internal/source/osv"
+	"github.com/trick77/radar/internal/source/release"
+	"github.com/trick77/radar/internal/source/signal"
+	"github.com/trick77/radar/internal/source/wpvuln"
+	"github.com/trick77/radar/internal/store"
+	"github.com/trick77/radar/internal/watch"
+)
+
+// Advisory source names, as Sources.Advisories keys its answer and source_state stores them.
+const (
+	SrcOSV     = "osv"
+	SrcGHSA    = "ghsa"
+	SrcNVD     = "nvd"
+	SrcOpenJDK = "openjdk"
+	SrcWPVuln  = "wpvuln"
+)
+
+// Sources is everything the poller fetches; the real one wraps the adapters, tests use a fake.
+type Sources interface {
+	// Advisories fetches a product's advisories, keyed by source name ("osv", "ghsa", "nvd", "openjdk", "wpvuln").
+	// since zero asks the fast sources (osv, ghsa, openjdk, wpvuln); since set asks NVD for the CVEs modified from
+	// since on (jdk and php only). A source that failed is reported through the returned *SourceErrors, the others
+	// still count.
+	Advisories(ctx context.Context, p store.Product, comps []Target, since time.Time) (map[string][]source.Advisory, error)
+	// Releases lists the published versions of one component; nil, nil when no release source serves it.
+	Releases(ctx context.Context, p store.Product, t Target) ([]source.Release, error)
+	// Cycles lists a product's release lines; nil, nil when no cycle source serves it.
+	Cycles(ctx context.Context, p store.Product) ([]source.Cycle, error)
+	// BootVersions maps component name → version for one Spring Boot version.
+	BootVersions(ctx context.Context, bootVersion string, comps []Target) (map[string]string, error)
+	// KEV is the CISA catalogue keyed by CVE id.
+	KEV(ctx context.Context) (map[string]signal.KEVEntry, error)
+	// EPSS scores the given CVE ids; unknown ids are absent.
+	EPSS(ctx context.Context, cves []string) (map[string]signal.EPSSScore, error)
+	// Nuclei maps the CVE ids with a public nuclei template to the template's path.
+	Nuclei(ctx context.Context) (map[string]string, error)
+	// RedHat is Red Hat's rating of one CVE; ok is false when Red Hat does not know it.
+	RedHat(ctx context.Context, cve string) (signal.RedHatRating, bool, error)
+}
+
+// Target is one component with its package names.
+type Target struct {
+	Component store.Component
+	Packages  []source.PackageRef
+	// Running lists the product's running versions, for sources asked per version (WPVulnerability core).
+	Running []string
+}
+
+// SourceErrors carries per-source failures of one Advisories call.
+type SourceErrors struct{ Errs map[string]error }
+
+// Error lists the failed sources with their errors, by source name.
+func (e *SourceErrors) Error() string {
+	names := make([]string, 0, len(e.Errs))
+	for n := range e.Errs {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	parts := make([]string, 0, len(names))
+	for _, n := range names {
+		parts = append(parts, n+": "+e.Errs[n].Error())
+	}
+	return strings.Join(parts, "; ")
+}
+
+// SourceConfig configures the real Sources: credentials and every base URL ("" = the public default).
+type SourceConfig struct {
+	GitHubToken, NVDKey string
+
+	OSVURL, GitHubURL, NVDURL, OpenJDKURL, WPVulnURL                           string
+	PyPIURL, MavenURL, PHPURL, PackagistURL, WordPressURL, AdoptiumURL, EOLURL string
+	KEVURL, EPSSURL, NucleiURL, RedHatURL                                      string
+
+	// Now ends the NVD window; nil = the wall clock.
+	Now func() time.Time
+}
+
+// Defaults the real Sources applies.
+const (
+	// openJDKRecent is how many of the newest OpenJDK advisories a pass reads.
+	openJDKRecent = 6
+	// openJDKFirst caps the advisories read on a product's first pass (before its baseline).
+	openJDKFirst = 40
+	// bootArtifact is the Maven artifact whose versions are Spring Boot's releases.
+	bootArtifact   = "org.springframework.boot:spring-boot"
+	defaultPHPRepo = "php/php-src"
+	defaultWPRepo  = "WordPress/wordpress-develop"
+)
+
+// nvdCPE is the CPE prefix NVD is asked by, per product kind.
+var nvdCPE = map[string]string{
+	string(watch.KindJDK): "cpe:2.3:a:oracle:jdk",
+	string(watch.KindPHP): "cpe:2.3:a:php:php",
+}
+
+// eolProduct is the endoflife.date product of a kind; packagist is decided by package.
+var eolProduct = map[string]string{
+	string(watch.KindMavenBoot): "spring-boot",
+	string(watch.KindJDK):       "eclipse-temurin",
+	string(watch.KindPHP):       "php",
+	string(watch.KindWordPress): "wordpress",
+}
+
+// realSources serves Sources from the adapters.
+type realSources struct {
+	client  *source.Client
+	osv     osv.Client
+	ghsa    ghsa.Client
+	nvd     nvd.Client
+	openjdk openjdk.Client
+	wpvuln  wpvuln.Client
+	rel     release.Sources
+	sig     signal.Feeds
+	maven   string
+	secrets []string
+	now     func() time.Time
+
+	mu sync.Mutex
+	// selfPkg remembers each product's self package name from Advisories and Releases: Cycles gets the product
+	// alone and needs it for packagist.
+	selfPkg map[string]string
+}
+
+// NewSources builds the real Sources over c (nil = source.NewClient(nil)).
+func NewSources(c *source.Client, cfg SourceConfig) Sources {
+	if c == nil {
+		c = source.NewClient(nil)
+	}
+	now := cfg.Now
+	if now == nil {
+		now = time.Now
+	}
+	var secrets []string
+	for _, s := range []string{cfg.GitHubToken, cfg.NVDKey} {
+		if s != "" {
+			secrets = append(secrets, s)
+		}
+	}
+	return &realSources{
+		client:  c,
+		osv:     osv.Client{HTTP: c, BaseURL: cfg.OSVURL},
+		ghsa:    ghsa.Client{HTTP: c, BaseURL: cfg.GitHubURL, Token: cfg.GitHubToken},
+		nvd:     nvd.Client{HTTP: c, BaseURL: cfg.NVDURL, APIKey: cfg.NVDKey},
+		openjdk: openjdk.Client{HTTP: c, BaseURL: cfg.OpenJDKURL},
+		wpvuln:  wpvuln.Client{HTTP: c, BaseURL: cfg.WPVulnURL},
+		rel: release.Sources{Client: c, PyPIURL: cfg.PyPIURL, MavenURL: cfg.MavenURL, PHPURL: cfg.PHPURL,
+			PackagistURL: cfg.PackagistURL, WordPressURL: cfg.WordPressURL, AdoptiumURL: cfg.AdoptiumURL,
+			EOLURL: cfg.EOLURL},
+		sig: signal.Feeds{HTTP: c, KEVURL: cfg.KEVURL, EPSSURL: cfg.EPSSURL, NucleiURL: cfg.NucleiURL,
+			RedHatURL: cfg.RedHatURL},
+		maven:   cfg.MavenURL,
+		secrets: secrets,
+		now:     now,
+		selfPkg: map[string]string{},
+	}
+}
+
+// scrub keeps credentials out of an error's text; the adapters already drop query strings, this is the backstop.
+func (s *realSources) scrub(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	clean := msg
+	for _, sec := range s.secrets {
+		clean = strings.ReplaceAll(clean, sec, "[redacted]")
+	}
+	if clean == msg {
+		return err
+	}
+	return errors.New(clean)
+}
+
+// selfTarget is the product's self component and its first package.
+func selfTarget(comps []Target) (Target, source.PackageRef, bool) {
+	for _, t := range comps {
+		if t.Component.Role == store.RoleSelf && len(t.Packages) > 0 {
+			return t, t.Packages[0], true
+		}
+	}
+	return Target{}, source.PackageRef{}, false
+}
+
+// remember stores a product's self package name for Cycles.
+func (s *realSources) remember(productID string, pkg source.PackageRef) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.selfPkg[productID] = pkg.Name
+}
+
+// collector gathers one Advisories call's answers and failures.
+type collector struct {
+	out  map[string][]source.Advisory
+	errs map[string]error
+}
+
+func (c *collector) add(src string, as []source.Advisory, err error) {
+	if err != nil {
+		if c.errs[src] == nil {
+			c.errs[src] = err
+		}
+	}
+	c.out[src] = append(c.out[src], as...)
+}
+
+func (c *collector) result() (map[string][]source.Advisory, error) {
+	if len(c.errs) > 0 {
+		return c.out, &SourceErrors{Errs: c.errs}
+	}
+	return c.out, nil
+}
+
+// Advisories implements Sources.
+func (s *realSources) Advisories(ctx context.Context, p store.Product, comps []Target, since time.Time) (map[string][]source.Advisory, error) {
+	c := &collector{out: map[string][]source.Advisory{}, errs: map[string]error{}}
+	self, selfPkg, hasSelf := selfTarget(comps)
+	if hasSelf {
+		s.remember(p.ID, selfPkg)
+	}
+	if !since.IsZero() {
+		if cpe, ok := nvdCPE[p.Kind]; ok && hasSelf {
+			as, err := s.nvd.Modified(ctx, cpe, selfPkg, since, s.now())
+			c.add(SrcNVD, as, s.scrub(err))
+		}
+		return c.result()
+	}
+	switch watch.Kind(p.Kind) {
+	case watch.KindPyPI:
+		s.osvAll(ctx, c, comps)
+		if p.Repo != "" && hasSelf {
+			as, err := s.ghsa.Repo(ctx, p.Repo, selfPkg)
+			c.add(SrcGHSA, as, s.scrub(err))
+		}
+	case watch.KindMavenBoot, watch.KindPackagist:
+		s.osvAll(ctx, c, comps)
+	case watch.KindJDK:
+		if hasSelf {
+			s.openJDK(ctx, c, p, selfPkg)
+		}
+	case watch.KindPHP:
+		if hasSelf {
+			as, err := s.ghsa.Repo(ctx, repoOr(p.Repo, defaultPHPRepo), selfPkg)
+			c.add(SrcGHSA, as, s.scrub(err))
+		}
+	case watch.KindWordPress:
+		if hasSelf {
+			as, err := s.ghsa.Repo(ctx, repoOr(p.Repo, defaultWPRepo), selfPkg)
+			c.add(SrcGHSA, as, s.scrub(err))
+			for _, v := range self.Running {
+				as, err := s.wpvuln.Core(ctx, v)
+				c.add(SrcWPVuln, as, s.scrub(err))
+			}
+		}
+		for _, t := range comps {
+			if t.Component.Role != store.RolePlugin {
+				continue
+			}
+			for _, pkg := range t.Packages {
+				as, err := s.wpvuln.Plugin(ctx, pkg.Name)
+				c.add(SrcWPVuln, as, s.scrub(err))
+			}
+		}
+	}
+	return c.result()
+}
+
+func repoOr(repo, def string) string {
+	if repo == "" {
+		return def
+	}
+	return repo
+}
+
+// osvAll asks OSV for every package of every component.
+func (s *realSources) osvAll(ctx context.Context, c *collector, comps []Target) {
+	for _, t := range comps {
+		for _, pkg := range t.Packages {
+			as, err := s.osv.Package(ctx, pkg)
+			c.add(SrcOSV, as, s.scrub(err))
+		}
+	}
+}
+
+// openJDK reads the newest OpenJDK advisories (all of them, capped, before the product's baseline) and attributes
+// the Temurin package names to the product's distribution.
+func (s *realSources) openJDK(ctx context.Context, c *collector, p store.Product, pkg source.PackageRef) {
+	dates, err := s.openjdk.Index(ctx)
+	if err != nil {
+		c.add(SrcOpenJDK, nil, s.scrub(err))
+		return
+	}
+	n := openJDKRecent
+	if p.BaselineAt == nil {
+		n = openJDKFirst
+	}
+	dates = dates[:min(n, len(dates))]
+	prefix := pkg.Name[:strings.LastIndex(pkg.Name, "-")+1] // "temurin-" of "temurin-25"
+	for _, d := range dates {
+		as, err := s.openjdk.Advisory(ctx, d)
+		for i := range as {
+			for j := range as[i].Affected {
+				ref := &as[i].Affected[j].Package
+				if ref.Ecosystem == pkg.Ecosystem {
+					if major, ok := strings.CutPrefix(ref.Name, "temurin-"); ok {
+						ref.Name = prefix + major
+					}
+				}
+			}
+		}
+		c.add(SrcOpenJDK, as, s.scrub(err))
+	}
+}
+
+// Releases implements Sources.
+func (s *realSources) Releases(ctx context.Context, p store.Product, t Target) ([]source.Release, error) {
+	if len(t.Packages) == 0 {
+		return nil, nil
+	}
+	pkg := t.Packages[0]
+	if t.Component.Role == store.RoleSelf {
+		s.remember(p.ID, pkg)
+	}
+	var (
+		rs  []source.Release
+		err error
+	)
+	switch {
+	case t.Component.Role == store.RolePlugin:
+		rs, err = s.rel.WordPressPlugin(ctx, pkg.Name)
+	case t.Component.Role != store.RoleSelf:
+		return nil, nil
+	case p.Kind == string(watch.KindPyPI):
+		rs, err = s.rel.PyPI(ctx, pkg.Name)
+	case p.Kind == string(watch.KindMavenBoot):
+		rs, err = s.rel.Maven(ctx, bootArtifact)
+	case p.Kind == string(watch.KindJDK):
+		major, perr := strconv.Atoi(pkg.Name[strings.LastIndex(pkg.Name, "-")+1:])
+		if perr != nil {
+			return nil, fmt.Errorf("jdk package %q has no major", pkg.Name)
+		}
+		rs, err = s.rel.JDK(ctx, major)
+	case p.Kind == string(watch.KindPHP):
+		rs, err = s.rel.PHP(ctx)
+	case p.Kind == string(watch.KindPackagist):
+		rs, err = s.rel.Packagist(ctx, pkg.Name)
+	case p.Kind == string(watch.KindWordPress):
+		rs, err = s.rel.WordPressCore(ctx)
+	default:
+		return nil, nil
+	}
+	return rs, s.scrub(err)
+}
+
+// Cycles implements Sources.
+func (s *realSources) Cycles(ctx context.Context, p store.Product) ([]source.Cycle, error) {
+	name, ok := eolProduct[p.Kind]
+	if p.Kind == string(watch.KindPackagist) {
+		s.mu.Lock()
+		ok = s.selfPkg[p.ID] == "moodle/moodle"
+		s.mu.Unlock()
+		name = "moodle"
+	}
+	if !ok {
+		return nil, nil
+	}
+	cs, err := s.rel.Cycles(ctx, name)
+	return cs, s.scrub(err)
+}
+
+// BootVersions implements Sources: the self component is bootVersion, every other one the version of its first
+// package the BOM knows; a component the BOM knows nothing of is left out.
+func (s *realSources) BootVersions(ctx context.Context, bootVersion string, comps []Target) (map[string]string, error) {
+	m, err := bom.Fetch(ctx, s.client, s.maven, bootVersion)
+	if err != nil {
+		return nil, s.scrub(err)
+	}
+	out := map[string]string{}
+	for _, t := range comps {
+		if t.Component.Role == store.RoleSelf {
+			out[t.Component.Name] = bootVersion
+			continue
+		}
+		for _, pkg := range t.Packages {
+			if v, ok := bom.Version(m, m, pkg.Name); ok {
+				out[t.Component.Name] = v
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+// KEV implements Sources.
+func (s *realSources) KEV(ctx context.Context) (map[string]signal.KEVEntry, error) {
+	m, err := s.sig.KEV(ctx)
+	return m, s.scrub(err)
+}
+
+// EPSS implements Sources.
+func (s *realSources) EPSS(ctx context.Context, cves []string) (map[string]signal.EPSSScore, error) {
+	m, err := s.sig.EPSS(ctx, cves)
+	return m, s.scrub(err)
+}
+
+// Nuclei implements Sources.
+func (s *realSources) Nuclei(ctx context.Context) (map[string]string, error) {
+	m, err := s.sig.Nuclei(ctx)
+	return m, s.scrub(err)
+}
+
+// RedHat implements Sources.
+func (s *realSources) RedHat(ctx context.Context, cve string) (signal.RedHatRating, bool, error) {
+	r, ok, err := s.sig.RedHat(ctx, cve)
+	return r, ok, s.scrub(err)
+}
