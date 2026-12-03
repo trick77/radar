@@ -25,7 +25,7 @@ func TestReleases(t *testing.T) {
 	p.Repo = ""
 	e := newEnv(t, p)
 	e.src.releases["litellm/litellm"] = []source.Release{{Version: "1.82.0"}}
-	e.run(t, e.p.PassFast)
+	e.scan(t)
 	if rel := e.activity(t, "release"); len(rel) != 0 {
 		t.Fatalf("release activity before the baseline = %+v", rel)
 	}
@@ -65,7 +65,8 @@ func TestBootFailure(t *testing.T) {
 	}
 }
 
-// A jdk product's baseline waits for NVD; the NVD window starts 120 days back, then at the stored cursor.
+// A jdk product's baseline waits for NVD (and the signal feeds); the NVD window starts 120 days back, then at the
+// stored cursor.
 func TestNVD(t *testing.T) {
 	e := newEnv(t, javaProduct)
 	e.src.add("java", SrcOpenJDK)
@@ -82,8 +83,12 @@ func TestNVD(t *testing.T) {
 	if got := e.src.nvdSince["java"]; !got.Equal(first.Add(-120 * 24 * time.Hour)) {
 		t.Errorf("first NVD window from %v", got)
 	}
+	if e.product(t, "java").BaselineAt != nil {
+		t.Fatal("baseline before EPSS and Red Hat")
+	}
+	e.run(t, e.p.PassDaily)
 	if e.product(t, "java").BaselineAt == nil {
-		t.Fatal("baseline not set after NVD")
+		t.Fatal("baseline not set after the first complete scan")
 	}
 	f := one(t, e.findings(t, store.FindingQuery{}))
 	if f.VulnID != "CVE-2026-5" || !f.Baseline || f.Level != store.LevelNow {
@@ -110,7 +115,7 @@ func TestExploitSignals(t *testing.T) {
 	e.src.add("litellm", SrcOSV,
 		pypiAdvisory("osv", "GHSA-aaaa-bbbb-cccc", []string{"CVE-2026-3"}, source.SeverityLow, vercmp.Range{Introduced: "1.0"}),
 		pypiAdvisory("osv", "CVE-2026-4", nil, source.SeverityLow, vercmp.Range{Introduced: "9.0"}))
-	e.run(t, e.p.PassFast)
+	e.scan(t)
 
 	e.src.kevErr = errors.New("kev down")
 	e.src.nuclei = map[string]string{"CVE-2026-3": "http/cves/2026/CVE-2026-3.yaml", "CVE-2026-4": "x.yaml"}

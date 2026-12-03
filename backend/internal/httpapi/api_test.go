@@ -71,7 +71,8 @@ func TestOverview(t *testing.T) {
 		r83.LatestInLine != "8.3.31" || !r83.Behind {
 		t.Errorf("php 8.3 = %+v", r83)
 	}
-	if r81.Version != "8.1.2" || r81.Support != "eol" || r81.LatestInLine != "8.1.2" || r81.Behind ||
+	// Current in its line, but behind the newest release overall.
+	if r81.Version != "8.1.2" || r81.Support != "eol" || r81.LatestInLine != "8.1.2" || !r81.Behind ||
 		r81.Latest != "8.3.31" {
 		t.Errorf("php 8.1 = %+v", r81)
 	}

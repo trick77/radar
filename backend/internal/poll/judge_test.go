@@ -69,7 +69,7 @@ func TestWordPressPlugin(t *testing.T) {
 	plugin := source.PackageRef{Ecosystem: "WordPress-plugin", Name: "elementor"}
 	e.src.add("wp", SrcWPVuln, source.Advisory{Source: "wpvuln", ID: "CVE-2026-7", Severity: source.SeverityMedium,
 		Affected: []source.Affected{{Package: plugin, Ranges: []vercmp.Range{{Fixed: "3.30.0"}}}}})
-	e.run(t, e.p.PassFast)
+	e.scan(t)
 	if fs := e.findings(t, store.FindingQuery{}); len(fs) != 0 {
 		t.Fatalf("findings without a plugin release = %+v", fs)
 	}
@@ -101,5 +101,44 @@ func TestManagedWithoutVersion(t *testing.T) {
 	e.run(t, e.p.PassFast)
 	if fs := e.findings(t, store.FindingQuery{}); len(fs) != 0 {
 		t.Errorf("findings = %+v", fs)
+	}
+}
+
+// An OpenJDK range only says "last affected": the fix is the next stored release of the running line.
+func TestFixTargetFromLastAffected(t *testing.T) {
+	e := newEnv(t, javaProduct)
+	e.src.add("java", SrcOpenJDK, openjdkAdvisory("CVE-2026-114938", 8.1, "25.0.5.0.3"))
+	e.scan(t)
+	if f := one(t, e.findings(t, store.FindingQuery{})); f.FixedIn != "" {
+		t.Fatalf("fixed without releases = %q", f.FixedIn)
+	}
+	e.src.releases["java/java"] = []source.Release{{Version: "25.0.4"}, {Version: "25.0.5"}, {Version: "25.0.5.1"},
+		{Version: "25.0.6"}, {Version: "26-ea", Prerelease: true}}
+	e.run(t, e.p.PassFast)
+	if f := one(t, e.findings(t, store.FindingQuery{})); f.FixedIn != "25.0.5.1" || f.Verdict != store.VerdictAffected {
+		t.Errorf("finding = %+v", f)
+	}
+}
+
+func TestFixTarget(t *testing.T) {
+	rels := []store.Release{{Version: "25.0.6"}, {Version: "25.0.5.2", Yanked: true}, {Version: "25.0.5.1-ea", Prerelease: true},
+		{Version: "26.0.1"}, {Version: "25.0.5"}, {Version: "x"}}
+	if got := fixTarget(vercmp.JDK, rels, "25.0.5.0.3", "25.0.5"); got != "25.0.6" {
+		t.Errorf("fixTarget = %q", got)
+	}
+	if got := fixTarget(vercmp.JDK, rels, "25.0.6", "25.0.5"); got != "" {
+		t.Errorf("fixTarget beyond the line = %q", got)
+	}
+	if got := fixTarget(vercmp.JDK, rels, "25.0.5.0.3", "bad"); got != "" {
+		t.Errorf("fixTarget of a bad version = %q", got)
+	}
+	adv := source.Advisory{Affected: []source.Affected{
+		{Package: jdkPkg, Ranges: []vercmp.Range{{Introduced: "25", LastAffected: "25.0.5.0.3"},
+			{Introduced: "25", LastAffected: "25.0.7"}, {Introduced: "25", Fixed: "25.0.9", LastAffected: "25.0.8"},
+			{Introduced: "26", LastAffected: "26.0.2"}}},
+		{Package: litellmPkg, Ranges: []vercmp.Range{{LastAffected: "99"}}},
+	}}
+	if got := lastAffected(adv, jdkPkg, vercmp.JDK, "25.0.5"); got != "25.0.7" {
+		t.Errorf("lastAffected = %q", got)
 	}
 }

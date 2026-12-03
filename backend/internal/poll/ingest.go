@@ -186,21 +186,33 @@ func cvesByVuln(aliases map[string]string) map[string][]string {
 	return out
 }
 
-// openVulns is the set of vulns with an open finding.
-func (p *Poller) openVulns(ctx context.Context) (map[string]bool, error) {
+// openVulns is the set of vulns with an open finding; baselinedOnly counts only the findings of baselined products.
+func (p *Poller) openVulns(ctx context.Context, baselinedOnly bool) (map[string]bool, error) {
 	fs, err := p.o.Store.Findings(ctx, store.FindingQuery{})
 	if err != nil {
 		return nil, err
 	}
+	baselined := map[string]bool{}
+	if baselinedOnly {
+		prods, err := p.o.Store.Products(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, prod := range prods {
+			baselined[prod.ID] = prod.BaselineAt != nil
+		}
+	}
 	out := map[string]bool{}
 	for _, f := range fs {
-		out[f.VulnID] = true
+		if !baselinedOnly || baselined[f.ProductID] {
+			out[f.VulnID] = true
+		}
 	}
 	return out, nil
 }
 
 // ingestExploitSignals sets the KEV and public-exploit flags of every vuln with a CVE alias; a flag appearing on a
-// vuln with an open finding goes to the activity feed.
+// vuln with an open finding on a baselined product goes to the activity feed (before the baseline it is no news).
 func (p *Poller) ingestExploitSignals(ctx context.Context, ps *pass) error {
 	kev, err := p.o.Sources.KEV(ctx)
 	if err != nil {
@@ -223,7 +235,7 @@ func (p *Poller) ingestExploitSignals(ctx context.Context, ps *pass) error {
 	if err != nil {
 		return err
 	}
-	open, err := p.openVulns(ctx)
+	open, err := p.openVulns(ctx, true)
 	if err != nil {
 		return err
 	}
@@ -307,11 +319,16 @@ func (p *Poller) ingestNVD(ctx context.Context, ps *pass) error {
 	return nil
 }
 
-// ingestEPSS stores the EPSS score of every vuln with a CVE alias (the highest over its CVEs).
+// ingestEPSS stores the EPSS score of every vuln with a CVE alias (the highest over its CVEs). With no CVE to ask
+// about the feed counts as done.
 func (p *Poller) ingestEPSS(ctx context.Context, ps *pass) error {
 	aliases, err := p.o.Store.CVEAliases(ctx)
-	if err != nil || len(aliases) == 0 {
+	if err != nil {
 		return err
+	}
+	if len(aliases) == 0 {
+		ps.succeed(SrcEPSS)
+		return nil
 	}
 	scores, err := p.o.Sources.EPSS(ctx, slices.Sorted(maps.Keys(aliases)))
 	if err != nil {
@@ -357,9 +374,11 @@ func (p *Poller) ingestEPSS(ctx context.Context, ps *pass) error {
 }
 
 // ingestRedHat asks Red Hat about the CVEs of vulns with open findings, the vulns checked longest ago first, at most
-// maxRedHat lookups per pass. A vuln's rating is the highest over its CVEs.
+// maxRedHat lookups per pass. A vuln's rating is the highest over its CVEs. The pass counts as run for the baseline
+// whatever its lookups give: a failed lookup still leaves a Red Hat state behind.
 func (p *Poller) ingestRedHat(ctx context.Context, ps *pass) error {
-	open, err := p.openVulns(ctx)
+	ps.succeed(SrcRedHat)
+	open, err := p.openVulns(ctx, false)
 	if err != nil || len(open) == 0 {
 		return err
 	}
