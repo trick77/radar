@@ -1,6 +1,11 @@
 package store
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+
+	"github.com/trick77/radar/internal/source"
+)
 
 // Product is a tracked product as the watchlist last listed it.
 //
@@ -68,4 +73,202 @@ type SourceState struct {
 	LastErr *time.Time
 	ErrText string
 	Cursor  string
+}
+
+// Vuln is a vulnerability merged from all the source records that share one of its ids. Its columns are recomputed
+// from the records that are not withdrawn.
+//
+// Table: vuln
+type Vuln struct {
+	// ID is the canonical id: the lowest CVE id, else the lowest GHSA id, else the id it was created with.
+	ID        string
+	Summary   string
+	Details   string
+	Published time.Time
+	Modified  time.Time
+	// Severity is the highest of the records.
+	Severity   source.Severity
+	CVSSScore  float64
+	CVSSVector string
+	// CWEs is the union of the records' CWEs, sorted.
+	CWEs      []string
+	FirstSeen time.Time
+}
+
+// SourceRecord is one source's record of a vuln, as the source last answered.
+//
+// Table: source_record
+type SourceRecord struct {
+	Source     string
+	SourceID   string
+	VulnID     string
+	URL        string
+	Summary    string
+	Details    string
+	Severity   source.Severity
+	CVSSScore  float64
+	CVSSVector string
+	CWEs       []string
+	Aliases    []string
+	Published  time.Time
+	Modified   time.Time
+	Withdrawn  bool
+	Affected   []source.Affected
+	// Raw is the source's answer, verbatim.
+	Raw       json.RawMessage
+	FetchedAt time.Time
+}
+
+// Signal is what is known about a vuln being exploited: CISA KEV, EPSS, a public exploit and Red Hat's rating.
+//
+// Table: signal
+type Signal struct {
+	VulnID string
+	// KEVAdded is when CISA listed the vuln as known exploited; nil while it is not listed.
+	KEVAdded      *time.Time
+	KEVDue        time.Time
+	KEVRansomware bool
+	// EPSS and EPSSPercentile are known when EPSSDate is set; they are stored NULL otherwise.
+	EPSS           float64
+	EPSSPercentile float64
+	EPSSDate       time.Time
+	// ExploitRef is where a public exploit was seen (a nuclei template path); empty when none is known.
+	ExploitRef     string
+	RedHatSeverity source.Severity
+	RedHatScore    float64
+	RedHatChecked  time.Time
+	UpdatedAt      time.Time
+}
+
+// ComponentVersion is the version of a component a running product version carries.
+//
+// Table: component_version
+type ComponentVersion struct {
+	ProductID string
+	Component string
+	Running   string
+	Version   string
+}
+
+// Release is a published version of a product's component.
+//
+// Table: release
+type Release struct {
+	ProductID  string
+	Component  string
+	Version    string
+	Published  time.Time
+	Prerelease bool
+	Yanked     bool
+	FirstSeen  time.Time
+}
+
+// Cycle is a product's release line and its support window.
+//
+// Table: cycle
+type Cycle struct {
+	ProductID string
+	Line      string
+	Released  time.Time
+	EOL       time.Time
+	// EOLKnown is false while the end of life is not decided.
+	EOLKnown bool
+	Latest   string
+	LTS      bool
+}
+
+// Finding is a vuln judged against a component of a running product version.
+//
+// Table: finding
+type Finding struct {
+	ID        int64
+	VulnID    string
+	ProductID string
+	// Component is the component's name, not its row id: component rows are replaced when the watchlist changes.
+	Component string
+	// Running is the product version in use, Version the component version that was judged.
+	Running string
+	Version string
+	// Verdict is VerdictAffected or VerdictUnknown.
+	Verdict string
+	FixedIn string
+	// Level is LevelNow, LevelSoon or LevelWatch; Triggers say why.
+	Level    string
+	Triggers []string
+	// Baseline marks a finding of the product's first ingest.
+	Baseline  bool
+	FirstSeen time.Time
+	LastSeen  time.Time
+	// ResolvedAt is when the finding stopped applying; nil while it is open.
+	ResolvedAt *time.Time
+}
+
+// Alert is a push notification, queued until it is sent.
+//
+// Table: alert
+type Alert struct {
+	ID int64
+	// FindingID is 0 for a product-level alert (baseline summary, digest).
+	FindingID int64
+	ProductID string
+	// Dedup keeps an alert from being queued twice: "f<finding id>:<trigger>", "baseline:<product>",
+	// "digest:<iso week>".
+	Dedup     string
+	Level     string
+	Title     string
+	Body      string
+	CreatedAt time.Time
+	// SentAt is nil while the alert is pending.
+	SentAt    *time.Time
+	Attempts  int
+	LastError string
+}
+
+// Mute silences a finding until its level rises above the one it was muted at.
+//
+// Table: mute
+type Mute struct {
+	FindingID int64
+	MutedAt   time.Time
+	Level     string
+	Note      string
+}
+
+// Activity is one entry of the activity feed.
+//
+// Table: activity
+type Activity struct {
+	ID int64
+	At time.Time
+	// Kind is finding-new, finding-resolved, level-up, kev, exploit, release, alert-sent, alert-failed, muted,
+	// unmuted or source-error.
+	Kind      string
+	ProductID string
+	VulnID    string
+	Text      string
+}
+
+// Snapshot counts a product's open findings per level on one day.
+//
+// Table: snapshot
+type Snapshot struct {
+	// Day is the UTC date, 2006-01-02.
+	Day       string
+	ProductID string
+	Now       int
+	Soon      int
+	Watch     int
+}
+
+// LLMOutput is a language model's text about a vuln, kept until its input (InputHash) changes.
+//
+// Table: llm_output
+type LLMOutput struct {
+	VulnID string
+	// Kind is "plain" or "needs".
+	Kind      string
+	Model     string
+	InputHash string
+	Output    string
+	CreatedAt time.Time
 }

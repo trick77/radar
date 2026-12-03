@@ -2,7 +2,54 @@
 
 # Database schema
 
-5 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+18 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+
+## activity
+
+Go types:
+
+- `store.Activity` (internal/store): Activity is one entry of the activity feed.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | INTEGER | no |  | 1 |
+| `at` | INTEGER | no |  |  |
+| `kind` | TEXT | no |  |  |
+| `product_id` | TEXT | no | `''` |  |
+| `vuln_id` | TEXT | no | `''` |  |
+| `text` | TEXT | no |  |  |
+
+Indexes:
+
+- `activity_at` (`at`)
+
+## alert
+
+Go types:
+
+- `store.Alert` (internal/store): Alert is a push notification, queued until it is sent.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | INTEGER | no |  | 1 |
+| `finding_id` | INTEGER | yes |  |  |
+| `product_id` | TEXT | no | `''` |  |
+| `dedup` | TEXT | no |  |  |
+| `level` | TEXT | no |  |  |
+| `title` | TEXT | no |  |  |
+| `body` | TEXT | no |  |  |
+| `created_at` | INTEGER | no |  |  |
+| `sent_at` | INTEGER | yes |  |  |
+| `attempts` | INTEGER | no | `0` |  |
+| `last_error` | TEXT | no | `''` |  |
+
+Foreign keys:
+
+- `finding_id` → `finding` (`id`), on delete CASCADE
+
+Indexes:
+
+- `sqlite_autoindex_alert_1` (`dedup`) unique
 
 ## component
 
@@ -45,6 +92,117 @@ Foreign keys:
 
 - `component_id` → `component` (`id`), on delete CASCADE
 
+## component_version
+
+Go types:
+
+- `store.ComponentVersion` (internal/store): ComponentVersion is the version of a component a running product version carries.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `product_id` | TEXT | no |  | 1 |
+| `component` | TEXT | no |  | 2 |
+| `running` | TEXT | no |  | 3 |
+| `version` | TEXT | no |  |  |
+
+Foreign keys:
+
+- `product_id` → `product` (`id`), on delete CASCADE
+
+## cycle
+
+Go types:
+
+- `store.Cycle` (internal/store): Cycle is a product's release line and its support window.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `product_id` | TEXT | no |  | 1 |
+| `line` | TEXT | no |  | 2 |
+| `released` | INTEGER | yes |  |  |
+| `eol` | INTEGER | yes |  |  |
+| `eol_known` | INTEGER | no | `0` |  |
+| `latest` | TEXT | no | `''` |  |
+| `lts` | INTEGER | no | `0` |  |
+
+Foreign keys:
+
+- `product_id` → `product` (`id`), on delete CASCADE
+
+## finding
+
+Go types:
+
+- `store.Finding` (internal/store): Finding is a vuln judged against a component of a running product version.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | INTEGER | no |  | 1 |
+| `vuln_id` | TEXT | no |  |  |
+| `product_id` | TEXT | no |  |  |
+| `component` | TEXT | no |  |  |
+| `running` | TEXT | no |  |  |
+| `version` | TEXT | no |  |  |
+| `verdict` | TEXT | no |  |  |
+| `fixed_in` | TEXT | no | `''` |  |
+| `level` | TEXT | no |  |  |
+| `triggers` | TEXT | no | `'[]'` |  |
+| `baseline` | INTEGER | no | `0` |  |
+| `first_seen` | INTEGER | no |  |  |
+| `last_seen` | INTEGER | no |  |  |
+| `resolved_at` | INTEGER | yes |  |  |
+
+Foreign keys:
+
+- `product_id` → `product` (`id`), on delete CASCADE
+- `vuln_id` → `vuln` (`id`), on delete CASCADE, on update CASCADE
+
+Indexes:
+
+- `finding_open` (`product_id`) where `resolved_at IS NULL`
+- `sqlite_autoindex_finding_1` (`vuln_id`, `product_id`, `component`, `running`) unique
+
+Checks:
+
+- `CHECK (verdict IN ('affected','unknown'))`
+- `CHECK (level IN ('now','soon','watch'))`
+
+## llm_output
+
+Go types:
+
+- `store.LLMOutput` (internal/store): LLMOutput is a language model's text about a vuln, kept until its input (InputHash) changes.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `vuln_id` | TEXT | no |  | 1 |
+| `kind` | TEXT | no |  | 2 |
+| `model` | TEXT | no |  |  |
+| `input_hash` | TEXT | no |  |  |
+| `output` | TEXT | no |  |  |
+| `created_at` | INTEGER | no |  |  |
+
+Foreign keys:
+
+- `vuln_id` → `vuln` (`id`), on delete CASCADE, on update CASCADE
+
+## mute
+
+Go types:
+
+- `store.Mute` (internal/store): Mute silences a finding until its level rises above the one it was muted at.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `finding_id` | INTEGER | no |  | 1 |
+| `muted_at` | INTEGER | no |  |  |
+| `level` | TEXT | no |  |  |
+| `note` | TEXT | no | `''` |  |
+
+Foreign keys:
+
+- `finding_id` → `finding` (`id`), on delete CASCADE
+
 ## product
 
 Go types:
@@ -62,6 +220,26 @@ Go types:
 | `position` | INTEGER | no |  |  |
 | `first_seen` | INTEGER | no |  |  |
 | `baseline_at` | INTEGER | yes |  |  |
+
+## release
+
+Go types:
+
+- `store.Release` (internal/store): Release is a published version of a product's component.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `product_id` | TEXT | no |  | 1 |
+| `component` | TEXT | no |  | 2 |
+| `version` | TEXT | no |  | 3 |
+| `published` | INTEGER | yes |  |  |
+| `prerelease` | INTEGER | no | `0` |  |
+| `yanked` | INTEGER | no | `0` |  |
+| `first_seen` | INTEGER | no |  |  |
+
+Foreign keys:
+
+- `product_id` → `product` (`id`), on delete CASCADE
 
 ## running_version
 
@@ -81,6 +259,83 @@ Foreign keys:
 
 - `product_id` → `product` (`id`), on delete CASCADE
 
+## signal
+
+Go types:
+
+- `store.Signal` (internal/store): Signal is what is known about a vuln being exploited: CISA KEV, EPSS, a public exploit and Red Hat's rating.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `vuln_id` | TEXT | no |  | 1 |
+| `kev_added` | INTEGER | yes |  |  |
+| `kev_due` | INTEGER | yes |  |  |
+| `kev_ransomware` | INTEGER | no | `0` |  |
+| `epss` | REAL | yes |  |  |
+| `epss_percentile` | REAL | yes |  |  |
+| `epss_date` | INTEGER | yes |  |  |
+| `exploit_ref` | TEXT | no | `''` |  |
+| `redhat_severity` | INTEGER | no | `0` |  |
+| `redhat_score` | REAL | no | `0` |  |
+| `redhat_checked` | INTEGER | yes |  |  |
+| `updated_at` | INTEGER | no |  |  |
+
+Foreign keys:
+
+- `vuln_id` → `vuln` (`id`), on delete CASCADE, on update CASCADE
+
+## snapshot
+
+Go types:
+
+- `store.Snapshot` (internal/store): Snapshot counts a product's open findings per level on one day.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `day` | TEXT | no |  | 1 |
+| `product_id` | TEXT | no |  | 2 |
+| `now` | INTEGER | no |  |  |
+| `soon` | INTEGER | no |  |  |
+| `watch` | INTEGER | no |  |  |
+
+Foreign keys:
+
+- `product_id` → `product` (`id`), on delete CASCADE
+
+## source_record
+
+Go types:
+
+- `store.SourceRecord` (internal/store): SourceRecord is one source's record of a vuln, as the source last answered.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `source` | TEXT | no |  | 1 |
+| `source_id` | TEXT | no |  | 2 |
+| `vuln_id` | TEXT | no |  |  |
+| `url` | TEXT | no | `''` |  |
+| `summary` | TEXT | no | `''` |  |
+| `details` | TEXT | no | `''` |  |
+| `severity` | INTEGER | no | `0` |  |
+| `cvss_score` | REAL | no | `0` |  |
+| `cvss_vector` | TEXT | no | `''` |  |
+| `cwes` | TEXT | no | `'[]'` |  |
+| `aliases` | TEXT | no | `'[]'` |  |
+| `published` | INTEGER | yes |  |  |
+| `modified` | INTEGER | yes |  |  |
+| `withdrawn` | INTEGER | no | `0` |  |
+| `affected` | TEXT | no | `'[]'` |  |
+| `raw` | TEXT | no | `''` |  |
+| `fetched_at` | INTEGER | no |  |  |
+
+Foreign keys:
+
+- `vuln_id` → `vuln` (`id`), on delete CASCADE, on update CASCADE
+
+Indexes:
+
+- `source_record_vuln` (`vuln_id`)
+
 ## source_state
 
 Go types:
@@ -95,10 +350,65 @@ Go types:
 | `err_text` | TEXT | no | `''` |  |
 | `cursor` | TEXT | no | `''` |  |
 
+## vuln
+
+Go types:
+
+- `store.Vuln` (internal/store): Vuln is a vulnerability merged from all the source records that share one of its ids. Its columns are recomputed from the records that are not withdrawn.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | TEXT | no |  | 1 |
+| `summary` | TEXT | no | `''` |  |
+| `details` | TEXT | no | `''` |  |
+| `published` | INTEGER | yes |  |  |
+| `modified` | INTEGER | yes |  |  |
+| `severity` | INTEGER | no | `0` |  |
+| `cvss_score` | REAL | no | `0` |  |
+| `cvss_vector` | TEXT | no | `''` |  |
+| `cwes` | TEXT | no | `'[]'` |  |
+| `first_seen` | INTEGER | no |  |  |
+
+## vuln_alias
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `alias` | TEXT | no |  | 1 |
+| `vuln_id` | TEXT | no |  |  |
+
+Foreign keys:
+
+- `vuln_id` → `vuln` (`id`), on delete CASCADE, on update CASCADE
+
+Indexes:
+
+- `vuln_alias_vuln` (`vuln_id`)
+
 ## Diagram
 
 ```mermaid
 erDiagram
+    activity {
+        INTEGER id PK
+        INTEGER at
+        TEXT kind
+        TEXT product_id
+        TEXT vuln_id
+        TEXT text
+    }
+    alert {
+        INTEGER id PK
+        INTEGER finding_id FK
+        TEXT product_id
+        TEXT dedup
+        TEXT level
+        TEXT title
+        TEXT body
+        INTEGER created_at
+        INTEGER sent_at
+        INTEGER attempts
+        TEXT last_error
+    }
     component {
         INTEGER id PK
         TEXT product_id FK
@@ -109,6 +419,51 @@ erDiagram
         INTEGER component_id PK, FK
         TEXT ecosystem PK
         TEXT name PK
+    }
+    component_version {
+        TEXT product_id PK, FK
+        TEXT component PK
+        TEXT running PK
+        TEXT version
+    }
+    cycle {
+        TEXT product_id PK, FK
+        TEXT line PK
+        INTEGER released
+        INTEGER eol
+        INTEGER eol_known
+        TEXT latest
+        INTEGER lts
+    }
+    finding {
+        INTEGER id PK
+        TEXT vuln_id FK
+        TEXT product_id FK
+        TEXT component
+        TEXT running
+        TEXT version
+        TEXT verdict
+        TEXT fixed_in
+        TEXT level
+        TEXT triggers
+        INTEGER baseline
+        INTEGER first_seen
+        INTEGER last_seen
+        INTEGER resolved_at
+    }
+    llm_output {
+        TEXT vuln_id PK, FK
+        TEXT kind PK
+        TEXT model
+        TEXT input_hash
+        TEXT output
+        INTEGER created_at
+    }
+    mute {
+        INTEGER finding_id PK, FK
+        INTEGER muted_at
+        TEXT level
+        TEXT note
     }
     product {
         TEXT id PK
@@ -121,12 +476,61 @@ erDiagram
         INTEGER first_seen
         INTEGER baseline_at
     }
+    release {
+        TEXT product_id PK, FK
+        TEXT component PK
+        TEXT version PK
+        INTEGER published
+        INTEGER prerelease
+        INTEGER yanked
+        INTEGER first_seen
+    }
     running_version {
         TEXT product_id PK, FK
         TEXT version PK
         TEXT source PK
         INTEGER hosts
         INTEGER since
+    }
+    signal {
+        TEXT vuln_id PK, FK
+        INTEGER kev_added
+        INTEGER kev_due
+        INTEGER kev_ransomware
+        REAL epss
+        REAL epss_percentile
+        INTEGER epss_date
+        TEXT exploit_ref
+        INTEGER redhat_severity
+        REAL redhat_score
+        INTEGER redhat_checked
+        INTEGER updated_at
+    }
+    snapshot {
+        TEXT day PK
+        TEXT product_id PK, FK
+        INTEGER now
+        INTEGER soon
+        INTEGER watch
+    }
+    source_record {
+        TEXT source PK
+        TEXT source_id PK
+        TEXT vuln_id FK
+        TEXT url
+        TEXT summary
+        TEXT details
+        INTEGER severity
+        REAL cvss_score
+        TEXT cvss_vector
+        TEXT cwes
+        TEXT aliases
+        INTEGER published
+        INTEGER modified
+        INTEGER withdrawn
+        TEXT affected
+        TEXT raw
+        INTEGER fetched_at
     }
     source_state {
         TEXT source PK
@@ -135,7 +539,35 @@ erDiagram
         TEXT err_text
         TEXT cursor
     }
+    vuln {
+        TEXT id PK
+        TEXT summary
+        TEXT details
+        INTEGER published
+        INTEGER modified
+        INTEGER severity
+        REAL cvss_score
+        TEXT cvss_vector
+        TEXT cwes
+        INTEGER first_seen
+    }
+    vuln_alias {
+        TEXT alias PK
+        TEXT vuln_id FK
+    }
+    alert }o--o| finding : "finding_id"
     component }o--|| product : "product_id"
     component_package }o--|| component : "component_id"
+    component_version }o--|| product : "product_id"
+    cycle }o--|| product : "product_id"
+    finding }o--|| product : "product_id"
+    finding }o--|| vuln : "vuln_id"
+    llm_output }o--|| vuln : "vuln_id"
+    mute |o--|| finding : "finding_id"
+    release }o--|| product : "product_id"
     running_version }o--|| product : "product_id"
+    signal |o--|| vuln : "vuln_id"
+    snapshot }o--|| product : "product_id"
+    source_record }o--|| vuln : "vuln_id"
+    vuln_alias }o--|| vuln : "vuln_id"
 ```
