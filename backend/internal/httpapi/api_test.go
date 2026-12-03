@@ -1,0 +1,424 @@
+package httpapi
+
+import (
+	"bufio"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/trick77/ship/kit/version"
+
+	"github.com/trick77/radar/internal/alert"
+	"github.com/trick77/radar/internal/store"
+)
+
+func TestOverview(t *testing.T) {
+	fx := newFixture(t)
+	var ov Overview
+	fx.getJSON(t, "/api/v1/overview", &ov)
+
+	if ov.GeneratedAt != "2026-12-02T12:00:00Z" || ov.Version != version.String() {
+		t.Errorf("generatedAt, version = %q, %q", ov.GeneratedAt, ov.Version)
+	}
+	if ov.Counts != (Counts{Now: 1, Soon: 1, Watch: 1}) {
+		t.Errorf("counts = %+v", ov.Counts)
+	}
+	var ids []string
+	for _, p := range ov.Products {
+		ids = append(ids, p.ID)
+	}
+	if !reflect.DeepEqual(ids, []string{"litellm", "boot", "php", "quiet"}) {
+		t.Fatalf("products = %v, want watchlist order", ids)
+	}
+
+	lite := ov.Products[0]
+	if lite.Level != "now" || lite.Counts != (Counts{Now: 1, Watch: 1}) || !lite.Baselined || lite.Icon != "llm" ||
+		lite.Note != "proxy" || lite.Kind != "pypi" {
+		t.Errorf("litellm = %+v", lite)
+	}
+	if lite.Newest == nil || *lite.Newest != (NewestFinding{VulnID: "CVE-2026-1111",
+		Summary: "SQL injection in the proxy", Level: "now", FirstSeen: "2026-11-30T12:00:00Z"}) {
+		t.Errorf("litellm newest = %+v", lite.Newest)
+	}
+	if len(lite.Running) != 1 || lite.Running[0].Support != "unknown" || lite.Running[0].Line != "1.98" ||
+		lite.Running[0].Since != "2026-10-01T00:00:00Z" || lite.Running[0].Hosts != 1 || lite.Running[0].Behind {
+		t.Errorf("litellm running = %+v", lite.Running)
+	}
+
+	boot := ov.Products[1]
+	if boot.Latest != "3.5.0" || str(boot.LatestAt) != "2026-05-20T00:00:00Z" || boot.Level != "soon" ||
+		boot.Baselined {
+		t.Errorf("boot = %+v", boot)
+	}
+	want := RunningRow{Version: "3.4.1", Line: "3.4", Hosts: 1, Since: "2026-10-01T00:00:00Z", Support: "unknown",
+		LatestInLine: "3.4.2", Latest: "3.5.0", Behind: true}
+	if len(boot.Running) != 1 || !reflect.DeepEqual(boot.Running[0], want) {
+		t.Errorf("boot running = %+v, want %+v", boot.Running, want)
+	}
+
+	php := ov.Products[2]
+	if php.Level != "clear" || php.Newest != nil || php.Counts != (Counts{}) || php.LatestAt != nil {
+		t.Errorf("php = %+v", php)
+	}
+	if len(php.Running) != 2 {
+		t.Fatalf("php running = %+v", php.Running)
+	}
+	r83, r81 := php.Running[0], php.Running[1]
+	if r83.Version != "8.3.30" || r83.Support != "ending" || str(r83.EOL) != "2027-01-01T12:00:00Z" ||
+		r83.LatestInLine != "8.3.31" || !r83.Behind {
+		t.Errorf("php 8.3 = %+v", r83)
+	}
+	if r81.Version != "8.1.2" || r81.Support != "eol" || r81.LatestInLine != "8.1.2" || r81.Behind ||
+		r81.Latest != "8.3.31" {
+		t.Errorf("php 8.1 = %+v", r81)
+	}
+
+	quiet := ov.Products[3]
+	if quiet.Running == nil || len(quiet.Running) != 0 || quiet.Latest != "" || quiet.Level != "clear" {
+		t.Errorf("quiet = %+v", quiet)
+	}
+
+	wantTrend := []TrendPoint{{Week: "2026-11-23", Now: 1, Soon: 1, Watch: 1}, {Week: "2026-11-30", Now: 1, Soon: 1,
+		Watch: 1}}
+	if !reflect.DeepEqual(ov.Trend, wantTrend) {
+		t.Errorf("trend = %+v, want %+v", ov.Trend, wantTrend)
+	}
+	if len(ov.Activity) != 2 || ov.Activity[0].Kind != "release" || ov.Activity[0].At != "2026-12-02T11:00:00Z" ||
+		ov.Activity[1].Text != "older" {
+		t.Errorf("activity = %+v", ov.Activity)
+	}
+	health := map[string]bool{}
+	for _, s := range ov.Sources {
+		health[s.Source] = s.Healthy
+	}
+	if !reflect.DeepEqual(health, map[string]bool{"ghsa": true, "nvd": false, "osv": true}) {
+		t.Errorf("sources = %+v", ov.Sources)
+	}
+	if s := ov.Sources[1]; s.Source != "nvd" || s.Error != "timeout" || str(s.LastErr) != "2026-12-02T10:00:00Z" ||
+		str(s.LastOK) != "2026-12-02T09:00:00Z" {
+		t.Errorf("nvd = %+v", s)
+	}
+}
+
+func findingIDs(rows []FindingRow) []int64 {
+	out := []int64{}
+	for _, r := range rows {
+		out = append(out, r.ID)
+	}
+	return out
+}
+
+func TestFindings(t *testing.T) {
+	fx := newFixture(t)
+	var all FindingList
+	fx.getJSON(t, "/api/v1/findings", &all)
+	if got, want := findingIDs(all.Findings), []int64{fx.f1.ID, fx.f3.ID, fx.f2.ID}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("order = %v, want %v (level, then newest)", got, want)
+	}
+	f1 := all.Findings[0]
+	wantSignals := Signals{Severity: "critical", KEV: true, Exploit: true, RedHat: "critical"}
+	gotSignals := f1.Signals
+	cvss, epss, kevAdded := gotSignals.CVSS, gotSignals.EPSS, gotSignals.KEVAdded
+	gotSignals.CVSS, gotSignals.EPSS, gotSignals.KEVAdded = nil, nil, nil
+	if gotSignals != wantSignals || cvss == nil || *cvss != 9.8 || epss == nil || *epss != 0.7 ||
+		str(kevAdded) != "2026-11-29T12:00:00Z" {
+		t.Errorf("f1 signals = %+v (cvss %v epss %v kev %v)", f1.Signals, cvss, epss, str(kevAdded))
+	}
+	if f1.VulnID != "CVE-2026-1111" || f1.ProductName != "LiteLLM" || f1.Needs != "Patch the proxy" ||
+		f1.FixedIn != "1.99.0" || f1.Verdict != "affected" || f1.ResolvedAt != nil || f1.Muted ||
+		!reflect.DeepEqual(f1.Triggers, []string{"kev", "critical"}) || f1.FirstSeen != "2026-11-30T12:00:00Z" {
+		t.Errorf("f1 = %+v", f1)
+	}
+	f2 := all.Findings[2]
+	if f2.Signals.CVSS != nil || f2.Signals.EPSS != nil || f2.Signals.KEVAdded != nil || f2.Signals.RedHat != "none" ||
+		f2.Signals.Severity != "medium" || f2.Needs != "" || f2.Triggers == nil {
+		t.Errorf("f2 = %+v", f2)
+	}
+
+	for _, c := range []struct {
+		query string
+		want  []int64
+	}{
+		{"level=watch", []int64{fx.f2.ID}},
+		{"product=boot", []int64{fx.f3.ID}},
+		{"q=SPRING-core", []int64{fx.f3.ID}},          // summary
+		{"q=ghsa-aaaa", []int64{fx.f1.ID}},            // alias
+		{"q=litellm", []int64{fx.f1.ID, fx.f2.ID}},    // product name and component
+		{"q=pysec", []int64{fx.f2.ID}},                // vuln id
+		{"q=spring-framework", []int64{fx.f3.ID}},     // component
+		{"product=php", []int64{}},                    // resolved only
+		{"product=php&resolved=1", []int64{fx.f4.ID}}, // resolved included
+		{"resolved=1&level=watch", []int64{fx.f2.ID, fx.f4.ID}},
+		{"q=nothing-matches", []int64{}},
+	} {
+		var got FindingList
+		fx.getJSON(t, "/api/v1/findings?"+c.query, &got)
+		if ids := findingIDs(got.Findings); !reflect.DeepEqual(ids, c.want) {
+			t.Errorf("%s = %v, want %v", c.query, ids, c.want)
+		}
+	}
+	wantError(t, fx.do(http.MethodGet, "/api/v1/findings?level=urgent", nil), http.StatusBadRequest, "")
+}
+
+func TestProduct(t *testing.T) {
+	fx := newFixture(t)
+	var boot ProductDetail
+	fx.getJSON(t, "/api/v1/products/boot", &boot)
+	if boot.Product.ID != "boot" || len(boot.Findings) != 1 || boot.Findings[0].ID != fx.f3.ID ||
+		len(boot.Resolved) != 0 || boot.Resolved == nil {
+		t.Errorf("boot = %+v", boot)
+	}
+	wantComps := []ComponentRow{
+		{Name: "spring-boot", Role: "self", Packages: []string{"org.springframework.boot:spring-boot"},
+			Versions: []ComponentVersionRow{{Running: "3.4.1", Version: "3.4.1"}}},
+		{Name: "spring-framework", Role: "managed", Packages: []string{"org.springframework:spring-core"},
+			Versions: []ComponentVersionRow{{Running: "3.4.1", Version: "6.2.1"}}, Counts: Counts{Soon: 1}},
+	}
+	if !reflect.DeepEqual(boot.Components, wantComps) {
+		t.Errorf("components = %+v, want %+v", boot.Components, wantComps)
+	}
+	if !reflect.DeepEqual(boot.Lines, []LineRow{{Line: "3.4", Latest: "3.4.2", Support: "unknown", Running: true}}) {
+		t.Errorf("boot lines = %+v", boot.Lines)
+	}
+	wantTrend := []TrendPoint{{Week: "2026-11-23", Soon: 1}, {Week: "2026-11-30", Soon: 1}}
+	if !reflect.DeepEqual(boot.Trend, wantTrend) {
+		t.Errorf("boot trend = %+v", boot.Trend)
+	}
+
+	var php ProductDetail
+	fx.getJSON(t, "/api/v1/products/php", &php)
+	var lines []string
+	for _, l := range php.Lines {
+		lines = append(lines, l.Line+":"+l.Support+":"+l.Latest)
+	}
+	if want := []string{"8.4:supported:8.4.9", "8.3:ending:8.3.31", "8.2:supported:8.2.20", "8.1:eol:8.1.2"}; !reflect.DeepEqual(lines, want) {
+		t.Errorf("php lines = %v, want %v", lines, want)
+	}
+	if !php.Lines[1].Running || !php.Lines[1].LTS || php.Lines[0].Running || php.Lines[2].EOL != nil ||
+		str(php.Lines[3].EOL) != "2026-11-22T12:00:00Z" {
+		t.Errorf("php line flags = %+v", php.Lines)
+	}
+	if len(php.Findings) != 0 || len(php.Resolved) != 1 || str(php.Resolved[0].ResolvedAt) != "2026-12-02T11:00:00Z" {
+		t.Errorf("php findings = %+v resolved = %+v", php.Findings, php.Resolved)
+	}
+
+	wantError(t, fx.do(http.MethodGet, "/api/v1/products/nope", nil), http.StatusNotFound, "not found")
+}
+
+func TestVuln(t *testing.T) {
+	fx := newFixture(t)
+	var v VulnDetail
+	fx.getJSON(t, "/api/v1/vulns/ghsa-aaaa-bbbb-cccc", &v)
+	if v.ID != "CVE-2026-1111" || !reflect.DeepEqual(v.Aliases, []string{"GHSA-AAAA-BBBB-CCCC"}) ||
+		v.Summary != "SQL injection in the proxy" || v.Details != "Long text." ||
+		str(v.Published) != "2026-11-01T00:00:00Z" || !reflect.DeepEqual(v.CWEs, []string{"CWE-89"}) ||
+		v.Vector != "CVSS:3.1/AV:N" || v.Level != "now" || !reflect.DeepEqual(v.Triggers, []string{"kev", "critical"}) {
+		t.Errorf("vuln = %+v", v)
+	}
+	if v.Plain == nil || v.Plain.Text != "Attackers can read the database." || v.Needs == nil ||
+		v.Needs.Text != "Patch the proxy" || v.Needs.Model != "m1" || v.Needs.At != "2026-12-02T12:00:00Z" {
+		t.Errorf("plain, needs = %+v, %+v", v.Plain, v.Needs)
+	}
+	if len(v.Records) != 1 {
+		t.Fatalf("records = %+v", v.Records)
+	}
+	rec := v.Records[0]
+	wantAffected := []AffectedRow{{Ecosystem: "PyPI", Package: "litellm",
+		Ranges: []RangeRow{{Introduced: "0", Fixed: "1.99.0"}}, Versions: []string{}}}
+	if rec.Source != "osv" || rec.SourceID != "GHSA-aaaa-bbbb-cccc" || rec.Severity != "critical" ||
+		rec.CVSS == nil || *rec.CVSS != 9.8 || str(rec.Modified) != "2026-11-02T00:00:00Z" ||
+		!reflect.DeepEqual(rec.Affected, wantAffected) {
+		t.Errorf("record = %+v", rec)
+	}
+	if len(v.Findings) != 1 || v.Findings[0].ID != fx.f1.ID {
+		t.Errorf("findings = %+v", v.Findings)
+	}
+	var kinds []string
+	for _, e := range v.Timeline {
+		kinds = append(kinds, e.Kind+"@"+e.At)
+	}
+	wantTimeline := []string{"published@2026-11-01T00:00:00Z", "source@2026-11-02T00:00:00Z",
+		"kev@2026-11-29T12:00:00Z", "found@2026-11-30T12:00:00Z", "alert@2026-11-30T13:00:00Z"}
+	if !reflect.DeepEqual(kinds, wantTimeline) {
+		t.Errorf("timeline = %v, want %v", kinds, wantTimeline)
+	}
+
+	// The level comes from the open findings; the resolved one is listed too.
+	var c VulnDetail
+	fx.getJSON(t, "/api/v1/vulns/PYSEC-2026-1", &c)
+	if c.Level != "watch" || c.Plain != nil || c.Needs != nil || c.Published != nil || len(c.Findings) != 2 {
+		t.Errorf("PYSEC = %+v", c)
+	}
+	var b VulnDetail
+	fx.getJSON(t, "/api/v1/vulns/GHSA-xxxx-yyyy-zzzz", &b)
+	if b.Level != "soon" || b.Aliases == nil || b.CWEs == nil {
+		t.Errorf("GHSA-x = %+v", b)
+	}
+
+	wantError(t, fx.do(http.MethodGet, "/api/v1/vulns/CVE-1999-0001", nil), http.StatusNotFound, "not found")
+}
+
+func TestMute_roundTrip(t *testing.T) {
+	fx := newFixture(t)
+	changes, cancel, _ := fx.hub.h.Subscribe("")
+	defer cancel()
+	path := "/api/v1/mute/" + alert.Token(secret, fx.f1.ID)
+
+	var st MuteState
+	fx.getJSON(t, path, &st)
+	if st.Muted || st.MutedAt != nil || st.Finding.ID != fx.f1.ID || st.Finding.VulnID != "CVE-2026-1111" {
+		t.Errorf("before = %+v", st)
+	}
+
+	rec := fx.do(http.MethodPost, path, map[string]string{"action": "mute", "note": "  patched on Friday "})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("mute = %d %s", rec.Code, rec.Body.String())
+	}
+	decode(t, rec, &st)
+	if !st.Muted || str(st.MutedAt) != "2026-12-02T12:00:00Z" || st.Note != "patched on Friday" || !st.Finding.Muted {
+		t.Errorf("muted = %+v", st)
+	}
+	m, ok, err := fx.st.Mute(ctx, fx.f1.ID)
+	if err != nil || !ok || m.Level != store.LevelNow {
+		t.Errorf("stored mute = %+v %v %v", m, ok, err)
+	}
+	select {
+	case <-changes:
+	default:
+		t.Error("mute published no change")
+	}
+	acts, err := fx.st.RecentActivity(ctx, 1)
+	if err != nil || len(acts) != 1 || acts[0].Kind != "muted" ||
+		acts[0].Text != "CVE-2026-1111 muted in LiteLLM 1.98.4: patched on Friday" {
+		t.Errorf("activity = %+v %v", acts, err)
+	}
+
+	// The vuln's timeline shows the mute.
+	var v VulnDetail
+	fx.getJSON(t, "/api/v1/vulns/CVE-2026-1111", &v)
+	if last := v.Timeline[len(v.Timeline)-1]; last.Kind != "muted" || !strings.Contains(last.Text, "patched on Friday") {
+		t.Errorf("timeline end = %+v", last)
+	}
+
+	rec = fx.do(http.MethodPost, path, map[string]string{"action": "unmute"})
+	decode(t, rec, &st)
+	if rec.Code != http.StatusOK || st.Muted || st.MutedAt != nil {
+		t.Errorf("unmuted = %d %+v", rec.Code, st)
+	}
+	acts, _ = fx.st.RecentActivity(ctx, 1)
+	if len(acts) != 1 || acts[0].Kind != "unmuted" {
+		t.Errorf("activity = %+v", acts)
+	}
+	// Unmuting again changes nothing and writes no activity.
+	rec = fx.do(http.MethodPost, path, map[string]string{"action": "unmute"})
+	if rec.Code != http.StatusOK {
+		t.Errorf("second unmute = %d", rec.Code)
+	}
+	if acts, _ := fx.st.RecentActivity(ctx, 5); len(acts) != 4 {
+		t.Errorf("activity entries = %d, want 4", len(acts))
+	}
+}
+
+func TestMute_refusals(t *testing.T) {
+	fx := newFixture(t)
+	good := "/api/v1/mute/" + alert.Token(secret, fx.f1.ID)
+	for _, token := range []string{
+		"nope",
+		alert.Token([]byte("other-secret"), fx.f1.ID),
+		alert.Token(secret, 9999), // well signed, no such finding
+	} {
+		wantError(t, fx.do(http.MethodGet, "/api/v1/mute/"+token, nil), http.StatusNotFound, "not found")
+		wantError(t, fx.do(http.MethodPost, "/api/v1/mute/"+token, map[string]string{"action": "mute"}),
+			http.StatusNotFound, "not found")
+	}
+	wantError(t, fx.do(http.MethodPost, "/api/v1/mute/"+alert.Token(secret, fx.f2.ID),
+		map[string]string{"action": "mute"}), http.StatusConflict, "finding was never alerted")
+	wantError(t, fx.do(http.MethodPost, good, map[string]string{"action": "snooze"}), http.StatusBadRequest,
+		"action must be mute or unmute")
+	wantError(t, fx.do(http.MethodPost, good, map[string]string{"action": "mute", "note": strings.Repeat("ü", 501)}),
+		http.StatusBadRequest, "note is longer than 500 characters")
+	if rec := fx.do(http.MethodPost, good, map[string]string{"action": "mute", "note": strings.Repeat("ü", 500)}); rec.Code != http.StatusOK {
+		t.Errorf("500-character note = %d", rec.Code)
+	}
+	wantError(t, fx.do(http.MethodPost, good, "not an object"), http.StatusBadRequest, "")
+
+	// Without a secret no token is valid.
+	h := New(Deps{Log: quiet(), Dist: built, Store: fx.st})
+	req := httptest.NewRequest(http.MethodGet, good, nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	wantError(t, rec, http.StatusNotFound, "not found")
+}
+
+func TestRoutes_storeFailureIs500(t *testing.T) {
+	fx := newFixture(t)
+	token := alert.Token(secret, fx.f1.ID)
+	must(t, fx.st.Close())
+	for _, path := range []string{"/api/v1/overview", "/api/v1/findings", "/api/v1/products/boot",
+		"/api/v1/vulns/CVE-2026-1111", "/api/v1/mute/" + token} {
+		wantError(t, fx.do(http.MethodGet, path, nil), http.StatusInternalServerError, "internal error")
+	}
+	wantError(t, fx.do(http.MethodPost, "/api/v1/mute/"+token, map[string]string{"action": "mute"}),
+		http.StatusInternalServerError, "internal error")
+}
+
+func TestEvents(t *testing.T) {
+	fx := newFixture(t)
+	srv := httptest.NewServer(fx.h)
+	defer srv.Close()
+	resp, err := http.Get(srv.URL + "/api/v1/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("events = %d %q", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	if n := fx.hub.h.Len(); n != 1 {
+		t.Fatalf("subscriptions = %d, want 1", n)
+	}
+	fx.hub.Publish()
+	lines := make(chan string)
+	go func() {
+		sc := bufio.NewScanner(resp.Body)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		close(lines)
+	}()
+	var got []string
+	timeout := time.After(5 * time.Second)
+	for len(got) < 2 {
+		select {
+		case l, ok := <-lines:
+			if !ok {
+				t.Fatalf("stream ended after %v", got)
+			}
+			if l != "" {
+				got = append(got, l)
+			}
+		case <-timeout:
+			t.Fatalf("no change event, got %v", got)
+		}
+	}
+	if !reflect.DeepEqual(got, []string{"event: change", "data: {}"}) {
+		t.Errorf("event = %v", got)
+	}
+	// Closing the hub ends the stream.
+	fx.hub.Close()
+	for range lines {
+	}
+}
+
+func TestEvents_closedHubIs503(t *testing.T) {
+	fx := newFixture(t)
+	fx.hub.Close()
+	rec := fx.do(http.MethodGet, "/api/v1/events", nil)
+	wantError(t, rec, http.StatusServiceUnavailable, "too many event streams")
+	if rec.Header().Get("Retry-After") != "30" {
+		t.Errorf("Retry-After = %q", rec.Header().Get("Retry-After"))
+	}
+}
