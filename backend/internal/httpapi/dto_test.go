@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
 	"github.com/trick77/radar/internal/vercmp"
 )
@@ -134,5 +135,19 @@ func TestTimeline_kindsAndOrder(t *testing.T) {
 	}
 	if got := timeline(store.Vuln{}, nil, store.Signal{}, nil); got == nil {
 		t.Error("empty timeline is nil, want []")
+	}
+}
+
+// LiteLLM 1.98.4 is not in the release list; the newest release decides whether it is behind, and an older release
+// of its line is no upgrade.
+func TestRunningBehindLatest(t *testing.T) {
+	fx := newFixture(t)
+	_, err := fx.st.PutReleases(ctx, "litellm", "litellm", []source.Release{{Version: "1.98.1"}, {Version: "1.112.1"}}, now)
+	must(t, err)
+	var ov Overview
+	fx.getJSON(t, "/api/v1/overview", &ov)
+	r := ov.Products[0].Running[0]
+	if r.Version != "1.98.4" || !r.Behind || r.Latest != "1.112.1" || r.LatestInLine != "" {
+		t.Errorf("litellm running = %+v", r)
 	}
 }

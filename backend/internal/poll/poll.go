@@ -100,7 +100,8 @@ func New(o Options) *Poller {
 	return &Poller{o: o, fastOK: map[string]bool{}, slowOK: map[string]bool{}}
 }
 
-// Run does one full pass at once, then follows the intervals until ctx ends. Passes never overlap. A pass error is
+// Run does one full scan at once (fast → slow → daily; the daily pass's judge then sets the baselines, as the signal
+// feeds have all completed by then), then follows the intervals until ctx ends. Passes never overlap. A pass error is
 // logged; Run returns nil when ctx ends.
 func (p *Poller) Run(ctx context.Context) error {
 	p.logged(ctx, "fast", p.PassFast)

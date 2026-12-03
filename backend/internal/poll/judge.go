@@ -62,7 +62,8 @@ func (p *Poller) buildIndex(ctx context.Context) (recordIndex, error) {
 	return idx, nil
 }
 
-// judgeAll judges every product, then sets the baseline of each product whose advisory fetches all succeeded.
+// judgeAll judges every product, then sets the baseline of each product whose first complete scan is done: its
+// advisory fetches succeeded and every signal feed has completed once (signalsReady).
 func (p *Poller) judgeAll(ctx context.Context, ps *pass) error {
 	idx, err := p.buildIndex(ctx)
 	if err != nil {
@@ -72,11 +73,21 @@ func (p *Poller) judgeAll(ctx context.Context, ps *pass) error {
 	if err != nil {
 		return err
 	}
+	var ready, asked bool // signalsReady, asked once and only when a product waits for its baseline
 	for _, prod := range prods {
 		if err := p.judgeProduct(ctx, ps, idx, prod); err != nil {
 			return err
 		}
 		if prod.BaselineAt != nil || !p.fastOK[prod.ID] || needsNVD(prod.Kind) && !p.slowOK[prod.ID] {
+			continue
+		}
+		if !asked {
+			if ready, err = p.signalsReady(ctx, ps); err != nil {
+				return err
+			}
+			asked = true
+		}
+		if !ready {
 			continue
 		}
 		if err := p.o.Store.SetBaseline(ctx, prod.ID, ps.now); err != nil {
@@ -87,10 +98,31 @@ func (p *Poller) judgeAll(ctx context.Context, ps *pass) error {
 	return nil
 }
 
-// verdict is a vuln's judgement against one component version.
+// signalsReady reports whether every signal feed has completed once, counting this pass's successes that finish
+// has not stored yet: KEV, nuclei and EPSS have a success, and a Red Hat pass ran (whatever its lookups gave). Until
+// then a baseline would let the first signals arrive as news about every finding.
+func (p *Poller) signalsReady(ctx context.Context, ps *pass) (bool, error) {
+	for _, src := range []string{SrcKEV, SrcNuclei, SrcEPSS, SrcRedHat} {
+		if ps.ok[src] && (src == SrcRedHat || ps.failed[src] == nil) {
+			continue
+		}
+		st, err := p.o.Store.SourceState(ctx, src)
+		if err != nil {
+			return false, err
+		}
+		if st.LastOK == nil && (src != SrcRedHat || st.LastErr == nil) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// verdict is a vuln's judgement against one component version. last is the highest LastAffected bound of the
+// affected ranges that hold the version, for a fix target when no record names a fixed version.
 type verdict struct {
 	v     source.Verdict
 	fixed string
+	last  string
 }
 
 // findingKey identifies a finding within a product.
@@ -122,6 +154,7 @@ func (p *Poller) judgeProduct(ctx context.Context, ps *pass, idx recordIndex, pr
 	}
 	produced := map[findingKey]bool{}
 	for _, t := range targets {
+		var rels []store.Release // the component's releases, read when a fix target is needed
 		pluginVer := ""
 		if t.Component.Role == store.RolePlugin {
 			if pluginVer, err = p.latestRelease(ctx, prod.ID, t); err != nil {
@@ -147,7 +180,19 @@ func (p *Poller) judgeProduct(ctx context.Context, ps *pass, idx recordIndex, pr
 				key := findingKey{vulnID, t.Component.Name, run}
 				produced[key] = true
 				old, had := open[key]
-				if err := p.saveFinding(ctx, ps, prod, t, run, ver, vulnID, verdicts[vulnID], old, had); err != nil {
+				vd := verdicts[vulnID]
+				if vd.v == source.AffectedYes && vd.fixed == "" && vd.last != "" && len(t.Packages) > 0 {
+					// The source only says "last affected": the fix is the next release of the line.
+					if rels == nil {
+						if rels, err = st.Releases(ctx, prod.ID, t.Component.Name); err != nil {
+							return err
+						}
+					}
+					if sc, ok := vercmp.ForEcosystem(t.Packages[0].Ecosystem); ok {
+						vd.fixed = fixTarget(sc, rels, vd.last, ver)
+					}
+				}
+				if err := p.saveFinding(ctx, ps, prod, t, run, ver, vulnID, vd, old, had); err != nil {
 					return err
 				}
 			}
@@ -217,6 +262,9 @@ func judgeComponent(idx recordIndex, pkgs []source.PackageRef, ver string) map[s
 				if fixed != "" && (cur.fixed == "" || known && lower(sc, fixed, cur.fixed)) {
 					cur.fixed = fixed
 				}
+				if la := lastAffected(c.adv, pkg, sc, ver); la != "" && (cur.last == "" || lower(sc, cur.last, la)) {
+					cur.last = la
+				}
 			case source.AffectedUnknown:
 				if !seen {
 					cur = verdict{v: source.AffectedUnknown}
@@ -228,6 +276,50 @@ func judgeComponent(idx recordIndex, pkgs []source.PackageRef, ver string) map[s
 		}
 	}
 	return out
+}
+
+// lastAffected is the highest LastAffected bound of a's ranges for pkg that hold ver; "" when none does.
+func lastAffected(a source.Advisory, pkg source.PackageRef, sc vercmp.Scheme, ver string) string {
+	best := ""
+	for _, e := range a.Affected {
+		if e.Package != pkg {
+			continue
+		}
+		for _, r := range e.Ranges {
+			if r.LastAffected == "" || r.Fixed != "" {
+				continue
+			}
+			if in, err := r.Contains(sc, ver); err != nil || !in {
+				continue
+			}
+			if best == "" || lower(sc, best, r.LastAffected) {
+				best = r.LastAffected
+			}
+		}
+	}
+	return best
+}
+
+// fixTarget is the lowest stored non-prerelease, non-yanked release above last in ver's release line; "" when none is
+// stored.
+func fixTarget(sc vercmp.Scheme, rels []store.Release, last, ver string) string {
+	line, err := vercmp.Line(sc, ver)
+	if err != nil {
+		return ""
+	}
+	best := ""
+	for _, r := range rels {
+		if r.Prerelease || r.Yanked || vercmp.Prerelease(sc, r.Version) || !lower(sc, last, r.Version) {
+			continue
+		}
+		if l, err := vercmp.Line(sc, r.Version); err != nil || l != line {
+			continue
+		}
+		if best == "" || lower(sc, r.Version, best) {
+			best = r.Version
+		}
+	}
+	return best
 }
 
 // lower reports whether a sorts below b under sc.
@@ -259,8 +351,8 @@ func (ps *pass) vuln(ctx context.Context, st *store.Store, id string) (store.Vul
 	return v, err
 }
 
-// saveFinding levels and stores one finding and writes its activity: finding-new for a new finding after the
-// product's baseline, level-up when the level rose.
+// saveFinding levels and stores one finding and writes its activity, both only after the product's baseline:
+// finding-new for a new finding, level-up when the level rose.
 func (p *Poller) saveFinding(ctx context.Context, ps *pass, prod store.Product, t Target, run, ver, vulnID string,
 	vd verdict, old store.Finding, had bool) error {
 	st := p.o.Store
@@ -297,7 +389,7 @@ func (p *Poller) saveFinding(ctx context.Context, ps *pass, prod store.Product, 
 	case isNew && prod.BaselineAt != nil:
 		text := fmt.Sprintf("%s affects %s %s (%s)", vulnID, t.Component.Name, ver, lvl)
 		return ps.activity(ctx, "finding-new", prod.ID, vulnID, text)
-	case !isNew && store.LevelRank(lvl) > store.LevelRank(prev):
+	case !isNew && prod.BaselineAt != nil && store.LevelRank(lvl) > store.LevelRank(prev):
 		text := fmt.Sprintf("%s on %s %s rose from %s to %s", vulnID, t.Component.Name, ver, prev, lvl)
 		return ps.activity(ctx, "level-up", prod.ID, vulnID, text)
 	}

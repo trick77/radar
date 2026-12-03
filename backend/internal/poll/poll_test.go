@@ -5,11 +5,13 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/trick77/radar/internal/alert"
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/source/signal"
 	"github.com/trick77/radar/internal/store"
@@ -199,6 +201,14 @@ func (e *env) run(t *testing.T, pass func(context.Context) error) {
 	}
 }
 
+// scan runs the first complete scan, as Run starts: fast, slow, daily.
+func (e *env) scan(t *testing.T) {
+	t.Helper()
+	e.run(t, e.p.PassFast)
+	e.run(t, e.p.PassSlow)
+	e.run(t, e.p.PassDaily)
+}
+
 func (e *env) findings(t *testing.T, q store.FindingQuery) []store.Finding {
 	t.Helper()
 	fs, err := e.st.Findings(ctx, q)
@@ -299,7 +309,7 @@ func hasTrigger(f store.Finding, tr string) bool { return slices.Contains(f.Trig
 func TestJava(t *testing.T) {
 	e := newEnv(t, javaProduct)
 	e.src.add("java", SrcOpenJDK, openjdkAdvisory("CVE-2026-114938", 8.1, "25.0.5.0.3"))
-	e.run(t, e.p.PassFast)
+	e.scan(t)
 
 	f := one(t, e.findings(t, store.FindingQuery{ProductID: "java"}))
 	if f.VulnID != "CVE-2026-114938" || f.Verdict != store.VerdictAffected || f.Level != store.LevelSoon ||
@@ -346,7 +356,7 @@ func TestLiteLLM(t *testing.T) {
 		vercmp.Range{Introduced: "1.81.16", Fixed: "1.83.7"}))
 	e.src.add("litellm", SrcGHSA, pypiAdvisory("ghsa", "GHSA-r75f-5x8p-qvmc", []string{"CVE-2026-42208"},
 		source.SeverityCritical, vercmp.Range{Introduced: "1.81.16", Fixed: "1.83.7"}))
-	e.run(t, e.p.PassFast)
+	e.scan(t)
 
 	ids, err := e.st.VulnIDs(ctx)
 	if err != nil || !slices.Equal(ids, []string{"CVE-2026-42208"}) {
@@ -395,7 +405,7 @@ func TestSpringBoot(t *testing.T) {
 	}
 }
 
-// Regression 4: the first pass is the baseline; a vuln of a later pass is news.
+// Regression 4: the first complete scan is the baseline; a vuln of a later pass is news.
 func TestBaseline(t *testing.T) {
 	p := litellmProduct
 	p.Repo = ""
@@ -403,6 +413,11 @@ func TestBaseline(t *testing.T) {
 	e.src.add("litellm", SrcOSV, pypiAdvisory("osv", "CVE-2026-1", nil, source.SeverityMedium,
 		vercmp.Range{Introduced: "1.0", Fixed: "2.0"}))
 	e.run(t, e.p.PassFast)
+	if e.product(t, "litellm").BaselineAt != nil {
+		t.Fatal("baseline set before the signal feeds ran")
+	}
+	e.run(t, e.p.PassSlow)
+	e.run(t, e.p.PassDaily)
 	f := one(t, e.findings(t, store.FindingQuery{}))
 	if !f.Baseline || f.Level != store.LevelWatch || len(f.Triggers) != 0 {
 		t.Fatalf("first finding = %+v", f)
@@ -461,7 +476,7 @@ func TestSourceFailure(t *testing.T) {
 
 	delete(e.src.advErr, SrcGHSA)
 	e.src.add("litellm", SrcGHSA) // answers, with no advisories
-	e.run(t, e.p.PassFast)
+	e.scan(t)
 	if e.product(t, "litellm").BaselineAt == nil {
 		t.Fatal("baseline not set after recovery")
 	}
@@ -545,5 +560,68 @@ func TestReleaseSource(t *testing.T) {
 		if got := releaseSource(string(kind)); got != want {
 			t.Errorf("releaseSource(%s) = %s, want %s", kind, got, want)
 		}
+	}
+}
+
+// A fresh database stays quiet through its first complete scan, although KEV, nuclei, EPSS and Red Hat all report
+// hits: no news activity, findings marked baseline, and the alerter queues one summary per product and no
+// per-finding alert.
+func TestFreshInstallIsQuiet(t *testing.T) {
+	lite := litellmProduct
+	lite.Repo = ""
+	e := newEnv(t, lite, javaProduct)
+	alerter := alert.New(alert.Options{Store: e.st, Now: e.clk.Now})
+	e.p.o.AfterPass = func(ctx context.Context) {
+		if err := alerter.Run(ctx); err != nil {
+			t.Error(err)
+		}
+	}
+	e.src.add("litellm", SrcOSV, pypiAdvisory("osv", "GHSA-r75f-5x8p-qvmc", []string{"CVE-2026-42208"},
+		source.SeverityHigh, vercmp.Range{Introduced: "1.81.16", Fixed: "1.83.7"}))
+	e.src.add("java", SrcOpenJDK, openjdkAdvisory("CVE-2026-114938", 8.1, "25.0.5.0.3"))
+	e.src.releases["litellm/litellm"] = []source.Release{{Version: "1.82.0"}, {Version: "1.83.7"}}
+	e.src.kev["CVE-2026-42208"] = signal.KEVEntry{CVE: "CVE-2026-42208", Added: time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)}
+	e.src.nuclei["CVE-2026-42208"] = "http/cves/2026/CVE-2026-42208.yaml"
+	e.src.epss["CVE-2026-114938"] = signal.EPSSScore{Score: 0.725, Percentile: 0.99}
+	e.src.redhat["CVE-2026-114938"] = signal.RedHatRating{Severity: source.SeverityCritical, Score: 9.1}
+
+	e.scan(t)
+
+	for _, id := range []string{"litellm", "java"} {
+		if e.product(t, id).BaselineAt == nil {
+			t.Fatalf("%s not baselined after the first complete scan", id)
+		}
+	}
+	for _, kind := range []string{"finding-new", "level-up", "kev", "exploit", "release"} {
+		if a := e.activity(t, kind); len(a) != 0 {
+			t.Errorf("%s activity on a fresh install = %+v", kind, a)
+		}
+	}
+	fs := e.findings(t, store.FindingQuery{})
+	if len(fs) != 2 {
+		t.Fatalf("findings = %+v", fs)
+	}
+	for _, f := range fs {
+		if !f.Baseline || f.Level != store.LevelNow {
+			t.Errorf("finding = %+v", f)
+		}
+	}
+
+	e.run(t, e.p.PassSlow) // a later pass with the same signals stays quiet too
+	pending, err := e.st.PendingAlerts(ctx, alert.MaxAttempts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summaries := map[string]int{}
+	for _, a := range pending {
+		switch {
+		case a.FindingID != 0:
+			t.Errorf("per-finding alert = %+v", a)
+		case strings.HasPrefix(a.Dedup, "baseline:"):
+			summaries[a.ProductID]++
+		}
+	}
+	if summaries["litellm"] != 1 || summaries["java"] != 1 || len(summaries) != 2 {
+		t.Errorf("summary alerts = %v", summaries)
 	}
 }

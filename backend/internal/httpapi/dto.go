@@ -662,9 +662,16 @@ func (r *reader) productRow(p store.Product, open []store.Finding) (ProductRow, 
 		if line != "" {
 			inLine = pf.latest(line)
 		}
-		behind := false
+		// The line's newest release is no upgrade when the running version (one the release list may not even hold)
+		// is already past it; behind compares with the newest release overall.
 		if inLine != "" {
-			n, err := vercmp.Compare(pf.scheme, rv.Version, inLine)
+			if n, err := vercmp.Compare(pf.scheme, inLine, rv.Version); err == nil && n < 0 {
+				inLine = ""
+			}
+		}
+		behind := false
+		if latest != "" {
+			n, err := vercmp.Compare(pf.scheme, rv.Version, latest)
 			behind = err == nil && n < 0
 		}
 		row.Running = append(row.Running, RunningRow{Version: rv.Version, Line: line, Hosts: rv.Hosts,
