@@ -176,6 +176,7 @@ func TestConvertFields(t *testing.T) {
 		t.Errorf("withdrawn/severity/cvss = %v %v %v %q", a.Withdrawn, a.Severity, a.CVSSScore, a.CVSSVector)
 	}
 	want := []vercmp.Range{
+		{Fixed: "1.0"}, // "garbage!" does not parse: its patched version stands in
 		{Introduced: "1.0", Fixed: "1.4"},
 		{Introduced: "2.0"},
 		{Introduced: "3.0", LastAffected: "3.0"},
@@ -197,6 +198,30 @@ func TestConvertFields(t *testing.T) {
 		t.Errorf("stable ranges = %+v", s.Affected[0].Ranges)
 	}
 	match(t, s, litePkg, "1.82.0", source.AffectedYes, "1.83.7")
+
+	// WordPress GHSA-x3wp-h3qx-9w94 writes its range as free text; the patched version decides.
+	wp, err := convert(json.RawMessage(`{"ghsa_id":"GHSA-x3wp-h3qx-9w94","severity":"medium","vulnerabilities":[
+	  {"vulnerable_version_range":"5.0.7, 5.1.3, 5.2.4, and 5.3.0","patched_versions":"5.3.1"}]}`), wpPkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []vercmp.Range{{Fixed: "5.3.1"}}; !slices.Equal(wp.Affected[0].Ranges, want) {
+		t.Errorf("free-text ranges = %+v", wp.Affected[0].Ranges)
+	}
+	match(t, wp, wpPkg, "7.1.5", source.NotAffected, "")
+	match(t, wp, wpPkg, "5.2.3", source.AffectedYes, "5.3.1")
+
+	// Several patched versions, one open range each; the release line's own one wins.
+	bp, err := convert(json.RawMessage(`{"ghsa_id":"GHSA-bp","vulnerabilities":[
+	  {"vulnerable_version_range":"all before the fix","patched_versions":">= 5.2.4, v5.3.1-stable and 6.0"}]}`), wpPkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []vercmp.Range{{Fixed: "5.2.4"}, {Fixed: "5.3.1"}, {Fixed: "6.0"}}; !slices.Equal(bp.Affected[0].Ranges, want) {
+		t.Errorf("patched list ranges = %+v", bp.Affected[0].Ranges)
+	}
+	match(t, bp, wpPkg, "5.2.5", source.NotAffected, "")
+	match(t, bp, wpPkg, "5.3.0", source.AffectedYes, "5.3.1")
 
 	// No range parses: the entry stays, with zero ranges, and Match says unknown.
 	b, err := convert(json.RawMessage(`{"ghsa_id":"GHSA-b","vulnerabilities":[{"vulnerable_version_range":"latest"}]}`), litePkg)

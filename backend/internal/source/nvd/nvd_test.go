@@ -95,7 +95,8 @@ func TestCVEJava4Shell(t *testing.T) {
 	if len(aff.Ranges) != 0 {
 		t.Errorf("Ranges = %v", aff.Ranges)
 	}
-	want := []string{"1.8.0", "17.0.21.0.3", "21.0.13.0.3", "25.0.5.0.3", "27.0.1.0.3"}
+	// The other Java lines (1.8.0, 17, 21, 27) belong to other majors and are dropped.
+	want := []string{"25.0.5.0.3"}
 	if strings.Join(aff.Versions, " ") != strings.Join(want, " ") {
 		t.Errorf("Versions = %v", aff.Versions)
 	}
@@ -116,11 +117,80 @@ func TestCVERangesFromOpenJDKCPE(t *testing.T) {
 		t.Fatalf("ok=%v err=%v", ok, err)
 	}
 	rs := a.Affected[0].Ranges
-	if len(rs) != 4 || rs[2] != (vercmp.Range{Introduced: "25", LastAffected: "25.0.5.0.3"}) {
+	if len(rs) != 1 || rs[0] != (vercmp.Range{Introduced: "25", LastAffected: "25.0.5.0.3"}) {
 		t.Fatalf("Ranges = %v", rs)
 	}
 	if v, _ := source.Match(a, temurin25, "25.0.5"); v != source.AffectedYes {
 		t.Errorf("25.0.5 = %v", v)
+	}
+}
+
+// CVE-2026-114938 lists 21.0.13.0.3 next to 25.0.5.0.3: each Temurin line keeps only its own version.
+func TestCVEOtherMajor(t *testing.T) {
+	body := fixture(t, "nvd-java4shell.json")
+	srv, _ := serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) })
+	c := Client{HTTP: source.NewClient(nil), BaseURL: srv.URL}
+	temurin21 := source.PackageRef{Ecosystem: "JDK", Name: "temurin-21"}
+	a, ok, err := c.CVE(context.Background(), "CVE-2026-114938", jdkCPE, temurin21)
+	if err != nil || !ok || strings.Join(a.Affected[0].Versions, " ") != "21.0.13.0.3" {
+		t.Fatalf("temurin-21: ok=%v err=%v affected=%+v", ok, err, a.Affected)
+	}
+	if v, _ := source.Match(a, temurin25, "25.0.5.0.3"); v != source.NotAffected {
+		t.Errorf("temurin-21 record judged on temurin-25 = %v", v)
+	}
+	temurin11 := source.PackageRef{Ecosystem: "JDK", Name: "temurin-11"}
+	if _, ok, err := c.CVE(context.Background(), "CVE-2026-114938", jdkCPE, temurin11); err != nil || ok {
+		t.Errorf("temurin-11: ok=%v err=%v", ok, err)
+	}
+}
+
+// CVE-2012-1723 names only old Java lines (1.4.2_37 does not parse, 1.5.0-1.7.0 are other majors): no advisory at
+// all for Java 25, instead of an "unknown" one.
+func TestOldJavaNotReturned(t *testing.T) {
+	body := `{"totalResults":1,"vulnerabilities":[{"cve":{"id":"CVE-2012-1723","vulnStatus":"Modified",
+		"metrics":{"cvssMetricV31":[{"cvssData":{"baseScore":10.0,"baseSeverity":"CRITICAL"}}]},
+		"configurations":[{"nodes":[{"cpeMatch":[
+			{"vulnerable":true,"criteria":"cpe:2.3:a:oracle:jdk:*:*:*:*:*:*:*:*","versionEndIncluding":"1.4.2_37"},
+			{"vulnerable":true,"criteria":"cpe:2.3:a:oracle:jdk:1.5.0:*:*:*:*:*:*:*"},
+			{"vulnerable":true,"criteria":"cpe:2.3:a:oracle:jdk:1.6.0:*:*:*:*:*:*:*"},
+			{"vulnerable":true,"criteria":"cpe:2.3:a:oracle:jdk:1.7.0:*:*:*:*:*:*:*"}]}]}]}}]}`
+	srv, _ := serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) })
+	c := Client{HTTP: source.NewClient(nil), BaseURL: srv.URL}
+	from := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	advs, err := c.Modified(context.Background(), jdkCPE, temurin25, from, from.Add(24*time.Hour))
+	if err != nil || len(advs) != 0 {
+		t.Errorf("advisories = %+v, err %v", advs, err)
+	}
+	if _, ok, err := c.CVE(context.Background(), "CVE-2012-1723", jdkCPE, temurin25); err != nil || ok {
+		t.Errorf("CVE: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestNarrow(t *testing.T) {
+	in := source.Affected{Package: temurin25,
+		Ranges: []vercmp.Range{
+			{Introduced: "25", Fixed: "25.0.6"},
+			{Introduced: "0", Fixed: "25.0.2"},
+			{LastAffected: "21.0.4"},
+			{Introduced: "25", Fixed: "25.0.x"},
+			{Introduced: "0"},
+		},
+		Versions: []string{"25.0.1", "1.8.0_402", "17.0.1"},
+	}
+	out := narrow(in)
+	want := []vercmp.Range{{Introduced: "25", Fixed: "25.0.6"}, {Introduced: "0", Fixed: "25.0.2"}, {Introduced: "0"}}
+	if len(out.Ranges) != len(want) || out.Ranges[0] != want[0] || out.Ranges[1] != want[1] || out.Ranges[2] != want[2] {
+		t.Errorf("ranges = %v", out.Ranges)
+	}
+	if strings.Join(out.Versions, ",") != "25.0.1" {
+		t.Errorf("versions = %v", out.Versions)
+	}
+	if o := narrow(source.Affected{Package: source.PackageRef{Ecosystem: "nope"}, Versions: []string{"1"}}); len(o.Versions) != 0 {
+		t.Errorf("unknown ecosystem kept %v", o.Versions)
+	}
+	php := source.PackageRef{Ecosystem: "PHP", Name: "php"}
+	if o := narrow(source.Affected{Package: php, Versions: []string{"8.3.1", "7.4.0"}}); len(o.Versions) != 2 {
+		t.Errorf("php versions = %v", o.Versions)
 	}
 }
 
@@ -287,11 +357,12 @@ func TestConvertEdges(t *testing.T) {
 	if a, _ := convert(raw, "cpe:2.3:a:other:thing", pkg); len(a.Affected) != 0 {
 		t.Errorf("foreign cpe Affected = %+v", a.Affected)
 	}
+	// Not analysed yet: no Affected entry, so never an "unknown" verdict.
 	a, _ = convert([]byte(`{"id":"CVE-2000-2"}`), "cpe:2.3:a:x:y", pkg)
-	if len(a.Affected) != 1 || len(a.Affected[0].Ranges)+len(a.Affected[0].Versions) != 0 {
+	if len(a.Affected) != 0 {
 		t.Errorf("unanalysed Affected = %+v", a.Affected)
 	}
-	if v, _ := source.Match(a, pkg, "1.0"); v != source.AffectedUnknown {
+	if v, _ := source.Match(a, pkg, "1.0"); v != source.NotAffected {
 		t.Errorf("unanalysed verdict = %v", v)
 	}
 }

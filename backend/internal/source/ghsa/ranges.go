@@ -85,6 +85,22 @@ func parseAlternative(s string) (vercmp.Range, error) {
 	return r, nil
 }
 
+// patchedList reads a patched_versions text holding one or more versions ("5.3.1", "5.2.4, 5.3.1", ">= 1.83.7-stable"),
+// separated by commas or blanks, ">=" and a leading "v" dropped; tokens that are no version ("and") are skipped.
+func patchedList(s string) []string {
+	var out []string
+	for _, tok := range strings.Fields(strings.ReplaceAll(s, ",", " ")) {
+		tok = strings.TrimPrefix(tok, ">=")
+		if tok == "" {
+			continue
+		}
+		if v, err := version(tok); err == nil {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 // comparison splits ">= 1.2" (space optional) into operator and version.
 func comparison(s string) (op, v string, err error) {
 	for _, o := range []string{">=", "<=", ">", "<", "="} {

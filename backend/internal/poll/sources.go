@@ -1,14 +1,18 @@
 package poll
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/trick77/ship/kit/logging"
 
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/source/bom"
@@ -90,6 +94,8 @@ type SourceConfig struct {
 
 	// Now ends the NVD window; nil = the wall clock.
 	Now func() time.Time
+	// Log takes the warnings about skipped pages; nil = slog.Default().
+	Log *slog.Logger
 }
 
 // Defaults the real Sources applies.
@@ -131,11 +137,14 @@ type realSources struct {
 	maven   string
 	secrets []string
 	now     func() time.Time
+	log     *slog.Logger
 
 	mu sync.Mutex
 	// selfPkg remembers each product's self package name from Advisories and Releases: Cycles gets the product
 	// alone and needs it for packagist.
 	selfPkg map[string]string
+	// badPages lists the OpenJDK advisory pages already warned about.
+	badPages map[string]bool
 }
 
 // NewSources builds the real Sources over c (nil = source.NewClient(nil)).
@@ -165,10 +174,12 @@ func NewSources(c *source.Client, cfg SourceConfig) Sources {
 			EOLURL: cfg.EOLURL},
 		sig: signal.Feeds{HTTP: c, KEVURL: cfg.KEVURL, EPSSURL: cfg.EPSSURL, NucleiURL: cfg.NucleiURL,
 			RedHatURL: cfg.RedHatURL},
-		maven:   cfg.MavenURL,
-		secrets: secrets,
-		now:     now,
-		selfPkg: map[string]string{},
+		maven:    cfg.MavenURL,
+		secrets:  secrets,
+		now:      now,
+		log:      cmp.Or(cfg.Log, slog.Default()),
+		selfPkg:  map[string]string{},
+		badPages: map[string]bool{},
 	}
 }
 
@@ -312,8 +323,24 @@ func (s *realSources) openJDK(ctx context.Context, c *collector, p store.Product
 	}
 	dates = dates[:min(n, len(dates))]
 	prefix := pkg.Name[:strings.LastIndex(pkg.Name, "-")+1] // "temurin-" of "temurin-25"
+	parsed := 0
+	var firstErr error
 	for _, d := range dates {
 		as, err := s.openjdk.Advisory(ctx, d)
+		if err != nil {
+			// Pages from before the risk-matrix format (2020-01-14 and older) never parse: skip, warn once.
+			err = s.scrub(err)
+			firstErr = cmp.Or(firstErr, err)
+			s.mu.Lock()
+			warned := s.badPages[d]
+			s.badPages[d] = true
+			s.mu.Unlock()
+			if !warned {
+				s.log.Warn("openjdk advisory page skipped", "date", d, logging.Err(err))
+			}
+			continue
+		}
+		parsed++
 		for i := range as {
 			for j := range as[i].Affected {
 				ref := &as[i].Affected[j].Package
@@ -324,7 +351,10 @@ func (s *realSources) openJDK(ctx context.Context, c *collector, p store.Product
 				}
 			}
 		}
-		c.add(SrcOpenJDK, as, s.scrub(err))
+		c.add(SrcOpenJDK, as, nil)
+	}
+	if parsed == 0 && firstErr != nil {
+		c.add(SrcOpenJDK, nil, firstErr)
 	}
 }
 
