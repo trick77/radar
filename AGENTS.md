@@ -1,0 +1,17 @@
+# Radar
+
+Vulnerability watchlist dashboard: tracked OSS products, findings against the running version, push alerts.
+
+## Components
+
+- `backend/cmd/radar`: the server binary, kept thin (excluded from coverage).
+- `backend/internal/*`: config, HTTP API and the rest of the logic.
+- `ui/`: React + Vite, built into `backend/web/dist` and embedded in the binary.
+
+## Rules
+
+- Commit subjects + PR titles: Go style `area: what` (`server: …`, `ui: …`, `repo: …`), gated by ship.
+- Fresh clone: `ship hooks` before the first push (check, conform and init install it too); without the pre-push hook a push skips the gate.
+- Env vars: `BACKEND_*`, never the project name.
+- No README, no INSTALL.md on purpose.
+- UI name is "Radar" (capital R) wherever it is visible; repo, module and image stay lowercase.

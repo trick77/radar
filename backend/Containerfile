@@ -1,0 +1,35 @@
+# syntax=docker/dockerfile:1
+# Build from the repository root: docker build -f backend/Containerfile .
+
+# --- Stage 1: build the SPA ---
+FROM node:26-alpine AS node
+WORKDIR /app
+COPY ui/package.json ui/package-lock.json ./ui/
+RUN npm --prefix ui ci
+COPY ui/ ./ui/
+# ui/vite.config.ts builds straight to ../backend/web/dist: /app/backend/web/dist
+# here.
+RUN npm --prefix ui run build
+
+# --- Stage 2: the server with the embedded SPA (pure Go, no cgo) ---
+FROM golang:1.27-alpine AS build
+WORKDIR /app/backend
+COPY backend/go.mod backend/go.sum ./
+RUN go mod download
+COPY backend/ ./
+# The context leaves the host's web/dist out (.dockerignore): //go:embed all:dist
+# bakes this stage's build into the binary.
+COPY --from=node /app/backend/web/dist ./web/dist
+# ship release passes the release version; declared late so a new version
+# rebuilds only the link step.
+ARG VERSION=dev
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/trick77/ship/kit/version.Version=${VERSION}" -o /out/radar ./cmd/radar
+
+# --- Stage 3: minimal runtime ---
+FROM gcr.io/distroless/static-debian13:nonroot
+COPY --from=build /out/radar /radar
+# distroless nonroot's own uid, never 1000 (the host's first user).
+USER 65532:65532
+ENV BACKEND_DATA_DIR=/data BACKEND_CONF_DIR=/conf BACKEND_ADDR=:8080
+EXPOSE 8080
+ENTRYPOINT ["/radar"]
