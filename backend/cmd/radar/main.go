@@ -3,8 +3,10 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/trick77/ship/kit/httpx"
@@ -14,6 +16,8 @@ import (
 
 	"github.com/trick77/radar/internal/config"
 	"github.com/trick77/radar/internal/httpapi"
+	"github.com/trick77/radar/internal/store"
+	"github.com/trick77/radar/internal/watch"
 	"github.com/trick77/radar/web"
 )
 
@@ -48,6 +52,23 @@ func serve(log *slog.Logger) error {
 	}
 	ctx, stop := run.Context(context.Background())
 	defer stop()
+	wl, err := watch.Load(filepath.Join(cfg.ConfDir, "watchlist.yaml"))
+	if err != nil {
+		return err
+	}
+	st, err := store.Open(ctx, filepath.Join(cfg.DataDir, "app.db"))
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := st.Close(); err != nil {
+			log.Error("close store", logging.Err(err))
+		}
+	}()
+	if err := st.SyncWatchlist(ctx, wl, time.Now()); err != nil {
+		return fmt.Errorf("sync watchlist: %w", err)
+	}
+	log.Info("watchlist synced", "products", len(wl.Products))
 	srv := httpx.NewServer(cfg.Addr, httpapi.New(log, web.Dist()))
 	log.Info("listening", "addr", cfg.Addr)
 	return httpx.Serve(ctx, srv, shutdownTimeout)

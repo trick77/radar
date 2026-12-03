@@ -1,0 +1,19 @@
+products:
+  - id: boot-custom
+    name: Boot custom
+    kind: maven-boot
+    running: ["3.3.1", "3.4.0"]
+    components:
+      - name: spring-boot
+        packages: ["org.springframework.boot:spring-boot"]
+      - name: jackson
+        packages: ["com.fasterxml.jackson.core:jackson-databind"]
+  - id: jdk-zulu
+    name: Java 21
+    kind: jdk
+    major: 21
+    distribution: zulu
+    icon: java
+intervals:
+  osv: 30m
+  github: 1h

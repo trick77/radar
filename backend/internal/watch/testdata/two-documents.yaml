@@ -1,0 +1,9 @@
+products:
+  - id: php
+    name: PHP
+    kind: php
+---
+products:
+  - id: other
+    name: Other
+    kind: php

@@ -1,0 +1,303 @@
+// Package watch reads the operator's watchlist: the products Radar tracks, how each one is looked up and the
+// versions in use.
+package watch
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// Kind names how a product's vulnerabilities and releases are looked up.
+type Kind string
+
+// The kinds a product can have.
+const (
+	KindPyPI      Kind = "pypi"       // needs Package
+	KindMavenBoot Kind = "maven-boot" // Spring Boot; Components optional
+	KindJDK       Kind = "jdk"        // needs Major; Distribution defaults to "temurin"
+	KindPHP       Kind = "php"
+	KindPackagist Kind = "packagist" // needs Package ("vendor/name")
+	KindWordPress Kind = "wordpress" // Plugins optional (wordpress.org slugs)
+)
+
+// DefaultDistribution is the JDK distribution a jdk product without one gets.
+const DefaultDistribution = "temurin"
+
+// MinInterval is the shortest poll interval a source may be given: the upstream feeds are shared and rate limited.
+const MinInterval = time.Minute
+
+// Component is one part of a product tracked on its own, e.g. a library a Spring Boot release manages.
+type Component struct {
+	Name     string   `yaml:"name"`     // display name, e.g. "spring-framework"
+	Packages []string `yaml:"packages"` // Maven "group:artifact", at least one
+}
+
+// Product is one tracked product.
+type Product struct {
+	ID           string      `yaml:"id"` // ^[a-z0-9][a-z0-9-]*$, unique
+	Name         string      `yaml:"name"`
+	Kind         Kind        `yaml:"kind"`
+	Package      string      `yaml:"package,omitempty"`
+	Repo         string      `yaml:"repo,omitempty"` // GitHub "owner/name"
+	Major        int         `yaml:"major,omitempty"`
+	Distribution string      `yaml:"distribution,omitempty"`
+	Running      []string    `yaml:"running,omitempty"` // versions in use; may be empty
+	Components   []Component `yaml:"components,omitempty"`
+	Plugins      []string    `yaml:"plugins,omitempty"`
+	Icon         string      `yaml:"icon,omitempty"`
+	Note         string      `yaml:"note,omitempty"`
+}
+
+// Watchlist is conf/watchlist.yaml.
+type Watchlist struct {
+	Products []Product `yaml:"products"`
+	// Intervals maps a source name to its poll interval as a Go duration ("15m"), at least MinInterval.
+	Intervals map[string]string `yaml:"intervals,omitempty"`
+}
+
+var (
+	idPattern        = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+	repoPattern      = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+	packagistPattern = regexp.MustCompile(`^[^/\s]+/[^/\s]+$`)
+)
+
+// Load reads and checks path, then fills the defaults. Unknown keys are an error, so a typo cannot silently drop a
+// setting; so is a second YAML document in the file.
+func Load(path string) (Watchlist, error) {
+	b, err := os.ReadFile(path) //nolint:gosec // G304: the operator's BACKEND_CONF_DIR
+	if err != nil {
+		return Watchlist{}, err
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	var w Watchlist
+	if err := dec.Decode(&w); err != nil {
+		if errors.Is(err, io.EOF) {
+			return Watchlist{}, fmt.Errorf("%s: empty file", path)
+		}
+		return Watchlist{}, fmt.Errorf("%s: %w", path, err)
+	}
+	var extra yaml.Node
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return Watchlist{}, fmt.Errorf("%s: more than one YAML document", path)
+	}
+	if err := w.Validate(); err != nil {
+		return Watchlist{}, fmt.Errorf("%s: %w", path, err)
+	}
+	w.fillDefaults()
+	return w, nil
+}
+
+func (w *Watchlist) fillDefaults() {
+	for i := range w.Products {
+		p := &w.Products[i]
+		switch p.Kind {
+		case KindJDK:
+			if p.Distribution == "" {
+				p.Distribution = DefaultDistribution
+			}
+		case KindMavenBoot:
+			if len(p.Components) == 0 {
+				p.Components = DefaultBootComponents()
+			}
+		}
+	}
+}
+
+// Validate reports every fault at once, each naming the product it is in.
+func (w Watchlist) Validate() error {
+	var errs []error
+	if len(w.Products) == 0 {
+		errs = append(errs, errors.New("no products"))
+	}
+	seen := map[string]bool{}
+	for i, p := range w.Products {
+		label := p.ID
+		if label == "" {
+			label = fmt.Sprintf("#%d", i+1)
+		}
+		fault := func(format string, args ...any) {
+			errs = append(errs, fmt.Errorf("product %s: "+format, append([]any{label}, args...)...))
+		}
+		switch {
+		case !idPattern.MatchString(p.ID):
+			fault("id %q must match %s", p.ID, idPattern)
+		case seen[p.ID]:
+			fault("duplicate id")
+		}
+		seen[p.ID] = true
+		if strings.TrimSpace(p.Name) == "" {
+			fault("name is empty")
+		}
+		if p.Repo != "" && !repoPattern.MatchString(p.Repo) {
+			fault("repo %q must be GitHub owner/name", p.Repo)
+		}
+		checkRunning(p.Running, fault)
+		checkKind(p, fault)
+	}
+	for name, v := range w.Intervals {
+		d, err := time.ParseDuration(v)
+		switch {
+		case err != nil:
+			errs = append(errs, fmt.Errorf("interval %s: %w", name, err))
+		case d < MinInterval:
+			errs = append(errs, fmt.Errorf("interval %s: %s is shorter than %s", name, v, MinInterval))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func checkRunning(running []string, fault func(string, ...any)) {
+	seen := map[string]bool{}
+	for _, v := range running {
+		switch {
+		case v == "":
+			fault("running version is empty")
+		case strings.TrimSpace(v) != v:
+			fault("running version %q has surrounding whitespace", v)
+		case seen[v]:
+			fault("running version %q listed twice", v)
+		}
+		seen[v] = true
+	}
+}
+
+// checkKind checks the fields a kind needs and refuses the ones that do not belong to it.
+func checkKind(p Product, fault func(string, ...any)) {
+	var allowed map[string]bool
+	switch p.Kind {
+	case KindPyPI:
+		allowed = map[string]bool{"package": true}
+		if p.Package == "" {
+			fault("kind pypi needs package")
+		}
+	case KindPackagist:
+		allowed = map[string]bool{"package": true}
+		if !packagistPattern.MatchString(p.Package) {
+			fault("kind packagist needs package as vendor/name, got %q", p.Package)
+		}
+	case KindJDK:
+		allowed = map[string]bool{"major": true, "distribution": true}
+		if p.Major <= 0 {
+			fault("kind jdk needs a positive major")
+		}
+	case KindMavenBoot:
+		allowed = map[string]bool{"components": true}
+		checkComponents(p.Components, fault)
+	case KindWordPress:
+		allowed = map[string]bool{"plugins": true}
+		checkPlugins(p, fault)
+	case KindPHP:
+		allowed = map[string]bool{}
+	default:
+		fault("unknown kind %q", p.Kind)
+		return
+	}
+	set := map[string]bool{
+		"package":      p.Package != "",
+		"major":        p.Major != 0,
+		"distribution": p.Distribution != "",
+		"components":   len(p.Components) > 0,
+		"plugins":      len(p.Plugins) > 0,
+	}
+	for _, field := range []string{"package", "major", "distribution", "components", "plugins"} {
+		if set[field] && !allowed[field] {
+			fault("%s does not belong to kind %s", field, p.Kind)
+		}
+	}
+}
+
+func checkComponents(cs []Component, fault func(string, ...any)) {
+	seen := map[string]bool{}
+	for _, c := range cs {
+		switch {
+		case strings.TrimSpace(c.Name) == "":
+			fault("component name is empty")
+		case seen[c.Name]:
+			fault("component %q listed twice", c.Name)
+		}
+		seen[c.Name] = true
+		if len(c.Packages) == 0 {
+			fault("component %q has no packages", c.Name)
+		}
+		for _, pkg := range c.Packages {
+			group, artifact, _ := strings.Cut(pkg, ":")
+			if strings.Count(pkg, ":") != 1 || group == "" || artifact == "" {
+				fault("component %q: package %q must be group:artifact", c.Name, pkg)
+			}
+		}
+	}
+}
+
+func checkPlugins(p Product, fault func(string, ...any)) {
+	seen := map[string]bool{}
+	for _, slug := range p.Plugins {
+		switch {
+		case !idPattern.MatchString(slug):
+			fault("plugin %q must be a wordpress.org slug", slug)
+		case slug == p.ID:
+			fault("plugin %q has the product's own id", slug)
+		case seen[slug]:
+			fault("plugin %q listed twice", slug)
+		}
+		seen[slug] = true
+	}
+}
+
+// DefaultBootComponents is what a maven-boot product without components tracks: the libraries a Spring Boot release
+// manages whose advisories matter most.
+func DefaultBootComponents() []Component {
+	return []Component{
+		{Name: "spring-boot", Packages: []string{
+			"org.springframework.boot:spring-boot",
+			"org.springframework.boot:spring-boot-autoconfigure",
+			"org.springframework.boot:spring-boot-actuator",
+		}},
+		{Name: "spring-framework", Packages: []string{
+			"org.springframework:spring-core",
+			"org.springframework:spring-beans",
+			"org.springframework:spring-context",
+			"org.springframework:spring-expression",
+			"org.springframework:spring-web",
+			"org.springframework:spring-webmvc",
+			"org.springframework:spring-webflux",
+		}},
+		{Name: "spring-security", Packages: []string{
+			"org.springframework.security:spring-security-core",
+			"org.springframework.security:spring-security-web",
+			"org.springframework.security:spring-security-config",
+			"org.springframework.security:spring-security-crypto",
+		}},
+		{Name: "tomcat", Packages: []string{
+			"org.apache.tomcat.embed:tomcat-embed-core",
+			"org.apache.tomcat.embed:tomcat-embed-websocket",
+		}},
+		{Name: "jackson", Packages: []string{
+			"com.fasterxml.jackson.core:jackson-databind",
+			"com.fasterxml.jackson.core:jackson-core",
+		}},
+		{Name: "logback", Packages: []string{
+			"ch.qos.logback:logback-classic",
+			"ch.qos.logback:logback-core",
+		}},
+		{Name: "log4j", Packages: []string{
+			"org.apache.logging.log4j:log4j-core",
+			"org.apache.logging.log4j:log4j-api",
+		}},
+		{Name: "snakeyaml", Packages: []string{"org.yaml:snakeyaml"}},
+		{Name: "netty", Packages: []string{
+			"io.netty:netty-codec-http",
+			"io.netty:netty-handler",
+			"io.netty:netty-common",
+		}},
+		{Name: "hibernate", Packages: []string{"org.hibernate.orm:hibernate-core"}},
+	}
+}
