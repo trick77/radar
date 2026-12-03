@@ -1,0 +1,285 @@
+// Package poll is the engine: it polls every source on its interval, stores what comes back, judges each running
+// version against each vulnerability, sets the action level and records findings, activity and daily snapshots.
+package poll
+
+import (
+	"context"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/trick77/ship/kit/logging"
+
+	"github.com/trick77/radar/internal/store"
+	"github.com/trick77/radar/internal/watch"
+)
+
+// Default intervals.
+const (
+	DefaultFast  = 15 * time.Minute
+	DefaultSlow  = time.Hour
+	DefaultDaily = 24 * time.Hour
+)
+
+// Names of the non-advisory sources in source_state.
+const (
+	SrcKEV       = "kev"
+	SrcEPSS      = "epss"
+	SrcNuclei    = "nuclei"
+	SrcRedHat    = "redhat"
+	SrcEOL       = "endoflife"
+	SrcBOM       = "maven-bom"
+	SrcAdvisory  = "advisories" // an Advisories failure not attributed to one source
+	nvdFirstBack = 120 * 24 * time.Hour
+)
+
+// releaseSource names the release source of a product kind in source_state.
+func releaseSource(kind string) string {
+	switch watch.Kind(kind) {
+	case watch.KindPyPI:
+		return "pypi"
+	case watch.KindMavenBoot:
+		return "maven"
+	case watch.KindJDK:
+		return "adoptium"
+	case watch.KindPHP:
+		return "php.net"
+	case watch.KindPackagist:
+		return "packagist"
+	case watch.KindWordPress:
+		return "wordpress.org"
+	}
+	return "releases"
+}
+
+// Options configures a Poller. Zero intervals take the defaults: Fast 15m (advisories from osv/ghsa/openjdk/wpvuln,
+// releases), Slow 1h (KEV, nuclei, NVD), Daily 24h (EPSS, Red Hat, cycles, snapshot).
+type Options struct {
+	Store   *store.Store
+	Sources Sources
+	Log     *slog.Logger
+
+	Fast, Slow, Daily time.Duration
+
+	Now func() time.Time
+	// OnChange is called after a pass that changed findings, signals or releases (the API's event stream hooks in
+	// here); may be nil.
+	OnChange func()
+}
+
+// Poller runs the passes. Passes never overlap.
+type Poller struct {
+	o  Options
+	mu sync.Mutex
+	// fastOK and slowOK record per product whether its latest fast (resp. NVD) advisory fetch fully succeeded;
+	// the baseline waits for both.
+	fastOK, slowOK map[string]bool
+}
+
+// New returns a Poller with o's zero fields defaulted.
+func New(o Options) *Poller {
+	if o.Fast <= 0 {
+		o.Fast = DefaultFast
+	}
+	if o.Slow <= 0 {
+		o.Slow = DefaultSlow
+	}
+	if o.Daily <= 0 {
+		o.Daily = DefaultDaily
+	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if o.Log == nil {
+		o.Log = slog.New(slog.DiscardHandler)
+	}
+	return &Poller{o: o, fastOK: map[string]bool{}, slowOK: map[string]bool{}}
+}
+
+// Run does one full pass at once, then follows the intervals until ctx ends. Passes never overlap. A pass error is
+// logged; Run returns nil when ctx ends.
+func (p *Poller) Run(ctx context.Context) error {
+	p.logged(ctx, "fast", p.PassFast)
+	p.logged(ctx, "slow", p.PassSlow)
+	p.logged(ctx, "daily", p.PassDaily)
+	fast, slow, daily := time.NewTicker(p.o.Fast), time.NewTicker(p.o.Slow), time.NewTicker(p.o.Daily)
+	defer fast.Stop()
+	defer slow.Stop()
+	defer daily.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-fast.C:
+			p.logged(ctx, "fast", p.PassFast)
+		case <-slow.C:
+			p.logged(ctx, "slow", p.PassSlow)
+		case <-daily.C:
+			p.logged(ctx, "daily", p.PassDaily)
+		}
+	}
+}
+
+func (p *Poller) logged(ctx context.Context, name string, pass func(context.Context) error) {
+	if ctx.Err() != nil {
+		return
+	}
+	if err := pass(ctx); err != nil && ctx.Err() == nil {
+		p.o.Log.Error("poll pass failed", "pass", name, logging.Err(err))
+	}
+}
+
+// pass is the bookkeeping of one pass.
+type pass struct {
+	p       *Poller
+	now     time.Time
+	changed bool
+	ok      map[string]bool
+	failed  map[string]error
+	cursor  map[string]string
+	// signals and vulns cache the judge's lookups for the pass.
+	signals map[string]store.Signal
+	vulns   map[string]store.Vuln
+}
+
+func (p *Poller) begin() *pass {
+	return &pass{p: p, now: p.o.Now(), ok: map[string]bool{}, failed: map[string]error{}, cursor: map[string]string{},
+		signals: map[string]store.Signal{}, vulns: map[string]store.Vuln{}}
+}
+
+// fail records a source failure of the pass; the first error per source is the one stored.
+func (ps *pass) fail(src string, err error) {
+	ps.p.o.Log.Warn("source failed", "source", src, logging.Err(err))
+	if _, seen := ps.failed[src]; !seen {
+		ps.failed[src] = err
+	}
+}
+
+// succeed records a source success of the pass.
+func (ps *pass) succeed(src string) { ps.ok[src] = true }
+
+// activity appends to the feed and marks the pass changed.
+func (ps *pass) activity(ctx context.Context, kind, productID, vulnID, text string) error {
+	ps.changed = true
+	return ps.p.o.Store.AddActivity(ctx, store.Activity{At: ps.now, Kind: kind, ProductID: productID, VulnID: vulnID,
+		Text: text})
+}
+
+// finish stores the pass's source states (a failure streak's first failure goes to the activity feed) and calls
+// OnChange when the pass changed anything.
+func (ps *pass) finish(ctx context.Context) error {
+	st := ps.p.o.Store
+	names := make([]string, 0, len(ps.failed))
+	for n := range ps.failed {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	for _, n := range names {
+		prev, err := st.SourceState(ctx, n)
+		if err != nil {
+			return err
+		}
+		text := ps.failed[n].Error()
+		if err := st.SourceFailed(ctx, n, ps.now, text); err != nil {
+			return err
+		}
+		streakStarts := prev.LastErr == nil || prev.LastOK != nil && !prev.LastOK.Before(*prev.LastErr)
+		if streakStarts {
+			if !strings.HasPrefix(text, n+":") {
+				text = n + ": " + text
+			}
+			if err := ps.activity(ctx, "source-error", "", "", text); err != nil {
+				return err
+			}
+		}
+	}
+	for n := range ps.ok {
+		if _, bad := ps.failed[n]; bad {
+			continue
+		}
+		if err := st.SourceOK(ctx, n, ps.now, ps.cursor[n]); err != nil {
+			return err
+		}
+	}
+	if ps.changed && ps.p.o.OnChange != nil {
+		ps.p.o.OnChange()
+	}
+	return nil
+}
+
+// PassFast fetches the fast advisory sources and the releases of every product (and the Boot BOMs), then judges.
+func (p *Poller) PassFast(ctx context.Context) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ps := p.begin()
+	prods, err := p.o.Store.Products(ctx)
+	if err != nil {
+		return err
+	}
+	for _, prod := range prods {
+		targets, err := p.targets(ctx, prod)
+		if err != nil {
+			return err
+		}
+		ok, err := p.ingestAdvisories(ctx, ps, prod, targets, time.Time{})
+		if err != nil {
+			return err
+		}
+		p.fastOK[prod.ID] = ok
+		if err := p.ingestReleases(ctx, ps, prod, targets); err != nil {
+			return err
+		}
+		if prod.Kind == string(watch.KindMavenBoot) {
+			if err := p.ingestBoot(ctx, ps, prod, targets); err != nil {
+				return err
+			}
+		}
+	}
+	if err := p.judgeAll(ctx, ps); err != nil {
+		return err
+	}
+	return ps.finish(ctx)
+}
+
+// PassSlow refreshes KEV and nuclei, fetches NVD, then judges.
+func (p *Poller) PassSlow(ctx context.Context) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ps := p.begin()
+	if err := p.ingestExploitSignals(ctx, ps); err != nil {
+		return err
+	}
+	if err := p.ingestNVD(ctx, ps); err != nil {
+		return err
+	}
+	if err := p.judgeAll(ctx, ps); err != nil {
+		return err
+	}
+	return ps.finish(ctx)
+}
+
+// PassDaily refreshes EPSS, Red Hat and the release cycles, judges and takes the day's snapshot.
+func (p *Poller) PassDaily(ctx context.Context) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ps := p.begin()
+	if err := p.ingestEPSS(ctx, ps); err != nil {
+		return err
+	}
+	if err := p.ingestRedHat(ctx, ps); err != nil {
+		return err
+	}
+	if err := p.ingestCycles(ctx, ps); err != nil {
+		return err
+	}
+	if err := p.judgeAll(ctx, ps); err != nil {
+		return err
+	}
+	if err := p.o.Store.PutSnapshot(ctx, ps.now.UTC().Format(time.DateOnly)); err != nil {
+		return err
+	}
+	ps.changed = true
+	return ps.finish(ctx)
+}
