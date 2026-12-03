@@ -1,0 +1,899 @@
+package httpapi
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/trick77/radar/internal/store"
+	"github.com/trick77/radar/internal/vercmp"
+	"github.com/trick77/radar/internal/watch"
+)
+
+// Product levels beyond the finding levels.
+const levelClear = "clear"
+
+// Support states of a release line.
+const (
+	supportSupported = "supported"
+	supportEnding    = "ending"
+	supportEOL       = "eol"
+	supportUnknown   = "unknown"
+)
+
+const (
+	// endingWithin is how close an end of life makes a line "ending".
+	endingWithin = 90 * 24 * time.Hour
+	// trendWeeks is how many ISO weeks a trend covers, the current one included.
+	trendWeeks = 12
+	// activityLimit is how many activity entries the overview lists.
+	activityLimit = 30
+	// resolvedLimit is how many resolved findings a product page lists.
+	resolvedLimit = 20
+)
+
+// Counts is a number of open findings per level.
+type Counts struct {
+	Now   int `json:"now"`
+	Soon  int `json:"soon"`
+	Watch int `json:"watch"`
+}
+
+// add counts one finding of level.
+func (c *Counts) add(level string) {
+	switch level {
+	case store.LevelNow:
+		c.Now++
+	case store.LevelSoon:
+		c.Soon++
+	case store.LevelWatch:
+		c.Watch++
+	}
+}
+
+// Signals is what is known about a vuln's severity and exploitation.
+type Signals struct {
+	Severity string   `json:"severity"`
+	CVSS     *float64 `json:"cvss"`
+	KEV      bool     `json:"kev"`
+	KEVAdded *string  `json:"kevAdded"`
+	EPSS     *float64 `json:"epss"`
+	Exploit  bool     `json:"exploit"`
+	RedHat   string   `json:"redhat"`
+}
+
+// FindingRow is a finding with its vuln's summary and signals.
+type FindingRow struct {
+	ID          int64    `json:"id"`
+	VulnID      string   `json:"vulnId"`
+	Summary     string   `json:"summary"`
+	ProductID   string   `json:"productId"`
+	ProductName string   `json:"productName"`
+	Component   string   `json:"component"`
+	Version     string   `json:"version"`
+	Running     string   `json:"running"`
+	Verdict     string   `json:"verdict"`
+	FixedIn     string   `json:"fixedIn"`
+	Level       string   `json:"level"`
+	Triggers    []string `json:"triggers"`
+	Signals     Signals  `json:"signals"`
+	Needs       string   `json:"needs"`
+	FirstSeen   string   `json:"firstSeen"`
+	ResolvedAt  *string  `json:"resolvedAt"`
+	Muted       bool     `json:"muted"`
+}
+
+// RunningRow is a product version in use with where it stands against the releases and its line's support.
+type RunningRow struct {
+	Version      string  `json:"version"`
+	Line         string  `json:"line"`
+	Hosts        int     `json:"hosts"`
+	Since        string  `json:"since"`
+	Support      string  `json:"support"`
+	EOL          *string `json:"eol"`
+	LatestInLine string  `json:"latestInLine"`
+	Latest       string  `json:"latest"`
+	Behind       bool    `json:"behind"`
+}
+
+// NewestFinding is a product's most urgent recent finding.
+type NewestFinding struct {
+	VulnID    string `json:"vulnId"`
+	Summary   string `json:"summary"`
+	Level     string `json:"level"`
+	FirstSeen string `json:"firstSeen"`
+}
+
+// ProductRow is a product with its running versions and open findings at a glance.
+type ProductRow struct {
+	ID        string         `json:"id"`
+	Name      string         `json:"name"`
+	Kind      string         `json:"kind"`
+	Icon      string         `json:"icon"`
+	Note      string         `json:"note"`
+	Running   []RunningRow   `json:"running"`
+	Latest    string         `json:"latest"`
+	LatestAt  *string        `json:"latestAt"`
+	Counts    Counts         `json:"counts"`
+	Level     string         `json:"level"`
+	Newest    *NewestFinding `json:"newest"`
+	Baselined bool           `json:"baselined"`
+}
+
+// TrendPoint is the open findings of one ISO week, Week being its Monday.
+type TrendPoint struct {
+	Week  string `json:"week"`
+	Now   int    `json:"now"`
+	Soon  int    `json:"soon"`
+	Watch int    `json:"watch"`
+}
+
+// ActivityRow is an activity feed entry.
+type ActivityRow struct {
+	At        string `json:"at"`
+	Kind      string `json:"kind"`
+	ProductID string `json:"productId"`
+	VulnID    string `json:"vulnId"`
+	Text      string `json:"text"`
+}
+
+// SourceRow is how an upstream source last went.
+type SourceRow struct {
+	Source  string  `json:"source"`
+	LastOK  *string `json:"lastOk"`
+	LastErr *string `json:"lastErr"`
+	Error   string  `json:"error"`
+	Healthy bool    `json:"healthy"`
+}
+
+// Overview is the dashboard's front page.
+type Overview struct {
+	GeneratedAt string        `json:"generatedAt"`
+	Version     string        `json:"version"`
+	Counts      Counts        `json:"counts"`
+	Products    []ProductRow  `json:"products"`
+	Trend       []TrendPoint  `json:"trend"`
+	Activity    []ActivityRow `json:"activity"`
+	Sources     []SourceRow   `json:"sources"`
+}
+
+// FindingList is the findings route's answer.
+type FindingList struct {
+	Findings []FindingRow `json:"findings"`
+}
+
+// ComponentVersionRow is the component version a running product version carries.
+type ComponentVersionRow struct {
+	Running string `json:"running"`
+	Version string `json:"version"`
+}
+
+// ComponentRow is a part of a product looked up on its own.
+type ComponentRow struct {
+	Name     string                `json:"name"`
+	Role     string                `json:"role"`
+	Packages []string              `json:"packages"`
+	Versions []ComponentVersionRow `json:"versions"`
+	Counts   Counts                `json:"counts"`
+}
+
+// LineRow is a release line of a product.
+type LineRow struct {
+	Line    string  `json:"line"`
+	Latest  string  `json:"latest"`
+	EOL     *string `json:"eol"`
+	Support string  `json:"support"`
+	LTS     bool    `json:"lts"`
+	Running bool    `json:"running"`
+}
+
+// ProductDetail is a product's page.
+type ProductDetail struct {
+	Product    ProductRow     `json:"product"`
+	Components []ComponentRow `json:"components"`
+	Lines      []LineRow      `json:"lines"`
+	Findings   []FindingRow   `json:"findings"`
+	Resolved   []FindingRow   `json:"resolved"`
+	Trend      []TrendPoint   `json:"trend"`
+}
+
+// RangeRow is an affected version range.
+type RangeRow struct {
+	Introduced   string `json:"introduced"`
+	Fixed        string `json:"fixed"`
+	LastAffected string `json:"lastAffected"`
+}
+
+// AffectedRow is what a source record says about one package.
+type AffectedRow struct {
+	Ecosystem string     `json:"ecosystem"`
+	Package   string     `json:"package"`
+	Ranges    []RangeRow `json:"ranges"`
+	Versions  []string   `json:"versions"`
+}
+
+// RecordRow is one source's record of a vuln.
+type RecordRow struct {
+	Source    string        `json:"source"`
+	SourceID  string        `json:"sourceId"`
+	URL       string        `json:"url"`
+	Severity  string        `json:"severity"`
+	CVSS      *float64      `json:"cvss"`
+	Vector    string        `json:"vector"`
+	Published *string       `json:"published"`
+	Modified  *string       `json:"modified"`
+	Withdrawn bool          `json:"withdrawn"`
+	Affected  []AffectedRow `json:"affected"`
+}
+
+// TimelineRow is one event in a vuln's history.
+type TimelineRow struct {
+	At   string `json:"at"`
+	Kind string `json:"kind"`
+	Text string `json:"text"`
+}
+
+// TextRow is a language model's text about a vuln.
+type TextRow struct {
+	Text  string `json:"text"`
+	Model string `json:"model"`
+	At    string `json:"at"`
+}
+
+// VulnDetail is a vuln's page.
+type VulnDetail struct {
+	ID        string        `json:"id"`
+	Aliases   []string      `json:"aliases"`
+	Summary   string        `json:"summary"`
+	Details   string        `json:"details"`
+	Published *string       `json:"published"`
+	Modified  *string       `json:"modified"`
+	CWEs      []string      `json:"cwes"`
+	Vector    string        `json:"vector"`
+	Signals   Signals       `json:"signals"`
+	Level     string        `json:"level"`
+	Triggers  []string      `json:"triggers"`
+	Plain     *TextRow      `json:"plain"`
+	Needs     *TextRow      `json:"needs"`
+	Records   []RecordRow   `json:"records"`
+	Findings  []FindingRow  `json:"findings"`
+	Timeline  []TimelineRow `json:"timeline"`
+}
+
+// MuteState is a finding as its mute link shows it.
+type MuteState struct {
+	Finding FindingRow `json:"finding"`
+	Muted   bool       `json:"muted"`
+	MutedAt *string    `json:"mutedAt"`
+	Note    string     `json:"note"`
+}
+
+// ts is t as RFC 3339 in UTC.
+func ts(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
+// tsOrNull is ts(t), nil when t is zero.
+func tsOrNull(t time.Time) *string {
+	if t.IsZero() {
+		return nil
+	}
+	s := ts(t)
+	return &s
+}
+
+// tsPtr is ts(*t), nil when t is nil or zero.
+func tsPtr(t *time.Time) *string {
+	if t == nil {
+		return nil
+	}
+	return tsOrNull(*t)
+}
+
+// list is xs, an empty list instead of nil, so JSON says [] rather than null.
+func list[T any](xs []T) []T {
+	if xs == nil {
+		return []T{}
+	}
+	return xs
+}
+
+// scoreOrNull is a score, nil when 0 (no score known).
+func scoreOrNull(f float64) *float64 {
+	if f == 0 {
+		return nil
+	}
+	return &f
+}
+
+// signals derives a vuln's Signals.
+func signals(v store.Vuln, sg store.Signal) Signals {
+	out := Signals{
+		Severity: v.Severity.String(),
+		CVSS:     scoreOrNull(v.CVSSScore),
+		KEV:      sg.KEVAdded != nil,
+		KEVAdded: tsPtr(sg.KEVAdded),
+		Exploit:  sg.ExploitRef != "",
+		RedHat:   sg.RedHatSeverity.String(),
+	}
+	if !sg.EPSSDate.IsZero() {
+		epss := sg.EPSS
+		out.EPSS = &epss
+	}
+	return out
+}
+
+// schemeFor is the version scheme of a product kind.
+func schemeFor(kind string) vercmp.Scheme {
+	switch watch.Kind(kind) {
+	case watch.KindPyPI:
+		return vercmp.PEP440
+	case watch.KindMavenBoot:
+		return vercmp.Maven
+	case watch.KindJDK:
+		return vercmp.JDK
+	default:
+		return vercmp.Dotted
+	}
+}
+
+// newestFirst orders versions under sc, newest first; the unparsable ones follow, by text descending.
+func newestFirst(sc vercmp.Scheme, vs []string) []string {
+	sorted, invalid := vercmp.Sort(sc, vs)
+	slices.Reverse(sorted)
+	slices.Sort(invalid)
+	slices.Reverse(invalid)
+	return append(sorted, invalid...)
+}
+
+// lineOf is v's release line, "" when v does not parse.
+func lineOf(sc vercmp.Scheme, v string) string {
+	l, err := vercmp.Line(sc, v)
+	if err != nil {
+		return ""
+	}
+	return l
+}
+
+// support is a line's support state and end of life at now: no cycle → unknown; no end date → supported; the end
+// passed → eol; within 90 days → ending; else supported.
+func support(c store.Cycle, ok bool, now time.Time) (state string, eol *string) {
+	switch {
+	case !ok:
+		return supportUnknown, nil
+	case c.EOL.IsZero():
+		return supportSupported, nil
+	case !now.Before(c.EOL):
+		return supportEOL, tsOrNull(c.EOL)
+	case c.EOL.Sub(now) <= endingWithin:
+		return supportEnding, tsOrNull(c.EOL)
+	default:
+		return supportSupported, tsOrNull(c.EOL)
+	}
+}
+
+// healthy reports whether a source's last success is newer than its last failure (or it never failed).
+func healthy(st store.SourceState) bool {
+	if st.LastErr == nil {
+		return true
+	}
+	return st.LastOK != nil && st.LastOK.After(*st.LastErr)
+}
+
+// monday is the Monday 00:00 UTC of t's ISO week.
+func monday(t time.Time) time.Time {
+	t = t.UTC()
+	d := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+	return d.AddDate(0, 0, -((int(d.Weekday()) + 6) % 7))
+}
+
+// trendFrom is the first day of the trend at now: the Monday trendWeeks-1 weeks before now's.
+func trendFrom(now time.Time) string {
+	return monday(now).AddDate(0, 0, -7*(trendWeeks-1)).Format(time.DateOnly)
+}
+
+// trend sums the snapshots per ISO week: each product counts with the last day stored for it in that week. Weeks
+// before trendFrom(now) and weeks without data are left out; oldest week first.
+func trend(snaps []store.Snapshot, now time.Time) []TrendPoint {
+	from := trendFrom(now)
+	type key struct{ week, product string }
+	last := map[key]store.Snapshot{}
+	for _, sn := range snaps {
+		day, err := time.Parse(time.DateOnly, sn.Day)
+		if err != nil || sn.Day < from {
+			continue
+		}
+		k := key{monday(day).Format(time.DateOnly), sn.ProductID}
+		if cur, ok := last[k]; !ok || sn.Day > cur.Day {
+			last[k] = sn
+		}
+	}
+	weeks := map[string]*TrendPoint{}
+	for k, sn := range last {
+		p := weeks[k.week]
+		if p == nil {
+			p = &TrendPoint{Week: k.week}
+			weeks[k.week] = p
+		}
+		p.Now += sn.Now
+		p.Soon += sn.Soon
+		p.Watch += sn.Watch
+	}
+	out := make([]TrendPoint, 0, len(weeks))
+	for _, p := range weeks {
+		out = append(out, *p)
+	}
+	slices.SortFunc(out, func(a, b TrendPoint) int { return strings.Compare(a.Week, b.Week) })
+	return out
+}
+
+// highest is the open finding of the highest level, the latest first seen among those; nil when none is open.
+func highest(fs []store.Finding) *store.Finding {
+	var best *store.Finding
+	for i := range fs {
+		f := &fs[i]
+		if f.ResolvedAt != nil {
+			continue
+		}
+		if best == nil || cmp.Or(cmp.Compare(store.LevelRank(f.Level), store.LevelRank(best.Level)),
+			f.FirstSeen.Compare(best.FirstSeen)) > 0 {
+			best = f
+		}
+	}
+	return best
+}
+
+// vulnInfo is what a FindingRow needs of its vuln.
+type vulnInfo struct {
+	vuln    store.Vuln
+	signals Signals
+	needs   string
+	aliases []string
+}
+
+// productFacts is what the product rows need of one product, read once.
+type productFacts struct {
+	scheme vercmp.Scheme
+	// running is the product's versions in use, one per version over all sources, newest first.
+	running []store.RunningVersion
+	// stable is the self component's releases that count as "latest": not pre-release, not yanked, parsable;
+	// ascending.
+	stable    []string
+	published map[string]time.Time
+	cycles    []store.Cycle
+	comps     []store.Component
+}
+
+// cycle is the stored cycle of line.
+func (pf *productFacts) cycle(line string) (store.Cycle, bool) {
+	for _, c := range pf.cycles {
+		if c.Line == line {
+			return c, true
+		}
+	}
+	return store.Cycle{}, false
+}
+
+// latest is the highest stable release, of line when line is not "".
+func (pf *productFacts) latest(line string) string {
+	for _, v := range slices.Backward(pf.stable) {
+		if line == "" || lineOf(pf.scheme, v) == line {
+			return v
+		}
+	}
+	return ""
+}
+
+// reader reads and caches the rows one request builds from.
+type reader struct {
+	ctx      context.Context
+	st       *store.Store
+	now      time.Time
+	products []store.Product
+	byID     map[string]store.Product
+	mutes    map[int64]store.Mute
+	vulns    map[string]*vulnInfo
+	facts    map[string]*productFacts
+}
+
+// newReader reads the products and mutes every builder needs.
+func newReader(ctx context.Context, st *store.Store, now time.Time) (*reader, error) {
+	prods, err := st.Products(ctx)
+	if err != nil {
+		return nil, err
+	}
+	mutes, err := st.Mutes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	r := &reader{ctx: ctx, st: st, now: now, products: prods, byID: map[string]store.Product{}, mutes: mutes,
+		vulns: map[string]*vulnInfo{}, facts: map[string]*productFacts{}}
+	for _, p := range prods {
+		r.byID[p.ID] = p
+	}
+	return r, nil
+}
+
+// vuln reads a vuln's summary, signals, needs and aliases, once per request.
+func (r *reader) vuln(id string) (*vulnInfo, error) {
+	if vi, ok := r.vulns[id]; ok {
+		return vi, nil
+	}
+	v, ok, err := r.st.Vuln(r.ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		v = store.Vuln{ID: id}
+	}
+	sg, err := r.st.Signal(r.ctx, v.ID)
+	if err != nil {
+		return nil, err
+	}
+	needs, _, err := r.st.LLMOutput(r.ctx, v.ID, "needs")
+	if err != nil {
+		return nil, err
+	}
+	aliases, err := r.st.Aliases(r.ctx, v.ID)
+	if err != nil {
+		return nil, err
+	}
+	vi := &vulnInfo{vuln: v, signals: signals(v, sg), needs: needs.Output, aliases: aliases}
+	r.vulns[id] = vi
+	return vi, nil
+}
+
+// findingRow builds a FindingRow.
+func (r *reader) findingRow(f store.Finding) (FindingRow, error) {
+	vi, err := r.vuln(f.VulnID)
+	if err != nil {
+		return FindingRow{}, err
+	}
+	_, muted := r.mutes[f.ID]
+	return FindingRow{
+		ID: f.ID, VulnID: f.VulnID, Summary: vi.vuln.Summary, ProductID: f.ProductID,
+		ProductName: r.byID[f.ProductID].Name, Component: f.Component, Version: f.Version, Running: f.Running,
+		Verdict: f.Verdict, FixedIn: f.FixedIn, Level: f.Level, Triggers: list(f.Triggers), Signals: vi.signals,
+		Needs: vi.needs, FirstSeen: ts(f.FirstSeen), ResolvedAt: tsPtr(f.ResolvedAt), Muted: muted,
+	}, nil
+}
+
+// findingRows builds a FindingRow of each finding.
+func (r *reader) findingRows(fs []store.Finding) ([]FindingRow, error) {
+	out := make([]FindingRow, 0, len(fs))
+	for _, f := range fs {
+		row, err := r.findingRow(f)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, nil
+}
+
+// matches reports whether q (lower-case) is in the finding's vuln id, an alias, the summary, the product name or the
+// component.
+func (r *reader) matches(f store.Finding, q string) (bool, error) {
+	vi, err := r.vuln(f.VulnID)
+	if err != nil {
+		return false, err
+	}
+	in := func(s string) bool { return strings.Contains(strings.ToLower(s), q) }
+	if in(f.VulnID) || in(vi.vuln.Summary) || in(r.byID[f.ProductID].Name) || in(f.Component) {
+		return true, nil
+	}
+	return slices.ContainsFunc(vi.aliases, in), nil
+}
+
+// productFacts reads a product's running versions, self releases, cycles and components, once per request.
+func (r *reader) productFacts(p store.Product) (*productFacts, error) {
+	if pf, ok := r.facts[p.ID]; ok {
+		return pf, nil
+	}
+	pf := &productFacts{scheme: schemeFor(p.Kind), published: map[string]time.Time{}}
+	var err error
+	if pf.comps, err = r.st.Components(r.ctx, p.ID); err != nil {
+		return nil, err
+	}
+	if pf.cycles, err = r.st.Cycles(r.ctx, p.ID); err != nil {
+		return nil, err
+	}
+	running, err := r.st.Running(r.ctx, p.ID)
+	if err != nil {
+		return nil, err
+	}
+	byVersion := map[string]*store.RunningVersion{}
+	var versions []string
+	for _, rv := range running {
+		if cur, ok := byVersion[rv.Version]; ok {
+			cur.Hosts += rv.Hosts
+			if rv.Since.Before(cur.Since) {
+				cur.Since = rv.Since
+			}
+			continue
+		}
+		byVersion[rv.Version] = &rv
+		versions = append(versions, rv.Version)
+	}
+	for _, v := range newestFirst(pf.scheme, versions) {
+		pf.running = append(pf.running, *byVersion[v])
+	}
+	for _, c := range pf.comps {
+		if c.Role != store.RoleSelf {
+			continue
+		}
+		rels, err := r.st.Releases(r.ctx, p.ID, c.Name)
+		if err != nil {
+			return nil, err
+		}
+		var vs []string
+		for _, rel := range rels {
+			if rel.Prerelease || rel.Yanked || vercmp.Prerelease(pf.scheme, rel.Version) {
+				continue
+			}
+			vs = append(vs, rel.Version)
+			pf.published[rel.Version] = rel.Published
+		}
+		pf.stable, _ = vercmp.Sort(pf.scheme, vs)
+		break
+	}
+	r.facts[p.ID] = pf
+	return pf, nil
+}
+
+// productRow builds a ProductRow from the product's open findings.
+func (r *reader) productRow(p store.Product, open []store.Finding) (ProductRow, error) {
+	pf, err := r.productFacts(p)
+	if err != nil {
+		return ProductRow{}, err
+	}
+	latest := pf.latest("")
+	row := ProductRow{ID: p.ID, Name: p.Name, Kind: p.Kind, Icon: p.Icon, Note: p.Note, Running: []RunningRow{},
+		Latest: latest, LatestAt: tsOrNull(pf.published[latest]), Level: levelClear, Baselined: p.BaselineAt != nil}
+	for _, rv := range pf.running {
+		line := lineOf(pf.scheme, rv.Version)
+		c, ok := pf.cycle(line)
+		if line == "" {
+			ok = false
+		}
+		state, eol := support(c, ok, r.now)
+		inLine := ""
+		if line != "" {
+			inLine = pf.latest(line)
+		}
+		behind := false
+		if inLine != "" {
+			n, err := vercmp.Compare(pf.scheme, rv.Version, inLine)
+			behind = err == nil && n < 0
+		}
+		row.Running = append(row.Running, RunningRow{Version: rv.Version, Line: line, Hosts: rv.Hosts,
+			Since: ts(rv.Since), Support: state, EOL: eol, LatestInLine: inLine, Latest: latest, Behind: behind})
+	}
+	for _, f := range open {
+		row.Counts.add(f.Level)
+	}
+	if top := highest(open); top != nil {
+		vi, err := r.vuln(top.VulnID)
+		if err != nil {
+			return ProductRow{}, err
+		}
+		row.Level = top.Level
+		row.Newest = &NewestFinding{VulnID: top.VulnID, Summary: vi.vuln.Summary, Level: top.Level,
+			FirstSeen: ts(top.FirstSeen)}
+	}
+	return row, nil
+}
+
+// componentRows builds the product's components, the self component first, then by name.
+func (r *reader) componentRows(p store.Product, open []store.Finding) ([]ComponentRow, error) {
+	pf, err := r.productFacts(p)
+	if err != nil {
+		return nil, err
+	}
+	cvs, err := r.st.ComponentVersions(r.ctx, p.ID)
+	if err != nil {
+		return nil, err
+	}
+	comps := slices.Clone(pf.comps)
+	slices.SortStableFunc(comps, func(a, b store.Component) int {
+		return cmp.Compare(boolRank(a.Role != store.RoleSelf), boolRank(b.Role != store.RoleSelf))
+	})
+	out := make([]ComponentRow, 0, len(comps))
+	for _, c := range comps {
+		pkgs, err := r.st.Packages(r.ctx, c.ID)
+		if err != nil {
+			return nil, err
+		}
+		row := ComponentRow{Name: c.Name, Role: c.Role, Packages: []string{}, Versions: []ComponentVersionRow{}}
+		for _, pk := range pkgs {
+			row.Packages = append(row.Packages, pk.Name)
+		}
+		for _, cv := range cvs {
+			if cv.Component == c.Name {
+				row.Versions = append(row.Versions, ComponentVersionRow{Running: cv.Running, Version: cv.Version})
+			}
+		}
+		if len(row.Versions) == 0 && c.Role == store.RoleSelf {
+			for _, rv := range pf.running {
+				row.Versions = append(row.Versions, ComponentVersionRow{Running: rv.Version, Version: rv.Version})
+			}
+		}
+		for _, f := range open {
+			if f.Component == c.Name {
+				row.Counts.add(f.Level)
+			}
+		}
+		out = append(out, row)
+	}
+	return out, nil
+}
+
+// boolRank is 1 for true, 0 for false.
+func boolRank(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// lineRows builds one row per release line that has a cycle or a running version, newest line first.
+func (r *reader) lineRows(p store.Product) ([]LineRow, error) {
+	pf, err := r.productFacts(p)
+	if err != nil {
+		return nil, err
+	}
+	inUse := map[string]bool{}
+	var lines []string
+	for _, rv := range pf.running {
+		if l := lineOf(pf.scheme, rv.Version); l != "" && !inUse[l] {
+			inUse[l] = true
+			lines = append(lines, l)
+		}
+	}
+	for _, c := range pf.cycles {
+		if !slices.Contains(lines, c.Line) {
+			lines = append(lines, c.Line)
+		}
+	}
+	out := make([]LineRow, 0, len(lines))
+	for _, l := range newestFirst(pf.scheme, lines) {
+		c, ok := pf.cycle(l)
+		state, eol := support(c, ok, r.now)
+		latest := pf.latest(l)
+		if latest == "" {
+			latest = c.Latest
+		}
+		out = append(out, LineRow{Line: l, Latest: latest, EOL: eol, Support: state, LTS: c.LTS, Running: inUse[l]})
+	}
+	return out, nil
+}
+
+// trend reads the snapshots of one product, or of all with productID "", as a trend.
+func (r *reader) trend(productID string) ([]TrendPoint, error) {
+	snaps, err := r.st.Snapshots(r.ctx, productID, trendFrom(r.now))
+	if err != nil {
+		return nil, err
+	}
+	return trend(snaps, r.now), nil
+}
+
+// sourceRows builds every source's row.
+func sourceRows(states []store.SourceState) []SourceRow {
+	out := make([]SourceRow, 0, len(states))
+	for _, st := range states {
+		out = append(out, SourceRow{Source: st.Source, LastOK: tsPtr(st.LastOK), LastErr: tsPtr(st.LastErr),
+			Error: st.ErrText, Healthy: healthy(st)})
+	}
+	return out
+}
+
+// activityRows builds the activity feed rows.
+func activityRows(as []store.Activity) []ActivityRow {
+	out := make([]ActivityRow, 0, len(as))
+	for _, a := range as {
+		out = append(out, ActivityRow{At: ts(a.At), Kind: a.Kind, ProductID: a.ProductID, VulnID: a.VulnID,
+			Text: a.Text})
+	}
+	return out
+}
+
+// recordRow builds a RecordRow.
+func recordRow(rec store.SourceRecord) RecordRow {
+	row := RecordRow{Source: rec.Source, SourceID: rec.SourceID, URL: rec.URL, Severity: rec.Severity.String(),
+		CVSS: scoreOrNull(rec.CVSSScore), Vector: rec.CVSSVector, Published: tsOrNull(rec.Published),
+		Modified: tsOrNull(rec.Modified), Withdrawn: rec.Withdrawn, Affected: []AffectedRow{}}
+	for _, af := range rec.Affected {
+		a := AffectedRow{Ecosystem: af.Package.Ecosystem, Package: af.Package.Name, Ranges: []RangeRow{},
+			Versions: list(af.Versions)}
+		for _, rg := range af.Ranges {
+			a.Ranges = append(a.Ranges, RangeRow{Introduced: rg.Introduced, Fixed: rg.Fixed,
+				LastAffected: rg.LastAffected})
+		}
+		row.Affected = append(row.Affected, a)
+	}
+	return row
+}
+
+// textRow is an LLM output as a TextRow, nil when there is none.
+func textRow(o store.LLMOutput, ok bool) *TextRow {
+	if !ok {
+		return nil
+	}
+	return &TextRow{Text: o.Output, Model: o.Model, At: ts(o.CreatedAt)}
+}
+
+// Timeline event kinds.
+const (
+	eventPublished = "published"
+	eventSource    = "source"
+	eventKEV       = "kev"
+	eventFound     = "found"
+	eventResolved  = "resolved"
+	eventAlert     = "alert"
+	eventMuted     = "muted"
+)
+
+// findingEvents are what happened to one finding: found, resolved, each sent alert, the mute.
+type findingEvents struct {
+	finding store.Finding
+	product string
+	alerts  []store.Alert
+	mute    *store.Mute
+}
+
+// timeline is a vuln's history, oldest first: published, each record first seen at its source (the earlier of its
+// modified and fetched times), KEV added, each finding's first seen and resolved, each sent alert and each mute.
+func timeline(v store.Vuln, recs []store.SourceRecord, sg store.Signal, fes []findingEvents) []TimelineRow {
+	var out []TimelineRow
+	add := func(at time.Time, kind, text string) {
+		if !at.IsZero() {
+			out = append(out, TimelineRow{At: ts(at), Kind: kind, Text: text})
+		}
+	}
+	add(v.Published, eventPublished, "Published")
+	for _, rec := range recs {
+		at := rec.FetchedAt
+		if !rec.Modified.IsZero() && rec.Modified.Before(at) {
+			at = rec.Modified
+		}
+		add(at, eventSource, "First seen at "+rec.Source)
+	}
+	if sg.KEVAdded != nil {
+		add(*sg.KEVAdded, eventKEV, "Added to CISA KEV")
+	}
+	for _, fe := range fes {
+		f := fe.finding
+		where := fmt.Sprintf("%s %s", fe.product, f.Running)
+		if f.Component != "" && f.Component != f.ProductID {
+			where += " (" + f.Component + " " + f.Version + ")"
+		}
+		add(f.FirstSeen, eventFound, "Found in "+where)
+		if f.ResolvedAt != nil {
+			add(*f.ResolvedAt, eventResolved, "Resolved in "+where)
+		}
+		for _, a := range fe.alerts {
+			if a.SentAt != nil {
+				add(*a.SentAt, eventAlert, "Alert sent: "+a.Title)
+			}
+		}
+		if fe.mute != nil {
+			text := "Muted in " + where
+			if fe.mute.Note != "" {
+				text += ": " + fe.mute.Note
+			}
+			add(fe.mute.MutedAt, eventMuted, text)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b TimelineRow) int { return strings.Compare(a.At, b.At) })
+	return list(out)
+}
+
+// vulnLevel is a vuln's level and triggers: those of its most urgent open finding, clear when none is open.
+func vulnLevel(fs []store.Finding) (string, []string) {
+	top := highest(fs)
+	if top == nil {
+		return levelClear, []string{}
+	}
+	return top.Level, list(top.Triggers)
+}
