@@ -15,3 +15,5 @@ Vulnerability watchlist dashboard: tracked OSS products, findings against the ru
 - Env vars: `BACKEND_*`, never the project name.
 - No README, no INSTALL.md on purpose.
 - UI name is "Radar" (capital R) wherever it is visible; repo, module and image stay lowercase.
+- `docs/schema.md` = `TestSchemaDoc` golden (in `backend/`: `SCHEMADOC_UPDATE=1 go test ./... -run TestSchemaDoc`); regen after a migration or model.go change. model.go holds only row types, each with its `Table:` line.
+- Watchlist is `conf/watchlist.yaml`, read once at start. YAML via go.yaml.in/yaml (575 stars 2026-12, under the usual 1k floor; accepted because it is actively maintained).

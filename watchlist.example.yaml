@@ -1,0 +1,54 @@
+# Radar's watchlist. Copy to conf/watchlist.yaml; read once at start, unknown keys are an error.
+products:
+  # id: unique key, lowercase letters, digits and dashes. Every kind.
+  - id: litellm
+    # name: what the UI shows. Every kind.
+    name: LiteLLM
+    # kind: how vulnerabilities and releases are looked up: pypi, maven-boot, jdk, php, packagist or wordpress.
+    kind: pypi
+    # package: the PyPI project (pypi) or Composer vendor/name (packagist). Only those two kinds, both need it.
+    package: litellm
+    # repo: GitHub owner/name for release notes. Optional, every kind.
+    repo: BerriAI/litellm
+    # running: the versions in use. Optional, every kind.
+    running: ["1.98.4"]
+    # note: a free-text remark the UI shows. Optional, every kind. (icon: likewise optional.)
+    note: proxy
+
+  # maven-boot: Spring Boot. Without a components key it tracks Radar's default set (spring-framework, tomcat,
+  # jackson, ...); components: [{name: ..., packages: ["group:artifact", ...]}] replaces that set.
+  - id: spring-boot
+    name: Spring Boot
+    kind: maven-boot
+    running: ["3.4.0"]
+
+  - id: java
+    name: Java 25
+    kind: jdk
+    # major: the JDK feature release. jdk only, needed. (distribution: jdk only, defaults to temurin.)
+    major: 25
+    running: ["25.0.4"]
+
+  - id: php
+    name: PHP
+    kind: php
+    repo: php/php-src
+    running: ["8.3.30"]
+
+  - id: moodle
+    name: Moodle
+    kind: packagist
+    package: moodle/moodle
+    running: ["4.5.15"]
+
+  - id: wordpress
+    name: WordPress
+    kind: wordpress
+    repo: WordPress/wordpress-develop
+    running: ["7.1.5"]
+    # plugins: wordpress.org plugin slugs. wordpress only, optional.
+    plugins: ["elementor"]
+
+# intervals: poll interval per source as a Go duration, at least 1m. Optional.
+# intervals:
+#   osv: 30m

@@ -1,0 +1,313 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/trick77/radar/internal/watch"
+)
+
+// SourceFile is the running_version source of the watchlist's versions.
+const SourceFile = "file"
+
+// Component roles.
+const (
+	RoleSelf    = "self"
+	RoleManaged = "managed"
+	RolePlugin  = "plugin"
+)
+
+// wantComponent is a component as the watchlist asks for it.
+type wantComponent struct {
+	name, role string
+	pkgs       [][2]string // ecosystem, name
+}
+
+// components maps a watchlist product to its components and their packages.
+func components(p watch.Product) []wantComponent {
+	self := func(ecosystem, name string) []wantComponent {
+		return []wantComponent{{name: p.ID, role: RoleSelf, pkgs: [][2]string{{ecosystem, name}}}}
+	}
+	switch p.Kind {
+	case watch.KindPyPI:
+		return self("PyPI", p.Package)
+	case watch.KindPackagist:
+		return self("Packagist", p.Package)
+	case watch.KindJDK:
+		return self("JDK", fmt.Sprintf("%s-%d", p.Distribution, p.Major))
+	case watch.KindPHP:
+		return self("PHP", "php")
+	case watch.KindWordPress:
+		out := self("WordPress", "core")
+		for _, slug := range p.Plugins {
+			out = append(out, wantComponent{name: slug, role: RolePlugin, pkgs: [][2]string{{"WordPress-plugin", slug}}})
+		}
+		return out
+	case watch.KindMavenBoot:
+		out := make([]wantComponent, 0, len(p.Components))
+		for _, c := range p.Components {
+			role := RoleManaged
+			if c.Name == "spring-boot" {
+				role = RoleSelf
+			}
+			wc := wantComponent{name: c.Name, role: role}
+			for _, pkg := range c.Packages {
+				wc.pkgs = append(wc.pkgs, [2]string{"Maven", pkg})
+			}
+			out = append(out, wc)
+		}
+		return out
+	}
+	return nil
+}
+
+// fingerprint is an order-independent text of a component set, to tell whether the stored one differs.
+func fingerprint(cs []wantComponent) string {
+	lines := make([]string, 0, len(cs))
+	for _, c := range cs {
+		pkgs := make([]string, 0, len(c.pkgs))
+		for _, p := range c.pkgs {
+			pkgs = append(pkgs, p[0]+"\x00"+p[1])
+		}
+		slices.Sort(pkgs)
+		pkgs = slices.Compact(pkgs)
+		lines = append(lines, c.name+"\x01"+c.role+"\x01"+strings.Join(pkgs, "\x02"))
+	}
+	slices.Sort(lines)
+	return strings.Join(lines, "\n")
+}
+
+// SyncWatchlist brings the product, component and watchlist running_version rows in step with w, in one
+// transaction. An existing product keeps its first_seen and baseline_at, a version still listed keeps its since; a
+// product no longer listed goes with everything it owns.
+func (s *Store) SyncWatchlist(ctx context.Context, w watch.Watchlist, now time.Time) (err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+	listed := make([]any, 0, len(w.Products))
+	for i, p := range w.Products {
+		if err := syncProduct(ctx, tx, p, i, now); err != nil {
+			return fmt.Errorf("product %s: %w", p.ID, err)
+		}
+		listed = append(listed, p.ID)
+	}
+	del := `DELETE FROM product`
+	if len(listed) > 0 {
+		del += ` WHERE id NOT IN (` + strings.TrimSuffix(strings.Repeat("?,", len(listed)), ",") + `)` //nolint:gosec // G202: only "?" placeholders are concatenated
+	}
+	if _, err := tx.ExecContext(ctx, del, listed...); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func syncProduct(ctx context.Context, tx *sql.Tx, p watch.Product, position int, now time.Time) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO product (id, name, kind, repo, icon, note, position, first_seen)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET name = excluded.name, kind = excluded.kind, repo = excluded.repo,
+			icon = excluded.icon, note = excluded.note, position = excluded.position`,
+		p.ID, p.Name, string(p.Kind), p.Repo, p.Icon, p.Note, position, now.Unix())
+	if err != nil {
+		return err
+	}
+	if err := syncComponents(ctx, tx, p.ID, components(p)); err != nil {
+		return err
+	}
+	return syncRunning(ctx, tx, p.ID, p.Running, now)
+}
+
+// storedComponents reads a product's components with their packages.
+func storedComponents(ctx context.Context, tx *sql.Tx, productID string) ([]wantComponent, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT c.id, c.name, c.role, p.ecosystem, p.name
+		FROM component c LEFT JOIN component_package p ON p.component_id = c.id
+		WHERE c.product_id = ? ORDER BY c.id`, productID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []wantComponent
+	last := int64(-1)
+	for rows.Next() {
+		var (
+			id             int64
+			name, role     string
+			ecosystem, pkg sql.NullString
+		)
+		if err := rows.Scan(&id, &name, &role, &ecosystem, &pkg); err != nil {
+			return nil, err
+		}
+		if id != last {
+			out = append(out, wantComponent{name: name, role: role})
+			last = id
+		}
+		if ecosystem.Valid {
+			c := &out[len(out)-1]
+			c.pkgs = append(c.pkgs, [2]string{ecosystem.String, pkg.String})
+		}
+	}
+	return out, rows.Err()
+}
+
+func syncComponents(ctx context.Context, tx *sql.Tx, productID string, want []wantComponent) error {
+	have, err := storedComponents(ctx, tx, productID)
+	if err != nil {
+		return err
+	}
+	if fingerprint(have) == fingerprint(want) {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM component WHERE product_id = ?`, productID); err != nil {
+		return err
+	}
+	for _, c := range want {
+		var id int64
+		err := tx.QueryRowContext(ctx, `INSERT INTO component (product_id, name, role) VALUES (?, ?, ?) RETURNING id`,
+			productID, c.name, c.role).Scan(&id)
+		if err != nil {
+			return err
+		}
+		for _, p := range c.pkgs {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO component_package (component_id, ecosystem, name)
+				VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, id, p[0], p[1]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func syncRunning(ctx context.Context, tx *sql.Tx, productID string, versions []string, now time.Time) error {
+	rows, err := tx.QueryContext(ctx, `SELECT version FROM running_version WHERE product_id = ? AND source = ?`,
+		productID, SourceFile)
+	if err != nil {
+		return err
+	}
+	var gone []string
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if !slices.Contains(versions, v) {
+			gone = append(gone, v)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+	for _, v := range gone {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM running_version WHERE product_id = ? AND version = ? AND source = ?`,
+			productID, v, SourceFile); err != nil {
+			return err
+		}
+	}
+	for _, v := range versions {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO running_version (product_id, version, source, since)
+			VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`, productID, v, SourceFile, now.Unix()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Products lists every product in watchlist order.
+func (s *Store) Products(ctx context.Context) ([]Product, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, kind, repo, icon, note, position, first_seen, baseline_at
+		FROM product ORDER BY position`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Product
+	for rows.Next() {
+		var (
+			p         Product
+			firstSeen int64
+			baseline  sql.NullInt64
+		)
+		if err := rows.Scan(&p.ID, &p.Name, &p.Kind, &p.Repo, &p.Icon, &p.Note, &p.Position, &firstSeen, &baseline); err != nil {
+			return nil, err
+		}
+		p.FirstSeen = time.Unix(firstSeen, 0).UTC()
+		if baseline.Valid {
+			t := time.Unix(baseline.Int64, 0).UTC()
+			p.BaselineAt = &t
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// Components lists a product's components by name.
+func (s *Store) Components(ctx context.Context, productID string) ([]Component, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, product_id, name, role FROM component WHERE product_id = ?
+		ORDER BY name`, productID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Component
+	for rows.Next() {
+		var c Component
+		if err := rows.Scan(&c.ID, &c.ProductID, &c.Name, &c.Role); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// Packages lists a component's packages by ecosystem and name.
+func (s *Store) Packages(ctx context.Context, componentID int64) ([]ComponentPackage, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT component_id, ecosystem, name FROM component_package
+		WHERE component_id = ? ORDER BY ecosystem, name`, componentID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []ComponentPackage
+	for rows.Next() {
+		var p ComponentPackage
+		if err := rows.Scan(&p.ComponentID, &p.Ecosystem, &p.Name); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// Running lists a product's running versions, of every source, by version and source.
+func (s *Store) Running(ctx context.Context, productID string) ([]RunningVersion, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT product_id, version, source, hosts, since FROM running_version
+		WHERE product_id = ? ORDER BY version, source`, productID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []RunningVersion
+	for rows.Next() {
+		var (
+			v     RunningVersion
+			since int64
+		)
+		if err := rows.Scan(&v.ProductID, &v.Version, &v.Source, &v.Hosts, &since); err != nil {
+			return nil, err
+		}
+		v.Since = time.Unix(since, 0).UTC()
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
