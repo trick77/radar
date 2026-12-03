@@ -2,6 +2,7 @@
 package config
 
 import (
+	"strings"
 	"time"
 
 	"github.com/trick77/ship/kit/env"
@@ -32,6 +33,14 @@ type Config struct {
 	PollFast, PollSlow, PollDaily time.Duration
 	// Offline keeps the poller from starting, for local UI work on a prepared database.
 	Offline bool
+	// NotifyURLs are the shoutrrr URLs of the notification channels; none = alerts are stored, not sent. They hold
+	// credentials: never log them.
+	NotifyURLs []string
+	// PublicURL is where Radar is reached from outside, "https://radar.example.org" without a trailing slash; ""
+	// leaves the links out of the alerts.
+	PublicURL string
+	// MuteSecret signs the mute links; "" = a key generated into the data dir.
+	MuteSecret string
 }
 
 // Load reads the configuration through lookup (os.Getenv in production, a map in tests) and reports every fault at
@@ -48,8 +57,35 @@ func Load(lookup func(string) string) (Config, error) {
 		PollSlow:    pollInterval(r, "BACKEND_POLL_SLOW", DefaultPollSlow),
 		PollDaily:   pollInterval(r, "BACKEND_POLL_DAILY", DefaultPollDaily),
 		Offline:     r.Bool("BACKEND_OFFLINE", false),
+		NotifyURLs:  notifyURLs(r.String("BACKEND_NOTIFY_URLS", "")),
+		PublicURL:   publicURL(r, "BACKEND_PUBLIC_URL"),
+		MuteSecret:  r.String("BACKEND_MUTE_SECRET", ""),
 	}
 	return cfg, r.Err()
+}
+
+// notifyURLs splits the channel URLs on spaces and newlines, not commas: a shoutrrr URL may hold one (smtp's
+// to=a,b). Nil when there are none.
+func notifyURLs(s string) []string {
+	urls := strings.Fields(s)
+	if len(urls) == 0 {
+		return nil
+	}
+	return urls
+}
+
+// publicURL reads an absolute http(s) URL without a path, query or fragment; a trailing slash is dropped.
+func publicURL(r *env.Reader, name string) string {
+	u := r.URL(name, "")
+	if u == nil {
+		return ""
+	}
+	if strings.Trim(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		r.Fail("%s: %q must be scheme and host only, without a path", name, u.Redacted())
+		return ""
+	}
+	u.Path, u.RawPath, u.ForceQuery = "", "", false
+	return u.String()
 }
 
 // pollInterval reads a poll interval and faults one below MinPoll.

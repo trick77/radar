@@ -1,6 +1,7 @@
 package config
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +18,7 @@ func TestLoad_defaults(t *testing.T) {
 	}
 	want := Config{Addr: ":8080", DataDir: "data", ConfDir: "conf",
 		PollFast: 15 * time.Minute, PollSlow: time.Hour, PollDaily: 24 * time.Hour}
-	if cfg != want {
+	if !reflect.DeepEqual(cfg, want) {
 		t.Errorf("Load = %+v, want %+v", cfg, want)
 	}
 }
@@ -39,7 +40,7 @@ func TestLoad_fromEnv(t *testing.T) {
 	}
 	want := Config{Addr: "127.0.0.1:9000", DataDir: "/data", ConfDir: "/conf", GitHubToken: "ghp_x",
 		NVDKey: "nvd-key", PollFast: 5 * time.Minute, PollSlow: 2 * time.Hour, PollDaily: 48 * time.Hour, Offline: true}
-	if cfg != want {
+	if !reflect.DeepEqual(cfg, want) {
 		t.Errorf("Load = %+v, want %+v", cfg, want)
 	}
 }
@@ -69,5 +70,43 @@ func TestLoad_badPoll(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not name %s", err, want)
 		}
+	}
+}
+
+func TestLoad_notify(t *testing.T) {
+	cfg, err := Load(lookup(map[string]string{
+		"BACKEND_NOTIFY_URLS": " ntfy://ntfy.sh/topic\n\tpushover://shoutrrr:tok@user/  smtp://u:p@h:587/?to=a@b,c@d ",
+		"BACKEND_PUBLIC_URL":  "https://radar.example.org/",
+		"BACKEND_MUTE_SECRET": "s3cret",
+	}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	wantURLs := []string{"ntfy://ntfy.sh/topic", "pushover://shoutrrr:tok@user/", "smtp://u:p@h:587/?to=a@b,c@d"}
+	if !reflect.DeepEqual(cfg.NotifyURLs, wantURLs) {
+		t.Errorf("NotifyURLs = %q, want %q", cfg.NotifyURLs, wantURLs)
+	}
+	if cfg.PublicURL != "https://radar.example.org" {
+		t.Errorf("PublicURL = %q", cfg.PublicURL)
+	}
+	if cfg.MuteSecret != "s3cret" {
+		t.Errorf("MuteSecret = %q", cfg.MuteSecret)
+	}
+}
+
+func TestLoad_badPublicURL(t *testing.T) {
+	for _, v := range []string{"radar.example.org", "ftp://radar.example.org", "https://radar.example.org/radar",
+		"https://radar.example.org/?x=1", "https://radar.example.org/#top", "https://u:p@radar.example.org"} {
+		_, err := Load(lookup(map[string]string{"BACKEND_PUBLIC_URL": v}))
+		if err == nil || !strings.Contains(err.Error(), "BACKEND_PUBLIC_URL") {
+			t.Errorf("%q: error %v", v, err)
+		}
+		if err != nil && strings.Contains(err.Error(), "u:p@") {
+			t.Errorf("%q: error %q quotes the credentials", v, err)
+		}
+	}
+	cfg, err := Load(lookup(map[string]string{"BACKEND_PUBLIC_URL": "http://localhost:8080"}))
+	if err != nil || cfg.PublicURL != "http://localhost:8080" {
+		t.Errorf("PublicURL = %q, err %v", cfg.PublicURL, err)
 	}
 }

@@ -67,6 +67,8 @@ type Options struct {
 	// OnChange is called after a pass that changed findings, signals or releases (the API's event stream hooks in
 	// here); may be nil.
 	OnChange func()
+	// AfterPass is called at the end of every pass, after OnChange (the alerter hooks in here); may be nil.
+	AfterPass func(ctx context.Context)
 }
 
 // Poller runs the passes. Passes never overlap.
@@ -168,7 +170,7 @@ func (ps *pass) activity(ctx context.Context, kind, productID, vulnID, text stri
 }
 
 // finish stores the pass's source states (a failure streak's first failure goes to the activity feed) and calls
-// OnChange when the pass changed anything.
+// OnChange when the pass changed anything, then AfterPass.
 func (ps *pass) finish(ctx context.Context) error {
 	st := ps.p.o.Store
 	names := make([]string, 0, len(ps.failed))
@@ -205,6 +207,9 @@ func (ps *pass) finish(ctx context.Context) error {
 	}
 	if ps.changed && ps.p.o.OnChange != nil {
 		ps.p.o.OnChange()
+	}
+	if ps.p.o.AfterPass != nil {
+		ps.p.o.AfterPass(ctx)
 	}
 	return nil
 }
