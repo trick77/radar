@@ -1,0 +1,377 @@
+// The overview: what needs doing, per product, over time, and lately.
+import type { MouseEvent } from "react";
+
+import type {
+  ActivityRow,
+  Overview as OverviewData,
+  ProductRow,
+  RunningRow,
+  SourceRow,
+} from "../api/types";
+import { Cell } from "../components/Cell";
+import { Empty, SkeletonRows } from "../components/Empty";
+import { ErrorNote } from "../components/ErrorNote";
+import { LevelBadge, levelLabel, levels } from "../components/LevelBadge";
+import { ProductIcon } from "../components/ProductIcon";
+import { formatDate, RelTime } from "../components/RelTime";
+import { TrendChart } from "../components/TrendChart";
+import type { ApiState } from "../data";
+import { isPlainClick, Link, navigate, sep, usePageTitle } from "../router";
+
+// rowClick follows a row's own target unless the click hit a link inside it.
+export function rowClick(to: string) {
+  return (e: MouseEvent<HTMLElement>) => {
+    if (!isPlainClick(e)) return;
+    const target = e.target as Element;
+    if (target.closest("a, button, input, select, label")) return;
+    navigate(to);
+  };
+}
+
+// clip shortens a summary to what fits two lines of a table cell.
+export function clip(text: string, max = 110): string {
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > max * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,.;:]+$/, "")}…`;
+}
+
+function supportLine(r: RunningRow): { text: string; warn: boolean } | null {
+  if (!r.eol) return null;
+  const date = formatDate(r.eol);
+  switch (r.support) {
+    case "supported":
+      return { text: `supported until ${date}`, warn: false };
+    case "ending":
+      return { text: `ends ${date}`, warn: true };
+    case "eol":
+      return { text: `end of life since ${date}`, warn: true };
+    default:
+      return null;
+  }
+}
+
+function Running({ rows }: { rows: RunningRow[] }) {
+  if (rows.length === 0) return <span className="text-faint">{"—"}</span>;
+  return (
+    <div className="flex flex-col gap-1">
+      {rows.map((r) => {
+        const s = supportLine(r);
+        return (
+          <div key={r.version}>
+            <span className="ver">{r.version}</span>
+            {s && (
+              <span className={`l2${s.warn ? " warn-t" : ""}`}>{s.text}</span>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function Latest({ p }: { p: ProductRow }) {
+  if (!p.latest) return <span className="text-faint">{"—"}</span>;
+  const behind = p.running.some((r) => r.behind);
+  return (
+    <>
+      <span className="ver">{p.latest}</span>
+      {p.running.length > 0 && (
+        <span className={`l2${behind ? " warn-t" : ""}`}>
+          {behind ? "update available" : "up to date"}
+        </span>
+      )}
+    </>
+  );
+}
+
+function Count({ n, level }: { n: number; level: string }) {
+  return (
+    <span className={`cnt ${n === 0 ? "cnt-z" : `cnt-${level}`}`}>{n}</span>
+  );
+}
+
+function ProductRowView({ p }: { p: ProductRow }) {
+  return (
+    <tr className="go" onClick={rowClick(`/p/${encodeURIComponent(p.id)}`)}>
+      <Cell className="cell-head">
+        <div className="prod">
+          <ProductIcon product={p} />
+          <div className="min-w-0">
+            <Link to={`/p/${encodeURIComponent(p.id)}`}>{p.name}</Link>
+            {p.note && <span className="l2">{p.note}</span>}
+          </div>
+        </div>
+      </Cell>
+      <Cell label="Running" className="whitespace-nowrap">
+        <Running rows={p.running} />
+      </Cell>
+      <Cell label="Latest" className="whitespace-nowrap">
+        <Latest p={p} />
+      </Cell>
+      <Cell label="Action">
+        <LevelBadge level={p.level} />
+      </Cell>
+      {p.baselined ? (
+        levels.map((lv) => (
+          <Cell key={lv} className="num" label={levelLabel[lv]}>
+            <Count n={p.counts[lv]} level={lv} />
+          </Cell>
+        ))
+      ) : (
+        <Cell colSpan={3} className="num text-muted" label="Open">
+          First scan running
+        </Cell>
+      )}
+      <Cell label="Newest finding" className="cell-wide">
+        {p.newest ? (
+          <>
+            <Link
+              className="lnk"
+              to={`/v/${encodeURIComponent(p.newest.vulnId)}`}
+              title={p.newest.summary}
+            >
+              {clip(p.newest.summary || p.newest.vulnId)}
+            </Link>
+            <span className="l2 code">
+              {p.newest.vulnId}
+              {sep}
+              {formatDate(p.newest.firstSeen)}
+            </span>
+          </>
+        ) : (
+          <span className="text-faint">{"—"}</span>
+        )}
+      </Cell>
+    </tr>
+  );
+}
+
+function Products({ data }: { data: OverviewData | undefined }) {
+  return (
+    <div className="panel">
+      <table className="t t-cards">
+        <thead>
+          <tr>
+            <th>Product</th>
+            <th>Running</th>
+            <th>Latest</th>
+            <th>Action</th>
+            {levels.map((lv) => (
+              <th key={lv} className="num">
+                {levelLabel[lv]}
+              </th>
+            ))}
+            <th>Newest finding</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data ? (
+            data.products.map((p) => <ProductRowView key={p.id} p={p} />)
+          ) : (
+            <SkeletonRows cols={8} />
+          )}
+        </tbody>
+      </table>
+      {data && data.products.length === 0 && (
+        <Empty>No products on the watchlist.</Empty>
+      )}
+    </div>
+  );
+}
+
+const kindLabel: Record<string, string> = {
+  "finding-new": "new",
+  "level-up": "escalated",
+  "level-down": "eased",
+  "source-error": "source",
+  "alert-sent": "push",
+  "alert-failed": "push failed",
+};
+
+const kindClass: Record<string, string> = {
+  kev: "kind-kev",
+  exploit: "kind-kev",
+  "finding-new": "kind-new",
+  "level-up": "kind-new",
+  release: "kind-rel",
+  "source-error": "kind-warn",
+  "alert-failed": "kind-warn",
+};
+
+function ActivityItem({
+  a,
+  products,
+}: {
+  a: ActivityRow;
+  products: Map<string, ProductRow>;
+}) {
+  const p = products.get(a.productId);
+  const to = a.vulnId
+    ? `/v/${encodeURIComponent(a.vulnId)}`
+    : a.productId
+      ? `/p/${encodeURIComponent(a.productId)}`
+      : "";
+  return (
+    <li
+      className={to ? "go" : undefined}
+      onClick={to ? rowClick(to) : undefined}
+    >
+      <RelTime at={a.at} className="when" />
+      <span className={`kind ${kindClass[a.kind] ?? ""}`}>
+        {kindLabel[a.kind] ?? a.kind.replace(/-/g, " ")}
+      </span>
+      <span className="who">
+        {p ? (
+          <>
+            <ProductIcon product={p} size="sm" />
+            <Link to={`/p/${encodeURIComponent(p.id)}`}>{p.name}</Link>
+          </>
+        ) : (
+          a.productId
+        )}
+      </span>
+      <span className="what">
+        {a.vulnId ? (
+          <Link to={`/v/${encodeURIComponent(a.vulnId)}`}>{a.text}</Link>
+        ) : (
+          a.text
+        )}
+      </span>
+    </li>
+  );
+}
+
+function Activity({ data }: { data: OverviewData }) {
+  const products = new Map(data.products.map((p) => [p.id, p]));
+  const rows = data.activity
+    .slice()
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  if (rows.length === 0) return <Empty>Nothing happened yet.</Empty>;
+  return (
+    <ul className="act">
+      {rows.map((a, i) => (
+        <ActivityItem key={`${a.at}-${i}`} a={a} products={products} />
+      ))}
+    </ul>
+  );
+}
+
+function SourceItem({ s }: { s: SourceRow }) {
+  return (
+    <div className="src">
+      <span
+        className={`dot ${s.healthy ? "dot-ok" : "dot-bad"}`}
+        role="img"
+        aria-label={s.healthy ? "healthy" : "failing"}
+      />
+      <span className="truncate">{s.source}</span>
+      <span className="src-state">
+        {!s.healthy && (
+          <span className="text-danger">{s.error || "failing"}</span>
+        )}
+        {s.lastOk ? (
+          <span>
+            {s.healthy ? "" : "last ok "}
+            <RelTime at={s.lastOk} />
+          </span>
+        ) : (
+          <span>never ok</span>
+        )}
+      </span>
+    </div>
+  );
+}
+
+export function OverviewPage({ state }: { state: ApiState<OverviewData> }) {
+  usePageTitle();
+  const { data, error, reload } = state;
+  const productsWith = (lv: "now" | "soon" | "watch") =>
+    data ? data.products.filter((p) => p.counts[lv] > 0).length : 0;
+
+  return (
+    <>
+      {error && <ErrorNote error={error} onRetry={reload} stale={!!data} />}
+      <div className="tiles">
+        {levels.map((lv) => {
+          const n = productsWith(lv);
+          return (
+            <Link
+              key={lv}
+              to={`/findings?level=${lv}`}
+              className={`panel tile tile-${lv}`}
+            >
+              <div className="k">{levelLabel[lv]}</div>
+              <div className="v">
+                {data ? (
+                  data.counts[lv]
+                ) : (
+                  <span className="skeleton skeleton-num" />
+                )}
+              </div>
+              <div className="s">
+                {data
+                  ? n === 0
+                    ? "none open"
+                    : `across ${n} product${n === 1 ? "" : "s"}`
+                  : String.fromCharCode(0xa0)}
+              </div>
+            </Link>
+          );
+        })}
+      </div>
+
+      <h2 className="h2">
+        Products{" "}
+        <small>
+          what you run, what is current, what is open against your version
+        </small>
+      </h2>
+      <Products data={data} />
+
+      <h2 className="h2">
+        Open over time <small>findings affecting your versions, per week</small>
+      </h2>
+      <div className="panel">
+        {data ? (
+          <TrendChart points={data.trend} />
+        ) : (
+          <div className="trend">
+            <span className="skeleton skeleton-chart" />
+          </div>
+        )}
+      </div>
+
+      <div className="grid2">
+        <section className="min-w-0">
+          <h2 className="h2">
+            Activity <small>findings, escalations, releases, pushes</small>
+          </h2>
+          <div className="panel">
+            {data ? (
+              <Activity data={data} />
+            ) : (
+              <span className="skeleton skeleton-block" />
+            )}
+          </div>
+        </section>
+        <section className="min-w-0">
+          <h2 className="h2">
+            Sources <small>last successful poll</small>
+          </h2>
+          <div className="panel">
+            {data ? (
+              data.sources.length > 0 ? (
+                data.sources.map((s) => <SourceItem key={s.source} s={s} />)
+              ) : (
+                <Empty>No source polled yet.</Empty>
+              )
+            ) : (
+              <span className="skeleton skeleton-block" />
+            )}
+          </div>
+        </section>
+      </div>
+    </>
+  );
+}
