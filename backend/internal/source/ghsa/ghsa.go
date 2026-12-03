@@ -165,14 +165,21 @@ func convert(raw json.RawMessage, pkg source.PackageRef) (source.Advisory, error
 	return a, nil
 }
 
-// affectedRanges parses every vulnerable_version_range of g; texts that do not parse are skipped. A range without
-// an exclusive upper bound takes patched_versions as Fixed when that is a single version above the range.
+// affectedRanges parses every vulnerable_version_range of g. A range without an exclusive upper bound takes
+// patched_versions as Fixed when that is a single version above the range. A free-text range that does not parse
+// ("5.0.7, 5.1.3, 5.2.4, and 5.3.0") falls back to one open range per patched version (Fixed only), which
+// source.Match reads per release line; with no patched version either the text is skipped.
 func affectedRanges(g advisory, pkg source.PackageRef) []vercmp.Range {
 	scheme, known := vercmp.ForEcosystem(pkg.Ecosystem)
 	var out []vercmp.Range
 	for _, v := range g.Vulnerabilities {
 		rs, err := ParseRange(v.VulnerableVersionRange)
 		if err != nil {
+			if v.PatchedVersions != nil {
+				for _, p := range patchedList(*v.PatchedVersions) {
+					out = append(out, vercmp.Range{Fixed: p})
+				}
+			}
 			continue
 		}
 		patched := ""

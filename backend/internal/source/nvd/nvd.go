@@ -2,6 +2,7 @@
 package nvd
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -118,6 +119,11 @@ func (c Client) pages(ctx context.Context, q url.Values, cpe string, pkg source.
 			if err != nil {
 				return nil, err
 			}
+			// NVD is a second opinion: a record that names nothing usable for pkg is left out, never "unknown".
+			// A withdrawn one still goes through so a stored record learns it was rejected.
+			if len(a.Affected) == 0 && !a.Withdrawn {
+				continue
+			}
 			out = append(out, a)
 		}
 		start += len(page.Vulnerabilities)
@@ -226,13 +232,65 @@ func convert(raw json.RawMessage, cpe string, pkg source.PackageRef) (source.Adv
 		}
 	}
 	if aff, ok := affected(r, cpe, pkg); ok {
-		a.Affected = []source.Affected{aff}
+		if aff = narrow(aff); len(aff.Ranges) > 0 || len(aff.Versions) > 0 {
+			a.Affected = []source.Affected{aff}
+		}
 	}
 	return a, nil
 }
 
-// affected collects the vulnerable cpeMatch entries for cpe. A record without any configuration yields an empty
-// Affected (not yet analysed: unknown); one whose configurations never name cpe yields none.
+// narrow keeps the ranges and versions of aff that its package's scheme reads (every bound of a range must parse)
+// and, for a JDK package "<dist>-<major>", that belong to that major: a range by its Introduced bound, else by its
+// Fixed or LastAffected bound. Oracle's CPE lists every Java line ever affected ("1.4.2_37", "1.6.0", "21.0.13.0.3")
+// and Match would read the unparsable ones as unknown.
+func narrow(aff source.Affected) source.Affected {
+	out := source.Affected{Package: aff.Package}
+	scheme, ok := vercmp.ForEcosystem(aff.Package.Ecosystem)
+	if !ok {
+		return out
+	}
+	major := ""
+	if strings.EqualFold(aff.Package.Ecosystem, "JDK") {
+		if i := strings.LastIndex(aff.Package.Name, "-"); i >= 0 {
+			major = aff.Package.Name[i+1:]
+		}
+	}
+	inMajor := func(v string) bool {
+		if major == "" {
+			return true
+		}
+		l, err := vercmp.Line(scheme, v)
+		return err == nil && l == major
+	}
+	for _, r := range aff.Ranges {
+		valid := true
+		for _, b := range []string{r.Introduced, r.Fixed, r.LastAffected} {
+			if b != "" && !vercmp.Valid(scheme, b) {
+				valid = false
+			}
+		}
+		if !valid {
+			continue
+		}
+		owner := r.Introduced
+		if owner == "" || owner == "0" {
+			owner = cmp.Or(r.Fixed, r.LastAffected)
+		}
+		if owner != "" && !inMajor(owner) {
+			continue
+		}
+		out.Ranges = append(out.Ranges, r)
+	}
+	for _, v := range aff.Versions {
+		if vercmp.Valid(scheme, v) && inMajor(v) {
+			out.Versions = append(out.Versions, v)
+		}
+	}
+	return out
+}
+
+// affected collects the vulnerable cpeMatch entries for cpe; ok is false when the configurations never name cpe
+// (a record without any configuration yields an empty entry, which narrow then drops).
 func affected(r record, cpe string, pkg source.PackageRef) (source.Affected, bool) {
 	aff := source.Affected{Package: pkg}
 	if len(r.Configurations) == 0 {

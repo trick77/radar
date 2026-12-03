@@ -3,12 +3,14 @@ package poll
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -508,5 +510,59 @@ func TestScrub(t *testing.T) {
 	plain := errors.New("plain")
 	if got := s.scrub(plain); !errors.Is(got, plain) || s.scrub(nil) != nil {
 		t.Error("scrub changed a clean error")
+	}
+}
+
+// An OpenJDK page from before the risk-matrix format is skipped with one warning; only when no page parses does the
+// source fail.
+func TestOpenJDKOldPages(t *testing.T) {
+	good, err := os.ReadFile(filepath.Join("..", "source", "openjdk", "testdata", "openjdk-advisory-2026-11-17.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	goodOK := true
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/groups/vulnerability/advisories/":
+			_, _ = w.Write([]byte(`<a href="2026-11-17/">2026-11-17</a> <a href="2020-01-14/">2020-01-14</a>`))
+		case "/groups/vulnerability/advisories/2026-11-17":
+			if goodOK {
+				_, _ = w.Write(good)
+				return
+			}
+			_, _ = w.Write([]byte(`<html><p>maintenance</p></html>`))
+		case "/groups/vulnerability/advisories/2020-01-14":
+			_, _ = w.Write([]byte(`<html><table><tr><td>CVE-2020-2583</td></tr></table></html>`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	var logs strings.Builder
+	cfg := SourceConfig{OpenJDKURL: srv.URL, Log: slog.New(slog.NewTextHandler(&logs, nil))}
+	s := NewSources(nil, cfg)
+	p := store.Product{ID: "java", Kind: "jdk"}
+	comps := []Target{target("java", store.RoleSelf, nil, jdkPkg)}
+
+	for range 2 {
+		out, err := s.Advisories(ctx, p, comps, time.Time{})
+		if err != nil || len(out[SrcOpenJDK]) == 0 {
+			t.Fatalf("advisories = %d, err %v", len(out[SrcOpenJDK]), err)
+		}
+	}
+	if n := strings.Count(logs.String(), "date=2020-01-14"); n != 1 || strings.Count(logs.String(), "level=WARN") != 1 {
+		t.Errorf("warnings about the old page = %d:\n%s", n, logs.String())
+	}
+
+	mu.Lock()
+	goodOK = false
+	mu.Unlock()
+	_, err = s.Advisories(ctx, p, comps, time.Time{})
+	var se *SourceErrors
+	if !errors.As(err, &se) || se.Errs[SrcOpenJDK] == nil {
+		t.Errorf("no page parses: err = %v", err)
 	}
 }
