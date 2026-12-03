@@ -1,11 +1,62 @@
-// The app shell: the header with the wordmark, and the (still empty) main area.
+// The app shell: the header and the page the URL names.
+import { getOverview } from "./api/client";
+import { Header } from "./components/Header";
+import type { Overview } from "./api/types";
+import { useApi, type ApiState } from "./data";
+import { FindingsPage } from "./pages/Findings";
+import { MutePage } from "./pages/Mute";
+import { OverviewPage } from "./pages/Overview";
+import { ProductPage } from "./pages/Product";
+import { VulnPage } from "./pages/Vuln";
+import { Link, usePageTitle, useRoute, type Route } from "./router";
+
+function NotFound() {
+  usePageTitle("Not found");
+  return (
+    <>
+      <h1 className="title">Page not found</h1>
+      <p className="text-muted">
+        <Link className="lnk" to="/">
+          Back to the overview
+        </Link>
+      </p>
+    </>
+  );
+}
+
 export function App() {
+  const route = useRoute();
+  // The header, the overview and the findings filters share one overview.
+  const overview = useApi(getOverview, []);
   return (
     <div className="min-h-screen">
-      <header className="border-b border-border-faint px-6 py-4">
-        <span className="font-serif text-[25px] font-medium">Radar</span>
-      </header>
-      <main className="px-6 py-6" />
+      <Header route={route} overview={overview.data} />
+      <main className="page">
+        <Page route={route} overview={overview} />
+      </main>
     </div>
   );
+}
+
+function Page({
+  route,
+  overview,
+}: {
+  route: Route;
+  overview: ApiState<Overview>;
+}) {
+  switch (route.name) {
+    case "overview":
+      return <OverviewPage state={overview} />;
+    case "findings":
+      return <FindingsPage query={route.query} overview={overview} />;
+    case "product":
+      return <ProductPage key={route.id} id={route.id} />;
+    case "vuln":
+      return <VulnPage key={route.id} id={route.id} />;
+    case "mute":
+      return <MutePage token={route.token} />;
+    default:
+      return <NotFound />;
+  }
 }

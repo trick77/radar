@@ -1,9 +1,55 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 
 import { App } from "./App";
+import { getFindings, getOverview } from "./api/client";
+import { navigate } from "./router";
+import { overview } from "./test/fixtures";
 
-test("renders the wordmark in the header", () => {
+vi.mock("./api/client", () => ({
+  getOverview: vi.fn(),
+  getFindings: vi.fn(),
+  subscribe: vi.fn(() => () => {}),
+}));
+
+beforeEach(() => {
+  vi.mocked(getOverview).mockResolvedValue(overview());
+  vi.mocked(getFindings).mockResolvedValue({ findings: [] });
+});
+
+afterEach(() => {
+  window.history.replaceState(null, "", "/");
+});
+
+test("renders the header and the overview", async () => {
   render(<App />);
   expect(screen.getByRole("banner")).toHaveTextContent("Radar");
   expect(screen.getByRole("main")).toBeInTheDocument();
+  expect(await screen.findByText("1 of 1 sources ok")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: /Products/ })).toBeInTheDocument();
+});
+
+test("routes to each page", async () => {
+  render(<App />);
+  await screen.findByText("1 of 1 sources ok");
+
+  act(() => navigate("/findings"));
+  expect(
+    await screen.findByText("Nothing open. Radar is watching 1 products."),
+  ).toBeInTheDocument();
+
+  act(() => navigate("/p/php"));
+  expect(screen.getByRole("heading", { name: "php" })).toBeInTheDocument();
+
+  act(() => navigate("/v/CVE-2026-1"));
+  expect(
+    screen.getByRole("heading", { name: "CVE-2026-1" }),
+  ).toBeInTheDocument();
+
+  act(() => navigate("/m/tok"));
+  expect(screen.getByRole("heading", { name: "tok" })).toBeInTheDocument();
+
+  act(() => navigate("/nope"));
+  expect(
+    screen.getByRole("heading", { name: "Page not found" }),
+  ).toBeInTheDocument();
 });

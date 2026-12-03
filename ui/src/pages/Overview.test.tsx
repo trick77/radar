@@ -1,0 +1,162 @@
+import { fireEvent, render, screen, within } from "@testing-library/react";
+
+import type { Overview } from "../api/types";
+import type { ApiState } from "../data";
+import { overview, product, running } from "../test/fixtures";
+import { clip, OverviewPage } from "./Overview";
+
+function state(over: Partial<ApiState<Overview>> = {}): ApiState<Overview> {
+  return {
+    data: overview(),
+    error: undefined,
+    loading: false,
+    reload: vi.fn(),
+    ...over,
+  };
+}
+
+afterEach(() => {
+  window.history.replaceState(null, "", "/");
+});
+
+test("tiles link to the filtered findings", () => {
+  render(<OverviewPage state={state()} />);
+  const tile = screen.getByRole("link", { name: /Patch now\s*1/ });
+  expect(tile).toHaveAttribute("href", "/findings?level=now");
+  expect(tile).toHaveTextContent("across 1 product");
+  expect(screen.getByRole("link", { name: /Watch\s*0/ })).toHaveTextContent(
+    "none open",
+  );
+  expect(document.title).toBe("Radar");
+});
+
+test("product row: versions, support, counts, newest finding", () => {
+  render(<OverviewPage state={state()} />);
+  const row = screen.getAllByRole("link", { name: "PHP" })[0].closest("tr")!;
+  const r = within(row);
+  expect(r.getByText("8.3.30")).toBeInTheDocument();
+  expect(r.getByText("supported until 31.12.2027")).toBeInTheDocument();
+  expect(r.getByText("update available")).toBeInTheDocument();
+  expect(r.getByText("Patch now")).toBeInTheDocument();
+  expect(
+    r.getByRole("link", { name: "Memory corruption in stream filters" }),
+  ).toHaveAttribute("href", "/v/CVE-2026-1");
+
+  fireEvent.click(r.getByText("runtime"));
+  expect(window.location.pathname).toBe("/p/php");
+
+  window.history.replaceState(null, "", "/");
+  fireEvent.click(r.getByRole("link", { name: /Memory corruption/ }));
+  expect(window.location.pathname).toBe("/v/CVE-2026-1");
+});
+
+test("support wording, unbaselined and empty products", () => {
+  const o = overview({
+    products: [
+      product({
+        id: "boot",
+        name: "Spring Boot",
+        kind: "maven-boot",
+        running: [
+          running({ support: "eol", eol: "2025-12-31T00:00:00Z" }),
+          running({
+            version: "3.5.0",
+            support: "ending",
+            eol: "2027-01-31T00:00:00Z",
+          }),
+          running({ version: "3.6.0", support: "unknown", behind: false }),
+        ],
+        baselined: false,
+        newest: null,
+      }),
+      product({
+        id: "wp",
+        name: "WordPress",
+        running: [running({ behind: false, eol: null })],
+        level: "clear",
+      }),
+      product({ id: "x", name: "X", running: [], latest: "" }),
+    ],
+  });
+  render(<OverviewPage state={state({ data: o })} />);
+  expect(screen.getByText("end of life since 31.12.2025")).toBeInTheDocument();
+  expect(screen.getByText("ends 31.01.2027")).toBeInTheDocument();
+  expect(screen.getByText("First scan running")).toBeInTheDocument();
+  expect(screen.getByText("up to date")).toBeInTheDocument();
+  expect(screen.getByText("Nothing to do")).toBeInTheDocument();
+});
+
+test("activity, sources and trend", () => {
+  const o = overview();
+  o.activity.push(
+    {
+      at: o.generatedAt,
+      kind: "release",
+      productId: "php",
+      vulnId: "",
+      text: "8.3.37 released",
+    },
+    {
+      at: o.generatedAt,
+      kind: "source-error",
+      productId: "",
+      vulnId: "",
+      text: "nvd failed",
+    },
+  );
+  o.sources.push({
+    source: "nvd",
+    lastOk: o.generatedAt,
+    lastErr: o.generatedAt,
+    error: "rate limited",
+    healthy: false,
+  });
+  render(<OverviewPage state={state({ data: o })} />);
+  const items = screen.getAllByRole("listitem");
+  expect(items[items.length - 1]).toHaveTextContent("affects php");
+  expect(screen.getByText("new")).toBeInTheDocument();
+  expect(screen.getByText("source")).toBeInTheDocument();
+  fireEvent.click(screen.getByText("8.3.37 released"));
+  expect(window.location.pathname).toBe("/p/php");
+  expect(screen.getByText("rate limited")).toBeInTheDocument();
+  expect(screen.getByRole("img", { name: "failing" })).toBeInTheDocument();
+  expect(screen.getByText("History builds up from today")).toBeInTheDocument();
+});
+
+test("loading shows skeletons; errors keep the data", () => {
+  const reload = vi.fn();
+  const { container, rerender } = render(
+    <OverviewPage state={state({ data: undefined, loading: true })} />,
+  );
+  expect(container.querySelectorAll(".skeleton").length).toBeGreaterThan(0);
+
+  rerender(
+    <OverviewPage state={state({ error: new Error("offline"), reload })} />,
+  );
+  expect(screen.getByRole("alert")).toHaveTextContent("offline");
+  expect(screen.getAllByRole("link", { name: "PHP" })).toHaveLength(2);
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(reload).toHaveBeenCalled();
+});
+
+test("empty lists", () => {
+  render(
+    <OverviewPage
+      state={state({
+        data: overview({ products: [], activity: [], sources: [] }),
+      })}
+    />,
+  );
+  expect(screen.getByText("No products on the watchlist.")).toBeInTheDocument();
+  expect(screen.getByText("Nothing happened yet.")).toBeInTheDocument();
+  expect(screen.getByText("No source polled yet.")).toBeInTheDocument();
+});
+
+test("clip shortens long summaries at a word", () => {
+  expect(clip("short")).toBe("short");
+  const long = "word ".repeat(40);
+  const c = clip(long);
+  expect(c.length).toBeLessThanOrEqual(111);
+  expect(c.endsWith("word…")).toBe(true);
+  expect(clip("x".repeat(200), 10)).toBe("x".repeat(10) + "…");
+});

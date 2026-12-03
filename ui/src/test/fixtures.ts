@@ -1,0 +1,108 @@
+// Builders for API rows in tests; each takes overrides for the fields a test cares about.
+import type {
+  FindingRow,
+  Overview,
+  ProductRow,
+  RunningRow,
+} from "../api/types";
+
+export const hoursAgo = (h: number) =>
+  new Date(Date.now() - h * 3_600_000).toISOString();
+
+export function running(over: Partial<RunningRow> = {}): RunningRow {
+  return {
+    version: "8.3.30",
+    line: "8.3",
+    hosts: 1,
+    since: hoursAgo(100),
+    support: "supported",
+    eol: "2027-12-31T00:00:00Z",
+    latestInLine: "8.3.37",
+    latest: "8.6.0",
+    behind: true,
+    ...over,
+  };
+}
+
+export function product(over: Partial<ProductRow> = {}): ProductRow {
+  return {
+    id: "php",
+    name: "PHP",
+    kind: "php",
+    icon: "",
+    note: "runtime",
+    running: [running()],
+    latest: "8.6.0",
+    latestAt: null,
+    counts: { now: 1, soon: 2, watch: 0 },
+    level: "now",
+    newest: {
+      vulnId: "CVE-2026-1",
+      summary: "Memory corruption in stream filters",
+      level: "now",
+      firstSeen: hoursAgo(30),
+    },
+    baselined: true,
+    ...over,
+  };
+}
+
+export function finding(over: Partial<FindingRow> = {}): FindingRow {
+  return {
+    id: 1,
+    vulnId: "CVE-2026-1",
+    summary: "Memory corruption in stream filters",
+    productId: "php",
+    productName: "PHP",
+    component: "php",
+    version: "8.3.30",
+    running: "8.3.30",
+    verdict: "affected",
+    fixedIn: "8.3.36",
+    level: "now",
+    triggers: ["kev"],
+    signals: {
+      severity: "critical",
+      cvss: 9.8,
+      kev: true,
+      kevAdded: null,
+      epss: 0.8612,
+      exploit: true,
+      redhat: "critical",
+    },
+    needs: "no login",
+    firstSeen: hoursAgo(24 * 43 + 12),
+    resolvedAt: null,
+    muted: false,
+    ...over,
+  };
+}
+
+export function overview(over: Partial<Overview> = {}): Overview {
+  return {
+    generatedAt: hoursAgo(0.1),
+    version: "dev",
+    counts: { now: 1, soon: 2, watch: 0 },
+    products: [product()],
+    trend: [{ week: "2026-11-30", now: 1, soon: 2, watch: 0 }],
+    activity: [
+      {
+        at: hoursAgo(2),
+        kind: "finding-new",
+        productId: "php",
+        vulnId: "CVE-2026-1",
+        text: "CVE-2026-1 affects php 8.3.30",
+      },
+    ],
+    sources: [
+      {
+        source: "osv",
+        lastOk: hoursAgo(1),
+        lastErr: null,
+        error: "",
+        healthy: true,
+      },
+    ],
+    ...over,
+  };
+}
