@@ -1,0 +1,16 @@
+{
+  "sha256:aaa": {"Config": {"Env": [
+    "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "NGINX_VERSION=1.31.10",
+    "NJS_VERSION=1.0.2",
+    "PKG_RELEASE=1~trixie",
+    "PHP_URL=https://www.php.net/distributions/php-8.4.1.tar.xz",
+    "FOO_VERSION="
+  ]}},
+  "sha256:bbb": {"Config": {"Env": [
+    "app_version=2.1.0",
+    "APP_VERSION=2.1.0 beta",
+    "GO_VERSION=1.27.4"
+  ]}},
+  "sha256:ccc": {"Config": {"Env": null}}
+}

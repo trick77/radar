@@ -38,6 +38,10 @@ type Container struct {
 	RepoDigests  []string `json:"repo_digests,omitempty"`
 	ImageID      string   `json:"image_id"`
 	VersionLabel string   `json:"version_label,omitempty"` // org.opencontainers.image.version
+	// VersionEnv holds the variables of the image's configuration whose name ends in _VERSION (e.g.
+	// NGINX_VERSION=1.31.10); never the container's own environment, that holds secrets. Optional, so Schema stays 1:
+	// an old server ignores it, an old agent omits it.
+	VersionEnv map[string]string `json:"version_env,omitempty"`
 }
 
 // Package is one installed package the agent found.

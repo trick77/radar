@@ -1,0 +1,7 @@
+{
+  "sha256:ddd": {"Config": {"Env": [
+    "PATH=/usr/local/bin:/usr/bin:/bin",
+    "REDIS_VERSION=7.4.1",
+    "REDIS_DOWNLOAD_URL=http://download.redis.io/releases/redis-7.4.1.tar.gz"
+  ]}}
+}

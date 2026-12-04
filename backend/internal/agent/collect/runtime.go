@@ -7,8 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
+	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -67,16 +70,25 @@ type apiImage struct {
 	Labels      map[string]string `json:"Labels"`
 }
 
+// apiImageInspect is the part of an image inspect the agent reads: the image's configured environment, never a
+// container's.
+type apiImageInspect struct {
+	Config struct {
+		Env []string `json:"Env"`
+	} `json:"Config"`
+}
+
 // Containers lists the running containers, sorted by name; one without a name is left out, the hub refuses it.
-// Errors name the socket.
-func (r *Runtime) Containers(ctx context.Context) ([]agentwire.Container, error) {
+// The error names the socket and means the socket failed. Warnings are faults that cost only part of the data (an
+// image inspect that failed leaves that image's containers without VersionEnv), one line each.
+func (r *Runtime) Containers(ctx context.Context) ([]agentwire.Container, []string, error) {
 	var cs []apiContainer
 	if err := r.get(ctx, apiBase+"/containers/json", &cs); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var imgs []apiImage
 	if err := r.get(ctx, apiBase+"/images/json", &imgs); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	byID := make(map[string]apiImage, len(imgs))
 	for _, im := range imgs {
@@ -107,8 +119,79 @@ func (r *Runtime) Containers(ctx context.Context) ([]agentwire.Container, error)
 			VersionLabel: ver,
 		})
 	}
+	warnings := r.addVersionEnv(ctx, out)
 	slices.SortStableFunc(out, func(a, b agentwire.Container) int { return strings.Compare(a.Name, b.Name) })
-	return out, nil
+	return out, warnings, nil
+}
+
+// addVersionEnv inspects each distinct image of cs once and sets the containers' VersionEnv from the image's
+// configured environment. A failed inspect leaves its containers without VersionEnv and adds one warning.
+func (r *Runtime) addVersionEnv(ctx context.Context, cs []agentwire.Container) []string {
+	envs := map[string]map[string]string{}
+	var warnings []string
+	for i := range cs {
+		id := cs[i].ImageID
+		if id == "" {
+			continue
+		}
+		env, seen := envs[id]
+		if !seen {
+			var ins apiImageInspect
+			if err := r.get(ctx, apiBase+"/images/"+url.PathEscape(id)+"/json", &ins); err != nil {
+				warnings = append(warnings, fmt.Sprintf("image %s: %v", shortID(id), err))
+			} else {
+				env = versionEnv(ins.Config.Env)
+			}
+			envs[id] = env
+		}
+		cs[i].VersionEnv = env
+	}
+	return warnings
+}
+
+const (
+	// maxVersionEnv caps the VersionEnv entries of one image.
+	maxVersionEnv = 16
+	// maxVersionValue is the longest VersionEnv value kept, in bytes.
+	maxVersionValue = 64
+)
+
+var (
+	versionKey   = regexp.MustCompile(`^[A-Z][A-Z0-9_]*_VERSION$`)
+	versionValue = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+~-]*$`)
+)
+
+// versionEnv keeps the KEY=value entries of env that read as a version: an upper-case key ending in _VERSION and a
+// short value that is no URL or path. At most maxVersionEnv entries, the first by key; nil when none is left.
+func versionEnv(env []string) map[string]string {
+	kept := map[string]string{}
+	for _, kv := range env {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok || !versionKey.MatchString(k) || v == "" || len(v) > maxVersionValue || !versionValue.MatchString(v) {
+			continue
+		}
+		kept[k] = v
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	keys := slices.Sorted(maps.Keys(kept))
+	for _, k := range keys[min(len(keys), maxVersionEnv):] {
+		delete(kept, k)
+	}
+	return kept
+}
+
+// shortID is an image id as docker prints it: without the digest algorithm, 12 hex digits.
+func shortID(id string) string {
+	_, hex, ok := strings.Cut(id, ":")
+	if !ok {
+		hex = id
+	}
+	if len(hex) > 12 {
+		hex = hex[:12]
+	}
+	return hex
 }
 
 // kind is "podman" when the libpod ping answers 200, else "docker"; a ping fault reads as docker.
