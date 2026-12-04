@@ -6,6 +6,7 @@ import {
   getOverview,
   getProduct,
   getVuln,
+  me,
   postMute,
   subscribe,
 } from "./client";
@@ -89,6 +90,28 @@ test("maps a non-2xx answer to ApiError with the backend's message", async () =>
   expect(err).toMatchObject({ status: 404, message: "not found" });
 });
 
+test("a 401 sends the browser to the login page and still throws", async () => {
+  const assign = vi.fn();
+  vi.stubGlobal("location", { ...window.location, assign });
+  stubFetch(401, '{"error":"sign in"}');
+  await expect(getOverview()).rejects.toMatchObject({
+    status: 401,
+    message: "sign in",
+  });
+  expect(assign).toHaveBeenCalledWith("/login");
+
+  assign.mockClear();
+  stubFetch(403, '{"error":"no"}');
+  await expect(getOverview()).rejects.toMatchObject({ status: 403 });
+  expect(assign).not.toHaveBeenCalled();
+});
+
+test("me asks who is signed in", async () => {
+  const { calls } = stubFetch(200, '{"name":"admin token"}');
+  await expect(me()).resolves.toEqual({ name: "admin token" });
+  expect(calls[0].url).toBe("/api/v1/me");
+});
+
 test("falls back to the status text when the error body is not JSON", async () => {
   stubFetch(502, "<html>bad gateway</html>", "Bad Gateway");
   await expect(getOverview()).rejects.toMatchObject({
@@ -104,8 +127,12 @@ test("falls back to the status text when the error body is not JSON", async () =
 });
 
 class FakeEventSource {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSED = 2;
   static last: FakeEventSource | undefined;
   readonly url: string;
+  readyState = FakeEventSource.OPEN;
   closed = false;
   private listeners = new Map<string, Set<() => void>>();
 
@@ -146,4 +173,23 @@ test("subscribe calls back on each change event until closed", () => {
   expect(es?.closed).toBe(true);
   es?.emit("change");
   expect(onChange).toHaveBeenCalledTimes(2);
+});
+
+test("a refused stream probes me once, a reconnecting one does not", async () => {
+  vi.stubGlobal("EventSource", FakeEventSource);
+  const { calls } = stubFetch(200, '{"name":"admin token"}');
+  const stop = subscribe(() => {});
+  const es = FakeEventSource.last;
+  if (!es) throw new Error("no stream");
+
+  es.readyState = FakeEventSource.CONNECTING;
+  es.emit("error");
+  expect(calls).toHaveLength(0);
+
+  es.readyState = FakeEventSource.CLOSED;
+  es.emit("error");
+  es.emit("error");
+  await vi.waitFor(() => expect(calls).toHaveLength(1));
+  expect(calls[0].url).toBe("/api/v1/me");
+  stop();
 });

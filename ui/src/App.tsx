@@ -2,7 +2,7 @@
 import { getOverview } from "./api/client";
 import { Header } from "./components/Header";
 import type { Overview } from "./api/types";
-import { useApi, type ApiState } from "./data";
+import { useApi, useMe, type ApiState } from "./data";
 import { FindingsPage } from "./pages/Findings";
 import { HostPage } from "./pages/Host";
 import { HostsPage } from "./pages/Hosts";
@@ -30,9 +30,10 @@ export function App() {
   const route = useRoute();
   // The header, the overview and the findings filters share one overview.
   const overview = useApi(getOverview, []);
+  const me = useMe();
   return (
     <div className="min-h-screen">
-      <Header route={route} overview={overview.data} />
+      <Header route={route} overview={overview.data} name={me.data?.name} />
       <main className="page">
         <Page route={route} overview={overview} />
       </main>

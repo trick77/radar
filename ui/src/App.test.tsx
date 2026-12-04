@@ -1,7 +1,7 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 
 import { App } from "./App";
-import { getFindings, getOverview } from "./api/client";
+import { getFindings, getOverview, me } from "./api/client";
 import { navigate } from "./router";
 import { overview } from "./test/fixtures";
 
@@ -11,6 +11,7 @@ vi.mock("./api/client", () => ({
   getProduct: vi.fn(() => new Promise(() => {})),
   getVuln: vi.fn(() => new Promise(() => {})),
   getMute: vi.fn(() => new Promise(() => {})),
+  me: vi.fn(() => Promise.resolve({ name: "admin token" })),
   subscribe: vi.fn(() => () => {}),
 }));
 
@@ -29,6 +30,8 @@ test("renders the header and the overview", async () => {
   expect(screen.getByRole("main")).toBeInTheDocument();
   expect(await screen.findByText("1 of 1 sources ok")).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: /Products/ })).toBeInTheDocument();
+  expect(await screen.findByText("admin token")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
 });
 
 test("routes to each page", async () => {
@@ -57,4 +60,13 @@ test("routes to each page", async () => {
   expect(
     screen.getByRole("heading", { name: "Page not found" }),
   ).toBeInTheDocument();
+});
+
+test("keeps sign-out in the header when me fails", async () => {
+  vi.mocked(me).mockRejectedValueOnce(new Error("boom"));
+  render(<App />);
+  await screen.findByText("1 of 1 sources ok");
+  await waitFor(() => expect(me).toHaveBeenCalled());
+  expect(screen.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
+  expect(screen.queryByText("admin token")).toBeNull();
 });
