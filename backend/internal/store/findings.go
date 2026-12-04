@@ -39,7 +39,7 @@ func LevelRank(level string) int {
 const levelRankSQL = `CASE level WHEN 'now' THEN 3 WHEN 'soon' THEN 2 WHEN 'watch' THEN 1 ELSE 0 END`
 
 // SaveFinding inserts f or updates the row with the same (vuln, product, component, running): version, verdict,
-// fixed_in, level, triggers and last_seen are overwritten, resolved_at is cleared, first_seen and baseline are kept.
+// fixed_in, clean_in, fix_known, level, triggers and last_seen are overwritten, resolved_at is cleared, first_seen and baseline are kept.
 // Re-opening a resolved row deletes its alerts in the same transaction, so its triggers alert again.
 // It sets f.ID (and f.FirstSeen, f.Baseline to the kept values) and reports whether the row is new (or was resolved
 // before) and the level it had before ("" when new). A zero f.FirstSeen on a new row is f.LastSeen.
@@ -65,10 +65,11 @@ func (s *Store) SaveFinding(ctx context.Context, f *Finding) (isNew bool, prevLe
 			}
 			isNew, prevLevel = true, ""
 			return tx.QueryRowContext(ctx, `INSERT INTO finding (vuln_id, product_id, component, running, version,
-					verdict, fixed_in, level, triggers, baseline, first_seen, last_seen)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
-				f.VulnID, f.ProductID, f.Component, f.Running, f.Version, f.Verdict, f.FixedIn, f.Level, triggers,
-				boolInt(f.Baseline), f.FirstSeen.Unix(), f.LastSeen.Unix()).Scan(&f.ID)
+					verdict, fixed_in, clean_in, fix_known, level, triggers, baseline, first_seen, last_seen)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+				f.VulnID, f.ProductID, f.Component, f.Running, f.Version, f.Verdict, f.FixedIn, f.CleanIn,
+				nullInt(f.FixKnown), f.Level, triggers, boolInt(f.Baseline), f.FirstSeen.Unix(),
+				f.LastSeen.Unix()).Scan(&f.ID)
 		}
 		if err != nil {
 			return err
@@ -81,9 +82,9 @@ func (s *Store) SaveFinding(ctx context.Context, f *Finding) (isNew bool, prevLe
 				return err
 			}
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE finding SET version = ?, verdict = ?, fixed_in = ?, level = ?,
-			triggers = ?, last_seen = ?, resolved_at = NULL WHERE id = ?`,
-			f.Version, f.Verdict, f.FixedIn, f.Level, triggers, f.LastSeen.Unix(), id)
+		_, err = tx.ExecContext(ctx, `UPDATE finding SET version = ?, verdict = ?, fixed_in = ?, clean_in = ?,
+			fix_known = ?, level = ?, triggers = ?, last_seen = ?, resolved_at = NULL WHERE id = ?`,
+			f.Version, f.Verdict, f.FixedIn, f.CleanIn, nullInt(f.FixKnown), f.Level, triggers, f.LastSeen.Unix(), id)
 		return err
 	})
 	if err != nil {
@@ -132,8 +133,16 @@ func (s *Store) InheritFinding(ctx context.Context, from, to int64) error {
 	})
 }
 
-const findingCols = `id, vuln_id, product_id, component, running, version, verdict, fixed_in, level, triggers,
-	baseline, first_seen, last_seen, resolved_at, successor_id`
+const findingCols = `id, vuln_id, product_id, component, running, version, verdict, fixed_in, clean_in, fix_known,
+	level, triggers, baseline, first_seen, last_seen, resolved_at, successor_id`
+
+// nullInt is *n, NULL when nil.
+func nullInt(n *int) any {
+	if n == nil {
+		return nil
+	}
+	return *n
+}
 
 // scanFinding reads a row of findingCols.
 func scanFinding(row interface{ Scan(dest ...any) error }) (Finding, error) {
@@ -142,10 +151,16 @@ func scanFinding(row interface{ Scan(dest ...any) error }) (Finding, error) {
 		triggers            string
 		firstSeen, lastSeen int64
 		resolved, successor sql.NullInt64
+		fixKnown            sql.NullInt64
 	)
 	if err := row.Scan(&f.ID, &f.VulnID, &f.ProductID, &f.Component, &f.Running, &f.Version, &f.Verdict, &f.FixedIn,
-		&f.Level, &triggers, &f.Baseline, &firstSeen, &lastSeen, &resolved, &successor); err != nil {
+		&f.CleanIn, &fixKnown, &f.Level, &triggers, &f.Baseline, &firstSeen, &lastSeen, &resolved,
+		&successor); err != nil {
 		return Finding{}, err
+	}
+	if fixKnown.Valid {
+		n := int(fixKnown.Int64)
+		f.FixKnown = &n
 	}
 	var err error
 	if f.Triggers, err = decodeList[string](triggers); err != nil {

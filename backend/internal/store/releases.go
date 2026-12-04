@@ -1,8 +1,11 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/trick77/radar/internal/source"
@@ -139,6 +142,93 @@ func (s *Store) ComponentVersions(ctx context.Context, productID string) ([]Comp
 			return nil, err
 		}
 		out = append(out, cv)
+	}
+	return out, rows.Err()
+}
+
+// PutReleaseChecks replaces a product's release checks with checks, in one transaction. A set equal to the stored
+// one (checked_at aside) writes nothing; changed reports whether the set was written.
+func (s *Store) PutReleaseChecks(ctx context.Context, productID string, checks []ReleaseCheck) (changed bool, err error) {
+	want := slices.Clone(checks)
+	slices.SortFunc(want, func(a, b ReleaseCheck) int {
+		return cmp.Or(strings.Compare(a.Component, b.Component), strings.Compare(a.Version, b.Version))
+	})
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		have, err := releaseChecks(ctx, tx, productID)
+		if err != nil {
+			return err
+		}
+		if slices.EqualFunc(have, want, sameCheck) {
+			changed = false
+			return nil
+		}
+		changed = true
+		if _, err := tx.ExecContext(ctx, `DELETE FROM release_check WHERE product_id = ?`, productID); err != nil {
+			return err
+		}
+		for _, c := range want {
+			affected, err := jsonList(c.Affected)
+			if err != nil {
+				return err
+			}
+			unknown, err := jsonList(c.Unknown)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO release_check (product_id, component, version, affected,
+					unknown, complete, checked_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, productID, c.Component, c.Version,
+				affected, unknown, boolInt(c.Complete), c.CheckedAt.Unix()); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return changed, nil
+}
+
+// sameCheck reports whether two release checks are equal, checked_at and product aside.
+func sameCheck(a, b ReleaseCheck) bool {
+	return a.Component == b.Component && a.Version == b.Version && a.Complete == b.Complete &&
+		slices.Equal(a.Affected, b.Affected) && slices.Equal(a.Unknown, b.Unknown)
+}
+
+// ReleaseChecks lists a product's release checks by component, then version text.
+func (s *Store) ReleaseChecks(ctx context.Context, productID string) ([]ReleaseCheck, error) {
+	return releaseChecks(ctx, s.db, productID)
+}
+
+// releaseChecks reads a product's release checks through q, by component, then version text.
+func releaseChecks(ctx context.Context, q interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}, productID string) ([]ReleaseCheck, error) {
+	rows, err := q.QueryContext(ctx, `SELECT product_id, component, version, affected, unknown, complete, checked_at
+		FROM release_check WHERE product_id = ? ORDER BY component, version`, productID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []ReleaseCheck
+	for rows.Next() {
+		var (
+			c                 ReleaseCheck
+			affected, unknown string
+			checkedAt         int64
+		)
+		if err := rows.Scan(&c.ProductID, &c.Component, &c.Version, &affected, &unknown, &c.Complete,
+			&checkedAt); err != nil {
+			return nil, err
+		}
+		if c.Affected, err = decodeList[string](affected); err != nil {
+			return nil, err
+		}
+		if c.Unknown, err = decodeList[string](unknown); err != nil {
+			return nil, err
+		}
+		c.CheckedAt = unixTime(checkedAt)
+		out = append(out, c)
 	}
 	return out, rows.Err()
 }

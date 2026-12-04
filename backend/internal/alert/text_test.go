@@ -62,6 +62,24 @@ func TestFindingMessage_variants(t *testing.T) {
 	if strings.Contains(body, "https://") {
 		t.Errorf("links without a public URL: %q", body)
 	}
+
+	count := func(n int) *int { return &n }
+	for _, c := range []struct {
+		known   *int
+		cleanIn string
+		want    string
+	}{
+		{count(2), "1.83.9", "Fix: upgrade to 1․83․9 (1․83․7 fixes this but has 2 known vulnerabilities; 1․83․9 has none known)"},
+		{count(1), "1.83.7", "Fix: upgrade to 1․83․7 or later (it has 1 other known vulnerability)"},
+		{count(3), "", "Fix: upgrade to 1․83․7 or later (it has 3 other known vulnerabilities)"},
+		{count(0), "", "Fix: upgrade to 1․83․7 or later"},
+	} {
+		in := sampleInput()
+		in.finding.FixKnown, in.finding.CleanIn = c.known, c.cleanIn
+		if _, body := findingMessage(in, links{}); !strings.HasSuffix(body, "\n"+c.want) {
+			t.Errorf("fix known %d, clean %q: body %q lacks %q", *c.known, c.cleanIn, body, c.want)
+		}
+	}
 }
 
 func TestFindingMessage_capKeepsLinks(t *testing.T) {
