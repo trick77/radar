@@ -55,6 +55,7 @@ func Collect(ctx context.Context, cfg config.Config, runtimes []*collect.Runtime
 			Arch: runtime.GOARCH},
 	}
 	var all []agentwire.Container
+	var imageNotes []string
 	for _, rt := range runtimes {
 		cs, warnings, err := rt.Containers(ctx)
 		if err != nil {
@@ -62,12 +63,14 @@ func Collect(ctx context.Context, cfg config.Config, runtimes []*collect.Runtime
 			rep.FailedSockets = append(rep.FailedSockets, rt.Socket())
 			continue
 		}
-		rep.Errors = append(rep.Errors, warnings...)
+		imageNotes = append(imageNotes, warnings...)
 		if all == nil {
 			all = []agentwire.Container{}
 		}
 		all = append(all, cs...)
 	}
+	// After every socket error: the hub cuts a long Errors list, and a socket failure must outlive the image notes.
+	rep.Errors = append(rep.Errors, imageNotes...)
 	if all == nil {
 		return rep
 	}

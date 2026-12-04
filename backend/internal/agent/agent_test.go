@@ -24,7 +24,8 @@ import (
 )
 
 // apiSocket serves a container and an image list on a real unix socket in a short temp dir (socket paths are
-// length-limited); an image inspect answers NGINX_VERSION=1.27.3, for image id sha256:bad status 500.
+// length-limited); an image inspect answers NGINX_VERSION=1.27.3, for image id sha256:bad status 500, for
+// sha256:many 17 version variables.
 func apiSocket(t *testing.T, containers, images string) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "ra")
@@ -45,8 +46,17 @@ func apiSocket(t *testing.T, containers, images string) string {
 		_, _ = w.Write([]byte(images))
 	})
 	mux.HandleFunc("GET /images/{id}/json", func(w http.ResponseWriter, r *http.Request) {
-		if r.PathValue("id") == "sha256:bad" {
+		switch r.PathValue("id") {
+		case "sha256:bad":
 			http.Error(w, "boom", http.StatusInternalServerError)
+			return
+		case "sha256:many":
+			var env []string
+			for i := range 17 {
+				env = append(env, fmt.Sprintf("P%02d_VERSION=1.0", i))
+			}
+			b, _ := json.Marshal(env)
+			_, _ = w.Write([]byte(`{"Config":{"Env":` + string(b) + `}}`))
 			return
 		}
 		_, _ = w.Write([]byte(`{"Config":{"Env":["PATH=/usr/bin","NGINX_VERSION=1.27.3"]}}`))
@@ -150,6 +160,25 @@ func TestCollect_imageInspectFails(t *testing.T) {
 	}
 	if rep.FailedSockets != nil {
 		t.Errorf("FailedSockets = %q, want none", rep.FailedSockets)
+	}
+}
+
+// A cut variable list is no collection error: 16 go out, Errors stays empty.
+func TestCollect_manyVersionVariables(t *testing.T) {
+	sock := apiSocket(t, `[{"Names":["/web"],"Image":"x:1","ImageID":"sha256:many"}]`, `[]`)
+	rep := Collect(context.Background(), config.Config{}, []*collect.Runtime{collect.New(sock)}, "v")
+	if rep.Errors != nil || len(rep.Containers) != 1 || len(rep.Containers[0].VersionEnv) != 16 {
+		t.Errorf("Collect = %+v, want one container with 16 variables, no errors", rep)
+	}
+}
+
+// Socket errors come before image notes, whatever the socket order: the hub cuts a long Errors list.
+func TestCollect_socketErrorsFirst(t *testing.T) {
+	good := apiSocket(t, `[{"Names":["/web"],"Image":"nginx:1","ImageID":"sha256:bad"}]`, `[]`)
+	bad := filepath.Join(filepath.Dir(good), "missing.sock")
+	rep := Collect(context.Background(), config.Config{}, []*collect.Runtime{collect.New(good), collect.New(bad)}, "v")
+	if len(rep.Errors) != 2 || !strings.Contains(rep.Errors[0], bad) || !strings.HasPrefix(rep.Errors[1], "image bad: ") {
+		t.Errorf("Errors = %q, want the socket error, then the image note", rep.Errors)
 	}
 }
 
