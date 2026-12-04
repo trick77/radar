@@ -72,10 +72,12 @@ type Target struct {
 }
 
 // SourceErrors carries per-source failures of one Advisories call, and the Target.Window versions whose fetch
-// failed.
+// failed. Running names the Target.Running versions whose WPVulnerability core fetch failed; each of those fails
+// the wpvuln source in Errs too.
 type SourceErrors struct {
-	Errs   map[string]error
-	Window map[string]error
+	Errs    map[string]error
+	Window  map[string]error
+	Running map[string]error
 }
 
 // Error lists the failed sources with their errors, by source name, then the failed window versions.
@@ -275,9 +277,10 @@ func (s *realSources) remember(productID string, pkg source.PackageRef) {
 
 // collector gathers one Advisories call's answers and failures.
 type collector struct {
-	out    map[string][]source.Advisory
-	errs   map[string]error
-	window map[string]error
+	out     map[string][]source.Advisory
+	errs    map[string]error
+	window  map[string]error
+	running map[string]error
 }
 
 func (c *collector) add(src string, as []source.Advisory, err error) {
@@ -291,14 +294,15 @@ func (c *collector) add(src string, as []source.Advisory, err error) {
 
 func (c *collector) result() (map[string][]source.Advisory, error) {
 	if len(c.errs) > 0 || len(c.window) > 0 {
-		return c.out, &SourceErrors{Errs: c.errs, Window: c.window}
+		return c.out, &SourceErrors{Errs: c.errs, Window: c.window, Running: c.running}
 	}
 	return c.out, nil
 }
 
 // Advisories implements Sources.
 func (s *realSources) Advisories(ctx context.Context, p store.Product, comps []Target, since time.Time) (map[string][]source.Advisory, error) {
-	c := &collector{out: map[string][]source.Advisory{}, errs: map[string]error{}, window: map[string]error{}}
+	c := &collector{out: map[string][]source.Advisory{}, errs: map[string]error{}, window: map[string]error{},
+		running: map[string]error{}}
 	self, selfPkg, hasSelf := selfTarget(comps)
 	if hasSelf {
 		s.remember(p.ID, selfPkg)
@@ -340,6 +344,9 @@ func (s *realSources) Advisories(ctx context.Context, p store.Product, comps []T
 			c.add(SrcGHSA, as, s.scrub(err))
 			for _, v := range self.Running {
 				as, err := s.wpvuln.Core(ctx, v)
+				if err != nil {
+					c.running[v] = s.scrub(err)
+				}
 				c.add(SrcWPVuln, as, s.scrub(err))
 			}
 			for _, v := range self.Window {

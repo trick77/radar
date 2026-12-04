@@ -179,6 +179,21 @@ type ReleaseCheck struct {
 	CheckedAt time.Time
 }
 
+// CoreFetch is a product's last WPVulnerability core fetch of one version.
+//
+// Table: core_fetch
+type CoreFetch struct {
+	ProductID string
+	Version   string
+	// FetchedAt is the last successful fetch; nil when none succeeded.
+	FetchedAt *time.Time
+	TriedAt   time.Time
+	// Fails counts the failed attempts since the last success.
+	Fails int
+	// IDs are the advisory ids the last successful fetch returned, sorted.
+	IDs []string
+}
+
 // Cycle is a product's release line and its support window.
 //
 // Table: cycle

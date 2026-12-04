@@ -79,7 +79,9 @@ func (p *Poller) ingestAdvisories(ctx context.Context, ps *pass, prod store.Prod
 		ps.fail(SrcAdvisory, ferr)
 	}
 	if plan != nil {
-		advs = p.recordWordPress(ps, prod, plan, advs, se)
+		if advs, err = p.recordWordPress(ctx, ps, prod, plan, advs, se); err != nil {
+			return false, err
+		}
 	}
 	for _, src := range slices.Sorted(maps.Keys(advs)) {
 		if se == nil || se.Errs[src] == nil {

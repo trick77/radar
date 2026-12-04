@@ -515,17 +515,20 @@ type productFacts struct {
 	published map[string]time.Time
 	cycles    []store.Cycle
 	comps     []store.Component
-	// checks is the self component's release checks by version; a version without one was not checked.
+	// self is the self component's name, "" without one.
+	self string
+	// checks is the self component's release checks by version, read by releaseChecks; a version without one was
+	// not checked.
 	checks map[string]store.ReleaseCheck
 }
 
-// check is the TargetCheck of version v, nil when v is "" or was not checked.
-func (pf *productFacts) check(v string) *TargetCheck {
-	c, ok := pf.checks[v]
+// targetCheck is the TargetCheck of version v, nil when v is "" or was not checked.
+func targetCheck(counts map[string]store.ReleaseCheckCount, v string) *TargetCheck {
+	c, ok := counts[v]
 	if v == "" || !ok {
 		return nil
 	}
-	return &TargetCheck{Affected: len(c.Affected), Unknown: len(c.Unknown), Complete: c.Complete}
+	return &TargetCheck{Affected: c.Affected, Unknown: c.Unknown, Complete: c.Complete}
 }
 
 // checkScope is scopeSelf when a component is a managed library (the checks cover the self component only), else
@@ -686,8 +689,7 @@ func (r *reader) productFacts(p store.Product) (*productFacts, error) {
 	if pf, ok := r.facts[p.ID]; ok {
 		return pf, nil
 	}
-	pf := &productFacts{scheme: schemeFor(p.Kind), published: map[string]time.Time{},
-		checks: map[string]store.ReleaseCheck{}}
+	pf := &productFacts{scheme: schemeFor(p.Kind), published: map[string]time.Time{}}
 	var err error
 	if pf.comps, err = r.st.Components(r.ctx, p.ID); err != nil {
 		return nil, err
@@ -732,19 +734,29 @@ func (r *reader) productFacts(p store.Product) (*productFacts, error) {
 			vs = append(vs, rel.Version)
 		}
 		pf.stable, _ = vercmp.Sort(pf.scheme, vs)
-		checks, err := r.st.ReleaseChecks(r.ctx, p.ID)
-		if err != nil {
-			return nil, err
-		}
-		for _, ch := range checks {
-			if ch.Component == c.Name {
-				pf.checks[ch.Version] = ch
-			}
-		}
+		pf.self = c.Name
 		break
 	}
 	r.facts[p.ID] = pf
 	return pf, nil
+}
+
+// releaseChecks reads the self component's release checks of p into pf.checks, once per request.
+func (r *reader) releaseChecks(p store.Product, pf *productFacts) (map[string]store.ReleaseCheck, error) {
+	if pf.checks != nil {
+		return pf.checks, nil
+	}
+	checks, err := r.st.ReleaseChecks(r.ctx, p.ID)
+	if err != nil {
+		return nil, err
+	}
+	pf.checks = map[string]store.ReleaseCheck{}
+	for _, ch := range checks {
+		if ch.Component == pf.self {
+			pf.checks[ch.Version] = ch
+		}
+	}
+	return pf.checks, nil
 }
 
 // productRow builds a ProductRow from the product's open findings.
@@ -754,27 +766,38 @@ func (r *reader) productRow(p store.Product, open []store.Finding) (ProductRow, 
 		return ProductRow{}, err
 	}
 	latest := pf.latest("")
+	// inLines holds each running version's newest release of its line, "" when none is an upgrade.
+	inLines := make([]string, len(pf.running))
+	for i, rv := range pf.running {
+		inLine := ""
+		if line := lineOf(pf.scheme, rv.Version); line != "" {
+			inLine = pf.latest(line)
+		}
+		// The line's newest release is no upgrade when the running version (one the release list may not even hold)
+		// is already past it.
+		if inLine != "" {
+			if n, err := vercmp.Compare(pf.scheme, inLine, rv.Version); err == nil && n < 0 {
+				inLine = ""
+			}
+		}
+		inLines[i] = inLine
+	}
+	counts, err := r.st.ReleaseCheckCounts(r.ctx, p.ID, pf.self, append([]string{latest}, inLines...))
+	if err != nil {
+		return ProductRow{}, err
+	}
 	row := ProductRow{ID: p.ID, Name: p.Name, Kind: p.Kind, Icon: p.Icon, Note: p.Note, Running: []RunningRow{},
 		Latest: latest, LatestAt: tsOrNull(pf.published[latest]), Level: levelClear, Baselined: p.BaselineAt != nil,
-		LatestCheck: pf.check(latest), CheckScope: pf.checkScope()}
-	for _, rv := range pf.running {
+		LatestCheck: targetCheck(counts, latest), CheckScope: pf.checkScope()}
+	for i, rv := range pf.running {
 		line := lineOf(pf.scheme, rv.Version)
 		c, ok := pf.cycle(line)
 		if line == "" {
 			ok = false
 		}
 		state, eol := support(c, ok, r.now)
-		inLine := ""
-		if line != "" {
-			inLine = pf.latest(line)
-		}
-		// The line's newest release is no upgrade when the running version (one the release list may not even hold)
-		// is already past it; behind compares with the newest release overall.
-		if inLine != "" {
-			if n, err := vercmp.Compare(pf.scheme, inLine, rv.Version); err == nil && n < 0 {
-				inLine = ""
-			}
-		}
+		inLine := inLines[i]
+		// behind compares with the newest release overall.
 		behind := false
 		if latest != "" {
 			n, err := vercmp.Compare(pf.scheme, rv.Version, latest)
@@ -782,7 +805,7 @@ func (r *reader) productRow(p store.Product, open []store.Finding) (ProductRow, 
 		}
 		row.Running = append(row.Running, RunningRow{Version: rv.Version, Line: line, Hosts: rv.Hosts,
 			Since: ts(rv.Since), Support: state, EOL: eol, LatestInLine: inLine, Latest: latest, Behind: behind,
-			LatestInLineCheck: pf.check(inLine), LatestCheck: pf.check(latest)})
+			LatestInLineCheck: targetCheck(counts, inLine), LatestCheck: targetCheck(counts, latest)})
 	}
 	for _, f := range open {
 		row.Counts.add(f.Level)
@@ -892,19 +915,23 @@ func (r *reader) versionRows(p store.Product) ([]VersionRow, map[string]VulnRef,
 	if err != nil {
 		return nil, nil, err
 	}
+	checks, err := r.releaseChecks(p, pf)
+	if err != nil {
+		return nil, nil, err
+	}
 	hosts := map[string]int{}
-	versions := make([]string, 0, len(pf.checks)+len(pf.running))
-	for v := range pf.checks {
+	versions := make([]string, 0, len(checks)+len(pf.running))
+	for v := range checks {
 		versions = append(versions, v)
 	}
 	for _, rv := range pf.running {
 		hosts[rv.Version] = rv.Hosts
-		if _, ok := pf.checks[rv.Version]; !ok {
+		if _, ok := checks[rv.Version]; !ok {
 			versions = append(versions, rv.Version)
 		}
 	}
 	var ids []string
-	for _, c := range pf.checks {
+	for _, c := range checks {
 		ids = append(ids, c.Affected...)
 		ids = append(ids, c.Unknown...)
 	}
@@ -930,7 +957,7 @@ func (r *reader) versionRows(p store.Product) ([]VersionRow, map[string]VulnRef,
 	for _, v := range newestFirst(pf.scheme, versions) {
 		line := lineOf(pf.scheme, v)
 		_, running := hosts[v]
-		c, checked := pf.checks[v]
+		c, checked := checks[v]
 		row := VersionRow{Version: v, Line: line, Running: running, Hosts: hosts[v], Latest: v == latest,
 			LatestInLine: line != "" && v == pf.latest(line), Checked: checked, Complete: c.Complete,
 			Published: tsOrNull(pf.published[v]), Affected: known(c.Affected), Unknown: known(c.Unknown)}

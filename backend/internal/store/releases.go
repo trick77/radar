@@ -232,3 +232,93 @@ func releaseChecks(ctx context.Context, q interface {
 	}
 	return out, rows.Err()
 }
+
+// ReleaseCheckCount is the size of one release check: how many vulns affect the version, how many are unknown, and
+// whether the advisory sources cover it.
+type ReleaseCheckCount struct {
+	Affected, Unknown int
+	Complete          bool
+}
+
+// ReleaseCheckCounts sizes the release checks of a component's versions, keyed by version; a version without a
+// check is absent.
+func (s *Store) ReleaseCheckCounts(ctx context.Context, productID, component string, versions []string) (map[string]ReleaseCheckCount, error) {
+	out := map[string]ReleaseCheckCount{}
+	if len(versions) == 0 {
+		return out, nil
+	}
+	args := []any{productID, component}
+	for _, v := range versions {
+		args = append(args, v)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT version, json_array_length(affected), json_array_length(unknown),
+		complete FROM release_check WHERE product_id = ? AND component = ? AND version IN (`+
+		placeholders(len(versions))+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var (
+			v string
+			c ReleaseCheckCount
+		)
+		if err := rows.Scan(&v, &c.Affected, &c.Unknown, &c.Complete); err != nil {
+			return nil, err
+		}
+		out[v] = c
+	}
+	return out, rows.Err()
+}
+
+// PutCoreFetch stores f as the product's last core fetch of its version.
+func (s *Store) PutCoreFetch(ctx context.Context, f CoreFetch) error {
+	ids, err := jsonList(f.IDs)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO core_fetch (product_id, version, fetched_at, tried_at, fails, ids)
+		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (product_id, version) DO UPDATE SET fetched_at = excluded.fetched_at,
+		tried_at = excluded.tried_at, fails = excluded.fails, ids = excluded.ids`, f.ProductID, f.Version,
+		nullTimePtr(f.FetchedAt), f.TriedAt.Unix(), f.Fails, ids)
+	return err
+}
+
+// CoreFetches lists a product's core fetches by version text.
+func (s *Store) CoreFetches(ctx context.Context, productID string) ([]CoreFetch, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT product_id, version, fetched_at, tried_at, fails, ids FROM core_fetch
+		WHERE product_id = ? ORDER BY version`, productID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []CoreFetch
+	for rows.Next() {
+		var (
+			f         CoreFetch
+			fetchedAt sql.NullInt64
+			triedAt   int64
+			ids       string
+		)
+		if err := rows.Scan(&f.ProductID, &f.Version, &fetchedAt, &triedAt, &f.Fails, &ids); err != nil {
+			return nil, err
+		}
+		if f.IDs, err = decodeList[string](ids); err != nil {
+			return nil, err
+		}
+		f.FetchedAt, f.TriedAt = ptrFromNull(fetchedAt), unixTime(triedAt)
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+// PruneCoreFetches drops the product's core fetches of every version not in keep.
+func (s *Store) PruneCoreFetches(ctx context.Context, productID string, keep []string) error {
+	args := []any{productID}
+	for _, v := range keep {
+		args = append(args, v)
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM core_fetch WHERE product_id = ? AND version NOT IN (`+
+		placeholders(len(keep))+`)`, args...)
+	return err
+}

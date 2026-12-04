@@ -96,7 +96,7 @@ func (f *fake) Advisories(_ context.Context, p store.Product, comps []Target, si
 			errs[src] = err
 		}
 	}
-	window := map[string]error{}
+	window, running := map[string]error{}, map[string]error{}
 	for _, t := range comps {
 		if f.core == nil || t.Component.Role != store.RoleSelf {
 			continue
@@ -107,7 +107,7 @@ func (f *fake) Advisories(_ context.Context, p store.Product, comps []Target, si
 			err := f.coreErr[v]
 			switch {
 			case err != nil && slices.Contains(t.Running, v):
-				errs[SrcWPVuln] = err
+				errs[SrcWPVuln], running[v] = err, err
 			case err != nil:
 				window[v] = err
 			default:
@@ -116,7 +116,7 @@ func (f *fake) Advisories(_ context.Context, p store.Product, comps []Target, si
 		}
 	}
 	if len(errs) > 0 || len(window) > 0 {
-		return out, &SourceErrors{Errs: errs, Window: window}
+		return out, &SourceErrors{Errs: errs, Window: window, Running: running}
 	}
 	return out, nil
 }
@@ -699,6 +699,23 @@ func TestUpgradeTargetHitByAnotherAdvisory(t *testing.T) {
 	}
 }
 
+// Two records of one vuln disagree on its end: one fixes it in 1.83.7, the other has it last affect 1.83.8. The
+// lower bound is the fix, and the vuln itself does not count as a known vulnerability of its own fix.
+func TestFixNotHitByItsOwnVuln(t *testing.T) {
+	e := newEnv(t, litellmProduct)
+	e.src.add("litellm", SrcOSV,
+		pypiAdvisory("osv", "CVE-2026-1", nil, source.SeverityHigh, vercmp.Range{Introduced: "1.80.0", Fixed: "1.83.7"}))
+	e.src.add("litellm", SrcGHSA, pypiAdvisory("ghsa", "GHSA-aaaa-bbbb-cccc", []string{"CVE-2026-1"},
+		source.SeverityHigh, vercmp.Range{Introduced: "1.80.0", LastAffected: "1.83.8"}))
+	e.src.releases["litellm/litellm"] = []source.Release{{Version: "1.82.0"}, {Version: "1.83.7"}, {Version: "1.83.9"}}
+	e.scan(t)
+	f := one(t, e.findings(t, store.FindingQuery{}))
+	if f.VulnID != "CVE-2026-1" || f.FixedIn != "1.83.7" || f.FixKnown == nil || *f.FixKnown != 0 ||
+		f.CleanIn != f.FixedIn {
+		t.Errorf("finding = %+v", f)
+	}
+}
+
 // A managed library's fix is checked, but no clean version is searched: the Boot release decides what gets
 // installed.
 func TestManagedFixIsCheckedNotSearched(t *testing.T) {
@@ -838,8 +855,99 @@ func TestWordPressWindowFetchFails(t *testing.T) {
 	}
 	delete(e.src.coreErr, "7.1.6")
 	e.run(t, e.p.PassFast)
-	if got := e.src.asked(); !slices.Equal(got[len(got)-2:], []string{"7.1.5", "7.1.6"}) {
+	if got := e.src.asked(); !slices.Equal(got[len(got)-1:], []string{"7.1.5"}) {
+		t.Errorf("asked %v, want the failed version to wait", got)
+	}
+	e.clk.add(wpRetryBase << 1)
+	e.run(t, e.p.PassFast)
+	if got := e.src.asked(); !slices.Equal(got, []string{"7.1.5", "7.1.6"}) {
 		t.Errorf("asked %v, want the failed version again", got)
+	}
+	if complete, _ := e.wpChecks(t); !maps.Equal(complete, map[string]bool{"7.1.4": true, "7.1.5": true, "7.1.6": true}) {
+		t.Errorf("complete after the retry = %v", complete)
+	}
+}
+
+// The core fetch record is kept per fetch: a wpvuln source failing elsewhere (another product's plugin) neither
+// asks the window again on every pass nor turns its rows incomplete on a slow pass.
+func TestWordPressFetchRecordSurvivesSourceFailure(t *testing.T) {
+	e := newWordPressEnv(t)
+	e.src.advErr[SrcWPVuln] = errors.New("plugin down")
+	all := map[string]bool{"7.1.4": true, "7.1.5": true, "7.1.6": true}
+	e.run(t, e.p.PassFast)
+	e.run(t, e.p.PassFast)
+	if got := e.src.asked(); !slices.Equal(got, []string{"7.1.5", "7.1.5", "7.1.4", "7.1.6"}) {
+		t.Errorf("first passes asked %v", got)
+	}
+	e.run(t, e.p.PassFast)
+	if got := e.src.asked(); !slices.Equal(got, []string{"7.1.5"}) {
+		t.Errorf("third pass asked %v, want the running version only", got)
+	}
+	e.run(t, e.p.PassSlow)
+	complete, affected := e.wpChecks(t)
+	if !maps.Equal(complete, all) || !slices.Equal(affected["7.1.4"], []string{"N", "S"}) ||
+		!slices.Equal(affected["7.1.5"], []string{"S"}) {
+		t.Errorf("after the slow pass = %v, %v", complete, affected)
+	}
+	if st := e.state(t, SrcWPVuln); st.Cursor != "" {
+		t.Errorf("wpvuln cursor = %q", st.Cursor)
+	}
+}
+
+// Window versions whose fetch keeps failing wait longer after each failure, so they do not take every slot of a
+// pass: the eleventh version is asked on the next pass. A success resets the wait.
+func TestWordPressWindowFailingVersions(t *testing.T) {
+	wp := watch.Product{ID: "wp", Name: "WordPress", Kind: watch.KindWordPress, Running: []string{"7.0.0"}}
+	e := newEnv(t, wp)
+	rels := []source.Release{{Version: "7.0.0"}}
+	var above []string
+	e.src.coreErr = map[string]error{}
+	for i := 10; i <= 20; i++ {
+		v := fmt.Sprintf("7.1.%d", i)
+		above = append(above, v)
+		rels = append(rels, source.Release{Version: v})
+		if i < 20 {
+			e.src.coreErr[v] = errors.New("timeout")
+		}
+	}
+	e.src.releases["wp/wp"] = rels
+	e.src.core = map[string][]source.Advisory{}
+	ask := func(name string, want ...string) {
+		t.Helper()
+		e.run(t, e.p.PassFast)
+		if got := e.src.asked(); !slices.Equal(got, slices.Concat([]string{"7.0.0"}, want)) {
+			t.Errorf("%s asked %v, want 7.0.0 and %v", name, got, want)
+		}
+	}
+	ask("first pass")
+	ask("second pass", above[:10]...)
+	ask("third pass", above[10])
+	ask("fourth pass")
+	e.clk.add(wpRetryBase << 1)
+	ask("after the first wait", above[:10]...)
+	e.clk.add(wpRetryBase << 1)
+	ask("before the second wait is over")
+	e.clk.add(wpRetryBase << 1)
+	e.src.coreErr = map[string]error{}
+	ask("after the second wait", above[:10]...)
+	fs, err := e.st.CoreFetches(ctx, "wp")
+	if err != nil || len(fs) != 12 {
+		t.Fatalf("core fetches = %+v, %v", fs, err)
+	}
+	for _, f := range fs {
+		if f.Fails != 0 || f.FetchedAt == nil {
+			t.Errorf("core fetch after the success = %+v", f)
+		}
+	}
+	ask("after the success")
+}
+
+func TestWPRetryAfter(t *testing.T) {
+	for fails, want := range map[int]time.Duration{1: 30 * time.Minute, 6: 16 * time.Hour, 7: 24 * time.Hour,
+		70: 24 * time.Hour} {
+		if got := wpRetryAfter(fails); got != want {
+			t.Errorf("wpRetryAfter(%d) = %v, want %v", fails, got, want)
+		}
 	}
 }
 
@@ -904,13 +1012,22 @@ func TestWordPressWindowStoreErrors(t *testing.T) {
 	if err := closed.checkReleases(ctx, ps, prod, tg, nil, newChecker(recordIndex{})); err == nil {
 		t.Error("checkReleases without the fetch record succeeded")
 	}
-	ps.cursor[SrcWPVuln] = "{}"
-	if _, _, err := closed.planWordPress(ctx, ps, prod, tg); err == nil {
+	plan := &wpPlan{core: wpCorePkg, running: []string{"7.1.5"}, rec: map[string]store.CoreFetch{}}
+	advs := map[string][]source.Advisory{SrcWPVuln: nil}
+	if _, err := closed.recordWordPress(ctx, ps, prod, plan, advs, nil); err == nil {
+		t.Error("record on a closed store succeeded")
+	}
+
+	if _, err := e.st.DB().ExecContext(ctx, `DROP TABLE release_check`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.p.planWordPress(ctx, e.p.begin(), prod, tg); err == nil {
 		t.Error("plan without the release checks succeeded")
 	}
 }
 
-// The real Sources asks WPVulnerability for the window versions too and reports their failures apart.
+// The real Sources asks WPVulnerability for the window versions too and reports their failures apart, and names
+// the running versions whose fetch failed.
 func TestRealSourcesWindow(t *testing.T) {
 	srv := fixtureServer(t)
 	s := NewSources(nil, realConfig(srv.URL))
@@ -931,10 +1048,10 @@ func TestRealSourcesWindow(t *testing.T) {
 	}))
 	defer down.Close()
 	s = NewSources(nil, realConfig(down.URL))
-	self.Running = nil
 	_, err = s.Advisories(ctx, wp, []Target{self}, time.Time{})
 	var se *SourceErrors
-	if !errors.As(err, &se) || len(se.Errs) != 1 || se.Errs[SrcGHSA] == nil || se.Window["7.1.3"] == nil ||
+	if !errors.As(err, &se) || len(se.Errs) != 2 || se.Errs[SrcGHSA] == nil || se.Errs[SrcWPVuln] == nil ||
+		se.Window["7.1.3"] == nil || len(se.Running) != 1 || se.Running["7.1.4"] == nil ||
 		!strings.Contains(err.Error(), "; wpvuln 7.1.3: ") {
 		t.Errorf("err = %v", err)
 	}

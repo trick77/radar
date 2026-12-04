@@ -211,7 +211,8 @@ func (p *Poller) judgeProduct(ctx context.Context, ps *pass, idx recordIndex, pr
 		!slices.ContainsFunc(targets, func(t Target) bool { return t.Component.Role == store.RoleManaged })
 	var todo []judged
 	for _, t := range targets {
-		var rels []store.Release // the component's releases, read when a fix target is needed
+		// the component's releases, read when a fix target is needed
+		rels := &targetReleases{st: st, productID: prod.ID, component: t.Component.Name}
 		pluginVer := ""
 		if t.Component.Role == store.RolePlugin {
 			if pluginVer, err = p.latestRelease(ctx, prod.ID, t); err != nil {
@@ -244,27 +245,25 @@ func (p *Poller) judgeProduct(ctx context.Context, ps *pass, idx recordIndex, pr
 				vd := verdicts[vulnID]
 				if vd.v == source.AffectedYes && vd.fixed == "" && vd.last != "" && len(t.Packages) > 0 {
 					// The source only says "last affected": the fix is the next release of the line.
-					if rels == nil {
-						if rels, err = st.Releases(ctx, prod.ID, t.Component.Name); err != nil {
-							return nil, err
-						}
+					all, err := rels.all(ctx)
+					if err != nil {
+						return nil, err
 					}
 					if sc, ok := vercmp.ForEcosystem(t.Packages[0].Ecosystem); ok {
-						vd.fixed = fixTarget(sc, rels, vd.last, ver)
+						vd.fixed = fixTarget(sc, all, vd.last, ver)
 					}
 				}
 				j := judged{key: key, t: t, ver: ver, vd: vd, quiet: quiet, old: old, had: had}
 				if sc, ok := schemeOf(t); ok && vd.fixed != "" && vercmp.Valid(sc, vd.fixed) {
-					hits := func(v string) int { return len(ck.version(t, v).affected) }
+					hits := func(v string) int { return otherHits(ck.version(t, v), vulnID) }
 					n := hits(vd.fixed)
 					j.fixKnown = &n
 					if searchClean && t.Component.Role == store.RoleSelf {
-						if rels == nil {
-							if rels, err = st.Releases(ctx, prod.ID, t.Component.Name); err != nil {
-								return nil, err
-							}
+						stable, err := rels.stableSorted(ctx, sc)
+						if err != nil {
+							return nil, err
 						}
-						j.cleanIn = cleanTarget(sc, stableVersions(sc, rels), vd.fixed, hits)
+						j.cleanIn = cleanTarget(sc, stable, vd.fixed, hits)
 					}
 				}
 				todo = append(todo, j)
@@ -297,6 +296,50 @@ func (p *Poller) judgeProduct(ctx context.Context, ps *pass, idx recordIndex, pr
 		return nil, err
 	}
 	return judgedNames, nil
+}
+
+// otherHits is how many vulns other than own affect a checked version: a finding's own vuln does not count against
+// its fix (another record of it may bound the range higher, say "last affected" above the fixed version).
+func otherHits(c check, own string) int {
+	n := len(c.affected)
+	if _, ok := slices.BinarySearch(c.affected, own); ok {
+		n--
+	}
+	return n
+}
+
+// targetReleases reads one target's releases at most once per judge run and derives its stable list once.
+type targetReleases struct {
+	st                   *store.Store
+	productID, component string
+	rels                 []store.Release
+	loaded               bool
+	stable               []string
+	stableDone           bool
+}
+
+// all is the target's releases.
+func (r *targetReleases) all(ctx context.Context) ([]store.Release, error) {
+	if !r.loaded {
+		rels, err := r.st.Releases(ctx, r.productID, r.component)
+		if err != nil {
+			return nil, err
+		}
+		r.rels, r.loaded = rels, true
+	}
+	return r.rels, nil
+}
+
+// stableSorted is stableVersions of the target's releases under sc, the target's scheme.
+func (r *targetReleases) stableSorted(ctx context.Context, sc vercmp.Scheme) ([]string, error) {
+	if !r.stableDone {
+		rels, err := r.all(ctx)
+		if err != nil {
+			return nil, err
+		}
+		r.stable, r.stableDone = stableVersions(sc, rels), true
+	}
+	return r.stable, nil
 }
 
 // predecessors pairs each verdict without an open finding with an open finding of the same vuln and component at
