@@ -27,6 +27,11 @@ test("parses every route", () => {
     id: "CVE-2026-1",
   });
   expect(parseRoute("/m/a.b")).toEqual({ name: "mute", token: "a.b" });
+  expect(parseRoute("/hosts")).toEqual({ name: "hosts" });
+  expect(parseRoute("/hosts/")).toEqual({ name: "hosts" });
+  expect(parseRoute("/h/web%201")).toEqual({ name: "host", id: "web 1" });
+  expect(parseRoute("/h/a/b")).toEqual({ name: "notfound" });
+  expect(parseRoute("/h/")).toEqual({ name: "notfound" });
   expect(parseRoute("/p/%E0%A4%A")).toEqual({ name: "notfound" });
   expect(parseRoute("/nope")).toEqual({ name: "notfound" });
   expect(parseRoute("/p/a/b")).toEqual({ name: "notfound" });

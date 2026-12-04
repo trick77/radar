@@ -1,10 +1,13 @@
 // A product: what runs, where each release line stands, its components, and
 // what is open against it.
+import { Fragment } from "react";
+
 import { getProduct } from "../api/client";
 import type {
   ComponentRow,
   LineRow,
   ProductDetail,
+  ProductHost,
   ProductRow,
   RunningRow,
   TargetCheck,
@@ -23,6 +26,7 @@ import { compareVersions } from "../components/VersionBar";
 import { VersionsTable } from "../components/VersionsTable";
 import { useApi } from "../data";
 import { Link, sep, usePageTitle } from "../router";
+import { hostUrl } from "./Hosts";
 
 const dash = <span className="text-faint">{"—"}</span>;
 
@@ -66,7 +70,45 @@ function Known({ p, c }: { p: ProductRow; c: TargetCheck | null }) {
   );
 }
 
-function RunningTable({ p, rows }: { p: ProductRow; rows: RunningRow[] }) {
+// hostLinksMax is how many hosts a running row names before "+N more".
+const hostLinksMax = 5;
+
+// HostLinks names the hosts reported running a version; silent and dropped
+// ones step back.
+function HostLinks({ hosts }: { hosts: ProductHost[] }) {
+  const shown = hosts.slice(0, hostLinksMax);
+  const more = hosts.length - shown.length;
+  return (
+    <>
+      {shown.map((h, i) => (
+        <Fragment key={h.name}>
+          {i > 0 && ", "}
+          <Link
+            className={
+              h.state === "stale" || h.state === "dropped"
+                ? "lnk text-faint"
+                : "lnk"
+            }
+            to={hostUrl(h.name)}
+          >
+            {h.name}
+          </Link>
+        </Fragment>
+      ))}
+      {more > 0 && ` +${more} more`}
+    </>
+  );
+}
+
+function RunningTable({
+  p,
+  rows,
+  hosts,
+}: {
+  p: ProductRow;
+  rows: RunningRow[];
+  hosts: ProductHost[];
+}) {
   return (
     <div className="panel">
       <table className="t t-cards">
@@ -80,36 +122,45 @@ function RunningTable({ p, rows }: { p: ProductRow; rows: RunningRow[] }) {
           </tr>
         </thead>
         <tbody>
-          {rows.map((r) => (
-            <tr key={r.version}>
-              <Cell className="cell-head">
-                <span className="ver">{r.version}</span>
-                <span className="l2">
-                  line {r.line}
-                  {sep}
-                  {r.hosts === 1 ? "1 host" : `${r.hosts} hosts`}
-                </span>
-              </Cell>
-              <Cell label="Support">
-                <SupportText r={r} />
-              </Cell>
-              <Cell label="Latest in line" className="ver">
-                {r.latestInLine || dash}
-                {r.latestInLine && <Known p={p} c={r.latestInLineCheck} />}
-              </Cell>
-              <Cell label="Latest" className="ver">
-                {r.latest || dash}
-                {r.latest && <Known p={p} c={r.latestCheck} />}
-              </Cell>
-              <Cell label="Status">
-                {r.behind ? (
-                  <span className="warn-t">update available</span>
-                ) : (
-                  <span className="text-muted">up to date</span>
-                )}
-              </Cell>
-            </tr>
-          ))}
+          {rows.map((r) => {
+            const on = hosts.filter((h) => h.version === r.version);
+            return (
+              <tr key={r.version}>
+                <Cell className="cell-head">
+                  <span className="ver">{r.version}</span>
+                  <span className="l2">
+                    line {r.line}
+                    {sep}
+                    {r.hosts === 1 ? "1 host" : `${r.hosts} hosts`}
+                    {on.length > 0 && (
+                      <>
+                        {sep}
+                        <HostLinks hosts={on} />
+                      </>
+                    )}
+                  </span>
+                </Cell>
+                <Cell label="Support">
+                  <SupportText r={r} />
+                </Cell>
+                <Cell label="Latest in line" className="ver">
+                  {r.latestInLine || dash}
+                  {r.latestInLine && <Known p={p} c={r.latestInLineCheck} />}
+                </Cell>
+                <Cell label="Latest" className="ver">
+                  {r.latest || dash}
+                  {r.latest && <Known p={p} c={r.latestCheck} />}
+                </Cell>
+                <Cell label="Status">
+                  {r.behind ? (
+                    <span className="warn-t">update available</span>
+                  ) : (
+                    <span className="text-muted">up to date</span>
+                  )}
+                </Cell>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
       {rows.length === 0 && <Empty>No running version on the watchlist.</Empty>}
@@ -264,7 +315,11 @@ export function ProductPage({ id }: { id: string }) {
       <h2 className="h2">
         Running <small>your versions against the releases</small>
       </h2>
-      {data ? <RunningTable p={data.product} rows={running} /> : <Loading />}
+      {data ? (
+        <RunningTable p={data.product} rows={running} hosts={data.hosts} />
+      ) : (
+        <Loading />
+      )}
 
       {data?.product.baselined && (
         <VersionsTable

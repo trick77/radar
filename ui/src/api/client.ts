@@ -2,6 +2,8 @@
 import type {
   FindingList,
   FindingParams,
+  HostDetail,
+  HostList,
   MuteAction,
   MuteState,
   Overview,
@@ -76,6 +78,14 @@ export function getProduct(id: string): Promise<ProductDetail> {
 
 export function getVuln(id: string): Promise<VulnDetail> {
   return request<VulnDetail>(`/vulns/${seg(id)}`);
+}
+
+export function getHosts(): Promise<HostList> {
+  return request<HostList>("/hosts");
+}
+
+export function getHost(name: string): Promise<HostDetail> {
+  return request<HostDetail>(`/hosts/${seg(name)}`);
 }
 
 export function getMute(token: string): Promise<MuteState> {

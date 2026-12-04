@@ -1,6 +1,8 @@
 // Builders for API rows in tests; each takes overrides for the fields a test cares about.
 import type {
   FindingRow,
+  HostImageRow,
+  HostRow,
   Overview,
   ProductRow,
   RunningRow,
@@ -22,6 +24,7 @@ export function running(over: Partial<RunningRow> = {}): RunningRow {
     behind: true,
     latestInLineCheck: null,
     latestCheck: null,
+    reported: false,
     ...over,
   };
 }
@@ -109,6 +112,40 @@ export function overview(over: Partial<Overview> = {}): Overview {
         healthy: true,
       },
     ],
+    ...over,
+  };
+}
+
+export function host(over: Partial<HostRow> = {}): HostRow {
+  return {
+    name: "web1",
+    reportedName: "web1",
+    agentVersion: "0.3.0",
+    os: "debian 12",
+    arch: "amd64",
+    error: "",
+    lastSeen: hoursAgo(0.2),
+    state: "ok",
+    images: 3,
+    assigned: 2,
+    unassigned: 1,
+    ...over,
+  };
+}
+
+export function hostImage(over: Partial<HostImageRow> = {}): HostImageRow {
+  return {
+    container: "litellm",
+    runtime: "docker",
+    socket: "/var/run/docker.sock",
+    image: "ghcr.io/berriai/litellm:v1.98.1",
+    digest:
+      "sha256:4f7c2a9e1b3d5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8",
+    versionLabel: "",
+    version: "1.98.1",
+    product: { id: "litellm", name: "LiteLLM" },
+    status: "assigned",
+    lastSeen: hoursAgo(0.2),
     ...over,
   };
 }

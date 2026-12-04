@@ -223,3 +223,20 @@ test("UpgradeCell names the fix and what it carries", () => {
     within(none).getByText("has 3 other known vulnerabilities"),
   ).toBeInTheDocument();
 });
+
+test("Header marks Hosts on the hosts list and on a host's page", () => {
+  const { rerender } = render(
+    <Header route={{ name: "hosts" }} overview={undefined} />,
+  );
+  const hosts = screen.getByRole("link", { name: "Hosts" });
+  expect(hosts).toHaveAttribute("href", "/hosts");
+  expect(hosts).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("link", { name: "Overview" })).not.toHaveAttribute(
+    "aria-current",
+  );
+
+  rerender(
+    <Header route={{ name: "host", id: "web1" }} overview={undefined} />,
+  );
+  expect(screen.getByRole("link", { name: "Hosts" })).toHaveClass("on");
+});

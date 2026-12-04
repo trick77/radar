@@ -4,6 +4,8 @@ import { Header } from "./components/Header";
 import type { Overview } from "./api/types";
 import { useApi, type ApiState } from "./data";
 import { FindingsPage } from "./pages/Findings";
+import { HostPage } from "./pages/Host";
+import { HostsPage } from "./pages/Hosts";
 import { MutePage } from "./pages/Mute";
 import { OverviewPage } from "./pages/Overview";
 import { ProductPage } from "./pages/Product";
@@ -56,6 +58,10 @@ function Page({
       return <VulnPage key={route.id} id={route.id} />;
     case "mute":
       return <MutePage token={route.token} />;
+    case "hosts":
+      return <HostsPage />;
+    case "host":
+      return <HostPage key={route.id} id={route.id} />;
     default:
       return <NotFound />;
   }
