@@ -27,10 +27,12 @@ export class ApiError extends Error {
 // Me is who the session belongs to.
 export type Me = { name: string };
 
-// signInAgain leaves the app for the server-rendered login page; a full page
-// load, so the server can remember the page for the way back.
+// signInAgain reloads the current page rather than opening /login: the reload
+// passes the server's sign-in gate, which remembers the page and redirects to
+// the login page, so the user lands back here afterwards. /login itself sits
+// outside the gate and would remember nothing.
 export function signInAgain(): void {
-  window.location.assign("/login");
+  window.location.reload();
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {

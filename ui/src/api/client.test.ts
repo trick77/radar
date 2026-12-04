@@ -90,20 +90,23 @@ test("maps a non-2xx answer to ApiError with the backend's message", async () =>
   expect(err).toMatchObject({ status: 404, message: "not found" });
 });
 
-test("a 401 sends the browser to the login page and still throws", async () => {
+// A reload, not a jump to /login: only the gate remembers the page to return to.
+test("a 401 reloads the page through the sign-in gate and still throws", async () => {
+  const reload = vi.fn();
   const assign = vi.fn();
-  vi.stubGlobal("location", { ...window.location, assign });
+  vi.stubGlobal("location", { ...window.location, reload, assign });
   stubFetch(401, '{"error":"sign in"}');
   await expect(getOverview()).rejects.toMatchObject({
     status: 401,
     message: "sign in",
   });
-  expect(assign).toHaveBeenCalledWith("/login");
+  expect(reload).toHaveBeenCalledTimes(1);
+  expect(assign).not.toHaveBeenCalled();
 
-  assign.mockClear();
+  reload.mockClear();
   stubFetch(403, '{"error":"no"}');
   await expect(getOverview()).rejects.toMatchObject({ status: 403 });
-  expect(assign).not.toHaveBeenCalled();
+  expect(reload).not.toHaveBeenCalled();
 });
 
 test("me asks who is signed in", async () => {

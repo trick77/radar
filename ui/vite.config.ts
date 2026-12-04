@@ -4,7 +4,17 @@ import tailwindcss from "@tailwindcss/vite";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
-  server: { proxy: { "/api": "http://127.0.0.1:8080" } },
+  // The sign-in routes go to the server too, so `npm run dev` can sign in.
+  // Open the dev server as http://localhost:5173: the session cookies are
+  // Secure, which browsers accept over plain http on localhost only.
+  server: {
+    proxy: Object.fromEntries(
+      ["/api", "/login", "/logout", "/auth", "/login-cover.webp"].map((p) => [
+        p,
+        "http://127.0.0.1:8080",
+      ]),
+    ),
+  },
   build: {
     outDir: "../backend/web/dist",
     // ship empties the dir but for its .gitkeep before the build; vite's own
