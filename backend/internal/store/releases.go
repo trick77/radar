@@ -233,13 +233,6 @@ func releaseChecks(ctx context.Context, q interface {
 	return out, rows.Err()
 }
 
-// ReleaseCheckCount is the size of one release check: how many vulns affect the version, how many are unknown, and
-// whether the advisory sources cover it.
-type ReleaseCheckCount struct {
-	Affected, Unknown int
-	Complete          bool
-}
-
 // ReleaseCheckCounts sizes the release checks of a component's versions, keyed by version; a version without a
 // check is absent.
 func (s *Store) ReleaseCheckCounts(ctx context.Context, productID, component string, versions []string) (map[string]ReleaseCheckCount, error) {
@@ -247,13 +240,9 @@ func (s *Store) ReleaseCheckCounts(ctx context.Context, productID, component str
 	if len(versions) == 0 {
 		return out, nil
 	}
-	args := []any{productID, component}
-	for _, v := range versions {
-		args = append(args, v)
-	}
 	rows, err := s.db.QueryContext(ctx, `SELECT version, json_array_length(affected), json_array_length(unknown),
-		complete FROM release_check WHERE product_id = ? AND component = ? AND version IN (`+
-		placeholders(len(versions))+`)`, args...)
+		complete FROM release_check WHERE product_id = ? AND component = ?
+		AND version IN (SELECT value FROM json_each(?))`, productID, component, jsonStrings(versions))
 	if err != nil {
 		return nil, err
 	}
@@ -314,11 +303,7 @@ func (s *Store) CoreFetches(ctx context.Context, productID string) ([]CoreFetch,
 
 // PruneCoreFetches drops the product's core fetches of every version not in keep.
 func (s *Store) PruneCoreFetches(ctx context.Context, productID string, keep []string) error {
-	args := []any{productID}
-	for _, v := range keep {
-		args = append(args, v)
-	}
-	_, err := s.db.ExecContext(ctx, `DELETE FROM core_fetch WHERE product_id = ? AND version NOT IN (`+
-		placeholders(len(keep))+`)`, args...)
+	_, err := s.db.ExecContext(ctx, `DELETE FROM core_fetch WHERE product_id = ?
+		AND version NOT IN (SELECT value FROM json_each(?))`, productID, jsonStrings(keep))
 	return err
 }

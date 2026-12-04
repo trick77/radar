@@ -346,7 +346,7 @@ func TestVulnsByID(t *testing.T) {
 		t.Errorf("VulnsByID(nil) = %#v, %v", got, err)
 	}
 
-	// More ids than one query binds: the found ones sit in both chunks.
+	// More ids than SQLite once bound as variables, found ones among them, travel as one parameter.
 	ids := make([]string, 0, 1201)
 	for i := range 1200 {
 		ids = append(ids, "MISSING-"+strconv.Itoa(i))
