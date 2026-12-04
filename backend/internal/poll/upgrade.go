@@ -1,9 +1,11 @@
 package poll
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"maps"
+	"math"
 	"slices"
 	"time"
 
@@ -17,10 +19,9 @@ import (
 
 // Bounds of the versions checked around the running ones.
 const (
-	// windowBelow and windowAbove are the releases of a running version's line checked below and above it.
+	// windowBelow is the releases of a running version's line checked below it.
 	windowBelow = 3
-	windowAbove = 8
-	// windowLines is how many higher lines (or, without a running version, newest lines) get their latest checked.
+	// windowLines is how many newest lines get their latest checked without a parsable running version.
 	windowLines = 6
 	// cleanCap is how many releases above a fix are tried for one without a known vulnerability.
 	cleanCap = 25
@@ -106,10 +107,10 @@ func groupLines(sc vercmp.Scheme, sorted []string) []lineGroup {
 }
 
 // window is the versions checked around the running ones, deduplicated and ascending (unparsable running versions
-// last, by text): every running version; per running version, the nearest windowBelow releases below and
-// windowAbove above it in its line and the line's latest; the latest of the nearest windowLines lines above the
-// highest running line; the overall latest. Without a parsable running version, the latest of the newest
-// windowLines lines. stable is the self component's stable releases.
+// last, by text): every running version; every release above the lowest parsable running version, so no version
+// to upgrade to is left out; per running version, the nearest windowBelow releases below it in its line. Without a
+// parsable running version, the latest of the newest windowLines lines. stable is the self component's stable
+// releases.
 func window(sc vercmp.Scheme, stable, running []string) []string {
 	stable, _ = vercmp.Sort(sc, stable)
 	lines := groupLines(sc, stable)
@@ -118,50 +119,34 @@ func window(sc vercmp.Scheme, stable, running []string) []string {
 		set[r] = true
 	}
 	runSorted, _ := vercmp.Sort(sc, running)
+	if len(runSorted) == 0 {
+		for _, g := range lines[max(0, len(lines)-windowLines):] {
+			set[g.vs[len(g.vs)-1]] = true
+		}
+	}
 	for _, r := range runSorted {
 		l, _ := vercmp.Line(sc, r)
 		for _, g := range lines {
 			if g.line != l {
 				continue
 			}
-			var below, above []string
+			var below []string
 			for _, v := range g.vs {
 				if lower(sc, v, r) {
 					below = append(below, v)
-				} else if lower(sc, r, v) {
-					above = append(above, v)
 				}
 			}
 			for _, v := range below[max(0, len(below)-windowBelow):] {
 				set[v] = true
 			}
-			for _, v := range above[:min(len(above), windowAbove)] {
+		}
+	}
+	if len(runSorted) > 0 {
+		for _, v := range stable {
+			if lower(sc, runSorted[0], v) {
 				set[v] = true
 			}
-			set[g.vs[len(g.vs)-1]] = true
 		}
-	}
-	if n := len(runSorted); n > 0 {
-		top := runSorted[n-1]
-		topLine, _ := vercmp.Line(sc, top)
-		taken := 0
-		for _, g := range lines {
-			if taken == windowLines {
-				break
-			}
-			if g.line == topLine || !lower(sc, top, g.vs[0]) {
-				continue
-			}
-			set[g.vs[len(g.vs)-1]] = true
-			taken++
-		}
-	} else {
-		for _, g := range lines[max(0, len(lines)-windowLines):] {
-			set[g.vs[len(g.vs)-1]] = true
-		}
-	}
-	if n := len(stable); n > 0 {
-		set[stable[n-1]] = true
 	}
 	all := make([]string, 0, len(set))
 	for v := range set {
@@ -215,7 +200,8 @@ type wpFetches map[string]map[string]wpFetch
 type wpPlan struct {
 	core    source.PackageRef
 	running []string
-	// window is the versions of the stored release checks other than the running ones, asked those of them due.
+	// window is the versions of the stored release checks other than the running ones, asked those of them asked
+	// this pass: the due ones, at most wpWindowPerPass.
 	window, asked []string
 	rec           wpFetches
 }
@@ -238,10 +224,15 @@ func (p *Poller) wpFetchRecord(ctx context.Context, ps *pass) (wpFetches, error)
 	return rec, nil
 }
 
+// wpWindowPerPass is how many window versions one fast pass asks WPVulnerability for at most; running versions do
+// not count. The window holds every release above the lowest running version, dozens on an old install.
+const wpWindowPerPass = 10
+
 // planWordPress returns targets with the self component's Window set to the versions checked in the previous pass
-// (other than the running ones) whose last successful core fetch is missing or wpRefetch old. The release checks
-// of the current pass are made after its advisories, hence the previous pass's. targets itself is not changed;
-// plan is nil without a self component with a package.
+// (other than the running ones) whose last successful core fetch is missing or wpRefetch old: at most
+// wpWindowPerPass of them, the never fetched first, then the oldest fetch first; the rest wait for a later pass.
+// The release checks of the current pass are made after its advisories, hence the previous pass's. targets itself
+// is not changed; plan is nil without a self component with a package.
 func (p *Poller) planWordPress(ctx context.Context, ps *pass, prod store.Product, targets []Target) ([]Target, *wpPlan, error) {
 	i := slices.IndexFunc(targets, func(t Target) bool { return t.Component.Role == store.RoleSelf && len(t.Packages) > 0 })
 	if i < 0 {
@@ -257,14 +248,28 @@ func (p *Poller) planWordPress(ctx context.Context, ps *pass, prod store.Product
 		return nil, nil, err
 	}
 	plan := &wpPlan{core: self.Packages[0], running: self.Running, rec: rec}
+	// due holds the versions to ask with the time of their last fetch; never fetched sorts first, as math.MinInt64.
+	type dueVersion struct {
+		v  string
+		at int64
+	}
+	var due []dueVersion
 	for _, c := range checks {
 		if c.Component != self.Component.Name || slices.Contains(self.Running, c.Version) {
 			continue
 		}
 		plan.window = append(plan.window, c.Version)
-		if f, ok := rec[prod.ID][c.Version]; !ok || ps.now.Sub(time.Unix(f.At, 0)) >= wpRefetch {
-			plan.asked = append(plan.asked, c.Version)
+		f, ok := rec[prod.ID][c.Version]
+		switch {
+		case !ok:
+			due = append(due, dueVersion{v: c.Version, at: math.MinInt64})
+		case ps.now.Sub(time.Unix(f.At, 0)) >= wpRefetch:
+			due = append(due, dueVersion{v: c.Version, at: f.At})
 		}
+	}
+	slices.SortStableFunc(due, func(a, b dueVersion) int { return cmp.Compare(a.at, b.at) })
+	for _, d := range due[:min(len(due), wpWindowPerPass)] {
+		plan.asked = append(plan.asked, d.v)
 	}
 	targets = slices.Clone(targets)
 	targets[i].Window = plan.asked
@@ -399,6 +404,7 @@ func (p *Poller) checkReleases(ctx context.Context, ps *pass, prod store.Product
 	for _, v := range running {
 		isRunning[v] = true
 	}
+	start := time.Now()
 	var rows []store.ReleaseCheck
 	for _, v := range window(sc, stableVersions(sc, rels), running) {
 		if !vercmp.Valid(sc, v) {
@@ -410,6 +416,7 @@ func (p *Poller) checkReleases(ctx context.Context, ps *pass, prod store.Product
 			Affected: c.affected, Unknown: c.unknown, Complete: !wordpress || isRunning[v] || fetched,
 			CheckedAt: ps.now})
 	}
+	p.o.Log.Debug("release checks", "product", prod.ID, "versions", len(rows), "took", time.Since(start))
 	changed, err := p.o.Store.PutReleaseChecks(ctx, prod.ID, rows)
 	if changed {
 		ps.changed = true

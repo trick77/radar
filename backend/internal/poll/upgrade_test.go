@@ -54,19 +54,21 @@ func TestWindow(t *testing.T) {
 		return out
 	}
 	join := func(parts ...[]string) []string { return slices.Concat(parts...) }
+	higher := stable[15:] // every release above the 1.0 line
 	for _, c := range []struct {
 		name    string
 		stable  []string
 		running []string
 		want    []string
 	}{
-		{"one running", stable, []string{"1.0.5"},
-			join(seq(2, 14), []string{"1.1.1", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0", "2.0.1"})},
-		{"several running", stable, []string{"1.5.0", "1.0.1"},
-			join(seq(0, 9), []string{"1.0.14", "1.5.0", "1.6.0", "1.7.0", "2.0.1"})},
+		{"all above across lines, three below", stable, []string{"1.0.5"}, join(seq(2, 14), higher)},
+		{"near the top of its line", stable, []string{"1.0.13"}, join(seq(10, 14), higher)},
+		{"several running", stable, []string{"1.5.0", "1.0.1"}, join(seq(0, 14), higher)},
+		{"higher running below the lowest", stable, []string{"1.0.6", "1.0.5"}, join(seq(2, 14), higher)},
 		{"sparse list", []string{"1.0.3", "1.0.0"}, []string{"1.0.3"}, []string{"1.0.0", "1.0.3"}},
+		{"running above the latest", stable, []string{"3.0.0"}, []string{"3.0.0"}},
 		{"none running", stable, nil, []string{"1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "2.0.1"}},
-		{"unparsable running", stable, []string{"bogus", "1.7.0"}, []string{"1.7.0", "2.0.1", "bogus"}},
+		{"unparsable running", stable, []string{"bogus", "1.7.0"}, []string{"1.7.0", "2.0.0", "2.0.1", "bogus"}},
 		{"only unparsable running", stable, []string{"bogus"},
 			[]string{"1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "2.0.1", "bogus"}},
 		{"running not in stable", []string{"1.0.0", "1.0.2", "1.1.0"}, []string{"1.0.1"},

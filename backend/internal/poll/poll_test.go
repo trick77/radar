@@ -3,6 +3,7 @@ package poll
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -691,7 +692,8 @@ func TestUpgradeTargetHitByAnotherAdvisory(t *testing.T) {
 	for _, c := range checks {
 		got[c.Version] = c.Affected
 	}
-	want := map[string][]string{"1.82.0": {"CVE-2026-1"}, "1.83.9": nil, "1.84.0": nil}
+	want := map[string][]string{"1.82.0": {"CVE-2026-1"}, "1.83.7": {"CVE-2026-2"}, "1.83.8": {"CVE-2026-2"},
+		"1.83.9": nil, "1.84.0": nil}
 	if !maps.EqualFunc(got, want, slices.Equal) {
 		t.Errorf("release checks = %+v", checks)
 	}
@@ -839,6 +841,43 @@ func TestWordPressWindowFetchFails(t *testing.T) {
 	if got := e.src.asked(); !slices.Equal(got[len(got)-2:], []string{"7.1.5", "7.1.6"}) {
 		t.Errorf("asked %v, want the failed version again", got)
 	}
+}
+
+// A fast pass asks at most wpWindowPerPass window versions, the never fetched first, then the oldest fetch first;
+// the rest wait for the next pass.
+func TestWordPressWindowCap(t *testing.T) {
+	wp := watch.Product{ID: "wp", Name: "WordPress", Kind: watch.KindWordPress, Running: []string{"7.0.0"}}
+	e := newEnv(t, wp)
+	rels := []source.Release{{Version: "7.0.0"}}
+	var above []string
+	for i := 10; i <= 21; i++ { // two digits each: the store's text order is the version order
+		v := fmt.Sprintf("7.1.%d", i)
+		above = append(above, v)
+		rels = append(rels, source.Release{Version: v})
+	}
+	e.src.releases["wp/wp"] = rels
+	e.src.core = map[string][]source.Advisory{}
+	e.src.coreErr = map[string]error{}
+	ask := func(name string, want ...string) {
+		t.Helper()
+		e.run(t, e.p.PassFast)
+		if got := e.src.asked(); !slices.Equal(got, slices.Concat([]string{"7.0.0"}, want)) {
+			t.Errorf("%s asked %v, want 7.0.0 and %v", name, got, want)
+		}
+	}
+	ask("first pass")
+	ask("second pass", above[:10]...)
+	ask("third pass", above[10:]...)
+	if complete, _ := e.wpChecks(t); len(complete) != 13 || slices.Contains(slices.Collect(maps.Values(complete)), false) {
+		t.Errorf("complete after the third pass = %v", complete)
+	}
+
+	// A day later all twelve are stale: the oldest fetch goes first. Two new releases get checked meanwhile and are
+	// asked before the remaining stale ones.
+	e.clk.add(wpRefetch)
+	e.src.releases["wp/wp"] = append(rels, source.Release{Version: "7.1.22"}, source.Release{Version: "7.1.23"})
+	ask("stale pass", above[:10]...)
+	ask("pass after the new releases", "7.1.22", "7.1.23", "7.1.20", "7.1.21")
 }
 
 // The fetch record and the release checks fail with the store; without a self component nothing is planned.
