@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/trick77/radar/internal/registry"
 )
 
 const testToken = "admin-token-admin-token-admin-token"
@@ -266,5 +268,29 @@ func TestConfig_RedirectURL(t *testing.T) {
 	}
 	if got := cfg.RedirectURL(); got != "https://radar.example.org/auth/callback" {
 		t.Errorf("RedirectURL = %q", got)
+	}
+}
+
+func TestLoad_registryAuth(t *testing.T) {
+	cfg, err := Load(lookup(map[string]string{"BACKEND_REGISTRY_AUTH": "ghcr.io=bot:ghp_secret docker.io=me:dckr_pat"}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := registry.Creds{"ghcr.io": {User: "bot", Token: "ghp_secret"}, "docker.io": {User: "me", Token: "dckr_pat"}}
+	if !reflect.DeepEqual(cfg.RegistryAuth, want) {
+		t.Errorf("RegistryAuth = %v", cfg.RegistryAuth)
+	}
+}
+
+func TestLoad_registryAuthFaultHidesToken(t *testing.T) {
+	for _, v := range []string{"ghcr.io=ghp_secret", "ghcr.io=bot:ghp_secret ghcr.io=bot:ghp_secret", "ghp_secret"} {
+		_, err := Load(lookup(map[string]string{"BACKEND_REGISTRY_AUTH": v}))
+		if err == nil || !strings.Contains(err.Error(), "BACKEND_REGISTRY_AUTH") {
+			t.Errorf("%q: err = %v, want a BACKEND_REGISTRY_AUTH fault", v, err)
+			continue
+		}
+		if strings.Contains(err.Error(), "ghp_secret") {
+			t.Errorf("fault %q echoes the token", err)
+		}
 	}
 }
