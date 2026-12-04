@@ -215,6 +215,8 @@ func TestVersionEnv(t *testing.T) {
 			"_LEAD_VERSION=1", "VERSION=1", "LONG_VERSION=" + strings.Repeat("1", 65), "DASH_VERSION=-1",
 			"OK_VERSION=" + strings.Repeat("1", 64), "PKG_VERSION=1:2.3"}, map[string]string{
 			"OK_VERSION": strings.Repeat("1", 64)}},
+		{"key length", []string{strings.Repeat("L", 57) + "_VERSION=1", strings.Repeat("K", 56) + "_VERSION=1"},
+			map[string]string{strings.Repeat("K", 56) + "_VERSION": "1"}},
 		{"first 16 by key", many, want},
 	} {
 		if got := versionEnv(tc.env); !reflect.DeepEqual(got, tc.want) {
