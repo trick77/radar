@@ -154,6 +154,8 @@ const (
 	maxVersionEnv = 16
 	// maxVersionValue is the longest VersionEnv value kept, in bytes.
 	maxVersionValue = 64
+	// maxVersionKey is the longest VersionEnv key kept, in bytes.
+	maxVersionKey = 64
 )
 
 var (
@@ -167,7 +169,8 @@ func versionEnv(env []string) map[string]string {
 	kept := map[string]string{}
 	for _, kv := range env {
 		k, v, ok := strings.Cut(kv, "=")
-		if !ok || !versionKey.MatchString(k) || v == "" || len(v) > maxVersionValue || !versionValue.MatchString(v) {
+		if !ok || len(k) > maxVersionKey || !versionKey.MatchString(k) ||
+			v == "" || len(v) > maxVersionValue || !versionValue.MatchString(v) {
 			continue
 		}
 		kept[k] = v
