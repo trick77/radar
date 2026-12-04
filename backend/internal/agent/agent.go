@@ -3,6 +3,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -44,6 +45,7 @@ const maxField = 512
 // once one answered); it is nil only when every socket failed or none is configured, so the hub keeps what it has.
 // FailedSockets lists the failed sockets, whose containers the hub keeps, and Errors says why each failed.
 // A container the hub would refuse is dropped with one Errors note, so it cannot block every report of the host.
+// A report too large for the hub loses the containers' version variables, with one Errors note.
 func Collect(ctx context.Context, cfg config.Config, runtimes []*collect.Runtime, version string) agentwire.Report {
 	osID, osVer := collect.OSRelease(cfg.OSRelease)
 	rep := agentwire.Report{
@@ -83,7 +85,30 @@ func Collect(ctx context.Context, cfg config.Config, runtimes []*collect.Runtime
 		rep.Errors = append(rep.Errors, fmt.Sprintf("%d containers skipped: name, image or image id over %d bytes",
 			skipped, maxField))
 	}
+	fitBody(&rep)
 	return rep
+}
+
+// bodyLimit is the largest report encoding kept whole: the hub's limit less headroom for the Errors notes added here.
+const bodyLimit = agentwire.MaxBody - 64<<10
+
+// fitBody drops the version variables of every container, with one Errors note, when rep would encode larger than
+// bodyLimit: the hub refuses the whole body otherwise, and the variables are the optional part.
+func fitBody(rep *agentwire.Report) {
+	b, err := json.Marshal(rep)
+	if err != nil || len(b) <= bodyLimit {
+		return
+	}
+	dropped := false
+	for i := range rep.Containers {
+		if rep.Containers[i].VersionEnv != nil {
+			rep.Containers[i].VersionEnv = nil
+			dropped = true
+		}
+	}
+	if dropped {
+		rep.Errors = append(rep.Errors, "version variables left out: report too large")
+	}
 }
 
 // hostname is the host's name from the mounted hostname file; os.Hostname() (the container id inside a container)

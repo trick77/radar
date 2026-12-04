@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/trick77/radar/internal/agentwire"
@@ -38,6 +39,16 @@ const (
 type Runtime struct {
 	socket string
 	hc     *http.Client
+
+	mu   sync.Mutex
+	envs map[string]imageEnv // image id → filtered version variables of a successful inspect
+}
+
+// imageEnv is what one image inspect yielded: the kept variables and how many valid ones the image had before the
+// cap.
+type imageEnv struct {
+	env   map[string]string
+	valid int
 }
 
 // New builds the Runtime for socket. Its one http.Client lives as long as the Runtime: a transport per call would
@@ -51,7 +62,8 @@ func New(socket string) *Runtime {
 		MaxIdleConns:    2,
 		IdleConnTimeout: 30 * time.Second,
 	}
-	return &Runtime{socket: socket, hc: &http.Client{Transport: tr, Timeout: requestTimeout}}
+	return &Runtime{socket: socket, hc: &http.Client{Transport: tr, Timeout: requestTimeout},
+		envs: map[string]imageEnv{}}
 }
 
 // Socket is the socket path as configured.
@@ -125,27 +137,41 @@ func (r *Runtime) Containers(ctx context.Context) ([]agentwire.Container, []stri
 }
 
 // addVersionEnv inspects each distinct image of cs once and sets the containers' VersionEnv from the image's
-// configured environment. A failed inspect leaves its containers without VersionEnv and adds one warning.
+// configured environment. An image's configuration never changes under its id, so a successful inspect is kept for
+// as long as a listed container uses the image; a failed one leaves its containers without VersionEnv, adds one
+// warning and is retried next collection. An image whose list was cut adds one warning per collection.
 func (r *Runtime) addVersionEnv(ctx context.Context, cs []agentwire.Container) []string {
-	envs := map[string]map[string]string{}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	used := map[string]bool{}
 	var warnings []string
 	for i := range cs {
 		id := cs[i].ImageID
 		if id == "" {
 			continue
 		}
-		env, seen := envs[id]
-		if !seen {
+		first := !used[id]
+		used[id] = true
+		ie, cached := r.envs[id]
+		if !cached {
+			if !first {
+				continue // inspect failed earlier in this collection
+			}
 			var ins apiImageInspect
 			if err := r.get(ctx, apiBase+"/images/"+url.PathEscape(id)+"/json", &ins); err != nil {
 				warnings = append(warnings, fmt.Sprintf("image %s: %v", shortID(id), err))
-			} else {
-				env = versionEnv(ins.Config.Env)
+				continue
 			}
-			envs[id] = env
+			ie.env, ie.valid = versionEnv(ins.Config.Env)
+			r.envs[id] = ie
 		}
-		cs[i].VersionEnv = env
+		if first && ie.valid > maxVersionEnv {
+			warnings = append(warnings, fmt.Sprintf("image %s: %d version variables, %d reported", shortID(id),
+				ie.valid, maxVersionEnv))
+		}
+		cs[i].VersionEnv = ie.env
 	}
+	maps.DeleteFunc(r.envs, func(id string, _ imageEnv) bool { return !used[id] })
 	return warnings
 }
 
@@ -164,9 +190,10 @@ var (
 )
 
 // versionEnv keeps the KEY=value entries of env that read as a version: an upper-case key ending in _VERSION and a
-// short value that is no URL or path. At most maxVersionEnv entries, the first by key; nil when none is left.
-func versionEnv(env []string) map[string]string {
-	kept := map[string]string{}
+// short value that is no URL or path. At most maxVersionEnv entries, the first by key; nil when none is left. valid
+// counts the entries before the cap.
+func versionEnv(env []string) (kept map[string]string, valid int) {
+	kept = map[string]string{}
 	for _, kv := range env {
 		k, v, ok := strings.Cut(kv, "=")
 		if !ok || len(k) > maxVersionKey || !versionKey.MatchString(k) ||
@@ -175,14 +202,15 @@ func versionEnv(env []string) map[string]string {
 		}
 		kept[k] = v
 	}
-	if len(kept) == 0 {
-		return nil
+	valid = len(kept)
+	if valid == 0 {
+		return nil, 0
 	}
 	keys := slices.Sorted(maps.Keys(kept))
 	for _, k := range keys[min(len(keys), maxVersionEnv):] {
 		delete(kept, k)
 	}
-	return kept
+	return kept, valid
 }
 
 // shortID is an image id as docker prints it: without the digest algorithm, 12 hex digits.
