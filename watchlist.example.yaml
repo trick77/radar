@@ -1,4 +1,14 @@
-# Radar's watchlist. Copy to conf/watchlist.yaml; read once at start, unknown keys are an error.
+# Radar's watchlist. Copy to conf/watchlist.yaml; read once at start (restart after editing), unknown keys are an error.
+#
+# Kinds, one per product:
+#   pypi        a Python package from PyPI; needs package.
+#   maven-boot  Spring Boot and the libraries it pins (Maven Central).
+#   jdk         a JDK feature release; needs major.
+#   php         the PHP interpreter itself.
+#   packagist   a PHP application or library from Packagist (Composer); needs package.
+#   wordpress   WordPress core, plus the wordpress.org plugins listed under plugins.
+#
+# running lists the versions actually in use, not the latest release: findings and alerts are matched against them.
 products:
   # id: unique key, lowercase letters, digits and dashes. Every kind.
   - id: litellm
@@ -10,8 +20,8 @@ products:
     package: litellm
     # repo: GitHub owner/name for release notes. Optional, every kind.
     repo: BerriAI/litellm
-    # running: the versions in use. Optional, every kind.
-    running: ["1.98.4"]
+    # running: the versions actually deployed, one entry per version in use. Optional, every kind.
+    running: ["1.98.1"]
     # note: a free-text remark the UI shows. Optional, every kind. (icon: likewise optional.)
     note: proxy
 

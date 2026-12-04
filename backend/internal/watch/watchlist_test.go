@@ -30,7 +30,7 @@ func TestLoad_example(t *testing.T) {
 		t.Fatalf("ids = %v, want %v", ids, want)
 	}
 	if p := w.Products[0]; p.Kind != KindPyPI || p.Package != "litellm" || p.Repo != "BerriAI/litellm" || p.Note != "proxy" ||
-		!reflect.DeepEqual(p.Running, []string{"1.98.4"}) {
+		!reflect.DeepEqual(p.Running, []string{"1.98.1"}) {
 		t.Errorf("litellm = %+v", p)
 	}
 	if got := w.Products[1].Components; !reflect.DeepEqual(got, DefaultBootComponents()) {
