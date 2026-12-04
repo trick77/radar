@@ -149,14 +149,14 @@ func TestNoFix_reason(t *testing.T) {
 	if got := reason()[fx.f1.ID]; got != "older-line" {
 		t.Errorf("older-line reason = %q", got)
 	}
-	// The finding's clean version is a stable release above the running one: patchable, no reason.
+	// Nor is the finding's clean version, a stable release above the running one: still older-line.
 	f.CleanIn = "1.98.5"
 	_, _, err = fx.st.SaveFinding(ctx, &f)
 	must(t, err)
 	var list FindingList
 	fx.getJSON(t, "/api/v1/findings?product=litellm", &list)
 	for _, r := range list.Findings {
-		if r.ID == fx.f1.ID && (r.Action != "now" || r.NoFixReason != "") {
+		if r.ID == fx.f1.ID && (r.Action != "nofix" || r.NoFixReason != "older-line") {
 			t.Errorf("f1 with a clean newer release = %q %q", r.Action, r.NoFixReason)
 		}
 	}

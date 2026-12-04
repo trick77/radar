@@ -52,9 +52,10 @@ func TestPatchable(t *testing.T) {
 		// A newer release shipped for another reason is no evidence of the fix.
 		{"fixed_in below running's line, unrelated newer stable", []store.Release{rel("2.4.9", false, false),
 			rel("2.5.1", false, false), rel("2.5.2", false, false)}, finding("bazarr", "2.5.1", "2.4.9"), false, ""},
+		// Nor is the clean version: its check leaves out the finding's own vuln.
 		{"fixed_in below running's line, clean newer stable", []store.Release{rel("2.4.9", false, false),
 			rel("2.5.1", false, false), rel("2.5.2", false, false), rel("2.5.3", false, false)},
-			withClean(finding("bazarr", "2.5.1", "2.4.9"), "2.5.3"), true, "2.5.3"},
+			withClean(finding("bazarr", "2.5.1", "2.4.9"), "2.5.3"), false, ""},
 		{"fixed_in below running's line, clean on the older line", []store.Release{rel("2.4.9", false, false),
 			rel("2.5.1", false, false), rel("2.5.2", false, false)},
 			withClean(finding("bazarr", "2.5.1", "2.4.9"), "2.4.9"), false, ""},

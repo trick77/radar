@@ -520,21 +520,36 @@ func TestPlan_olderLineUnrelatedReleaseNoFixPush(t *testing.T) {
 	}
 }
 
-// An older-line finding whose clean version is a stable release above the running one is fixed by it.
-func TestPlan_olderLineCleanReleaseFixPush(t *testing.T) {
+// An older-line finding's clean version is no fix either (its check leaves out the finding's own vuln). Once
+// upstream fixes the running line, the fixed version moves above the running one and its release gets the fix push.
+func TestPlan_olderLineFixedOnlyWhenTheRunningLineIs(t *testing.T) {
 	e := newEnv(t)
 	e.releases("1.81.5", "1.82.0")
 	e.baselined("litellm")
 	e.vuln("CVE-2026-1", "x")
-	e.olderLine("1.82.2")
+	f := e.olderLine("1.82.2")
 	e.run()
 	e.wantPushes(1)
 	e.releases("1.82.1", "1.82.2")
 	e.run()
 	e.run()
+	e.wantPushes(1)
+	if got := dedups(e.rows(f.ID)); slices.Contains(got, fmt.Sprintf("f%d:fixed", f.ID)) {
+		t.Errorf("rows = %q", got)
+	}
+
+	f.FixedIn, f.CleanIn = "1.82.3", ""
+	if _, _, err := e.st.SaveFinding(t.Context(), &f); err != nil {
+		t.Fatal(err)
+	}
+	e.run()
+	e.wantPushes(1)
+	e.releases("1.82.3")
+	e.run()
+	e.run()
 	e.wantPushes(2)
 	m := e.snd.sent[1]
-	for _, want := range []string{"Stable fix released: " + plain("1.82.2"), "Fix: upgrade to " + plain("1.82.2") +
+	for _, want := range []string{"Stable fix released: " + plain("1.82.3"), "Fix: upgrade to " + plain("1.82.3") +
 		" or later"} {
 		if !strings.Contains(m.Body, want) {
 			t.Errorf("fix body %q lacks %q", m.Body, want)

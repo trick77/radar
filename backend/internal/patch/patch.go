@@ -5,7 +5,6 @@ package patch
 
 import (
 	"context"
-	"slices"
 
 	"github.com/trick77/radar/internal/store"
 	"github.com/trick77/radar/internal/vercmp"
@@ -165,25 +164,17 @@ func (p Product) FixedBelow(f store.Finding) bool {
 }
 
 // Release is the stable release of the self component that fixes f: the lowest one above f's running version (when
-// that parses) and at or above f's fixed version. When the fix shipped on an older line only (FixedBelow), a newer
-// release is no evidence of a fix by itself: then only f's clean version counts, when it is a stable release above
-// the running one. "" when there is none, f has no fixed version or it does not parse, and when it cannot be decided
-// (f is not of the self component, no self release is stored).
+// that parses) and at or above f's fixed version. "" when there is none, f has no fixed version or it does not
+// parse, and when it cannot be decided (f is not of the self component, no self release is stored). Also "" when the
+// fix shipped on an older line only (FixedBelow): a newer release is no evidence of a fix, and neither is f's clean
+// version (its check ignores f's own vuln). Once upstream fixes the running line, the advisory's fixed version moves
+// above the running one and the search below applies.
 func (p Product) Release(f store.Finding) string {
 	if p.Self == "" || f.Component != p.Self || !p.known {
 		return ""
 	}
-	if f.FixedIn == "" || !vercmp.Valid(p.Scheme, f.FixedIn) {
+	if f.FixedIn == "" || !vercmp.Valid(p.Scheme, f.FixedIn) || p.FixedBelow(f) {
 		return ""
-	}
-	if p.FixedBelow(f) {
-		if f.CleanIn == "" || !slices.Contains(p.Stable, f.CleanIn) {
-			return ""
-		}
-		if c, err := vercmp.Compare(p.Scheme, f.CleanIn, f.Running); err != nil || c <= 0 {
-			return ""
-		}
-		return f.CleanIn
 	}
 	runningOK := vercmp.Valid(p.Scheme, f.Running)
 	for _, v := range p.Stable {
