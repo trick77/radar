@@ -71,26 +71,26 @@ function Latest({ p }: { p: ProductRow }) {
   );
 }
 
-// A product with nothing to do; one still in its first scan is not quiet.
-function isQuiet(p: ProductRow): boolean {
+// A product with nothing to do; one still in its first scan is not idle.
+function isIdle(p: ProductRow): boolean {
   return p.level === "clear" && p.baselined;
 }
 
-// Products that need action keep the watchlist order; the quiet ones follow,
+// Products that need action keep the watchlist order; the idle ones follow,
 // by name.
 function ordered(products: ProductRow[]): ProductRow[] {
-  const quiet = products
-    .filter(isQuiet)
+  const idle = products
+    .filter(isIdle)
     .sort((a, b) =>
       a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
     );
-  return [...products.filter((p) => !isQuiet(p)), ...quiet];
+  return [...products.filter((p) => !isIdle(p)), ...idle];
 }
 
 function ProductRowView({ p }: { p: ProductRow }) {
   return (
     <tr
-      className={isQuiet(p) ? "go quiet" : "go"}
+      className={isIdle(p) ? "go idle" : "go"}
       onClick={rowClick(`/p/${encodeURIComponent(p.id)}`)}
     >
       <Cell className="cell-head">

@@ -86,7 +86,7 @@ test("support wording, unbaselined and empty products", () => {
   expect(screen.getByText("Nothing to do")).toBeInTheDocument();
 });
 
-test("only a baselined clear product row is quiet", () => {
+test("only a baselined clear product row is idle", () => {
   const o = overview({
     products: [
       product({ id: "wp", name: "WordPress", level: "clear" }),
@@ -97,12 +97,13 @@ test("only a baselined clear product row is quiet", () => {
   render(<OverviewPage state={state({ data: o })} />);
   const row = (name: string) =>
     screen.getAllByRole("link", { name })[0].closest("tr")!;
-  expect(row("WordPress")).toHaveClass("quiet");
-  expect(row("Go")).not.toHaveClass("quiet");
-  expect(row("Fresh")).not.toHaveClass("quiet");
+  expect(row("WordPress")).toHaveClass("idle");
+  expect(row("WordPress")).not.toHaveClass("quiet");
+  expect(row("Go")).not.toHaveClass("idle");
+  expect(row("Fresh")).not.toHaveClass("idle");
 });
 
-test("quiet products come last, by name; the rest keep API order", () => {
+test("idle products come last, by name; the rest keep API order", () => {
   const products = [
     product({ id: "z", name: "Zeta", level: "clear" }),
     product({ id: "php", name: "PHP", level: "now" }),
