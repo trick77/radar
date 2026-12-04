@@ -1,5 +1,5 @@
 // Package release answers which versions of a package exist (PyPI, Maven Central, php.net, Packagist, WordPress,
-// Adoptium) and which release lines are still supported (endoflife.date).
+// Adoptium, the Go module proxy) and which release lines are still supported (endoflife.date).
 package release
 
 import (
@@ -20,6 +20,7 @@ const (
 	defaultWordPress = "https://api.wordpress.org"
 	defaultAdoptium  = "https://api.adoptium.net"
 	defaultEOL       = "https://endoflife.date"
+	defaultGoProxy   = "https://proxy.golang.org"
 )
 
 // maxBody caps every response; PyPI's JSON for a busy package runs to several MB.
@@ -36,6 +37,7 @@ type Sources struct {
 	WordPressURL string // https://api.wordpress.org
 	AdoptiumURL  string // https://api.adoptium.net
 	EOLURL       string // https://endoflife.date
+	GoProxyURL   string // https://proxy.golang.org
 }
 
 // base returns u without a trailing slash, or def when u is empty.

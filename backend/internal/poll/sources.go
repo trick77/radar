@@ -98,6 +98,7 @@ type SourceConfig struct {
 
 	OSVURL, GitHubURL, NVDURL, OpenJDKURL, WPVulnURL                           string
 	PyPIURL, MavenURL, PHPURL, PackagistURL, WordPressURL, AdoptiumURL, EOLURL string
+	GoProxyURL                                                                 string
 	KEVURL, EPSSURL, NucleiURL, RedHatURL                                      string
 
 	// Now ends the NVD window and paces NVD requests; nil = the wall clock.
@@ -230,7 +231,7 @@ func NewSources(c *source.Client, cfg SourceConfig) Sources {
 		wpvuln:  wpvuln.Client{HTTP: c, BaseURL: cfg.WPVulnURL},
 		rel: release.Sources{Client: c, PyPIURL: cfg.PyPIURL, MavenURL: cfg.MavenURL, PHPURL: cfg.PHPURL,
 			PackagistURL: cfg.PackagistURL, WordPressURL: cfg.WordPressURL, AdoptiumURL: cfg.AdoptiumURL,
-			EOLURL: cfg.EOLURL},
+			EOLURL: cfg.EOLURL, GoProxyURL: cfg.GoProxyURL},
 		sig: signal.Feeds{HTTP: c, KEVURL: cfg.KEVURL, EPSSURL: cfg.EPSSURL, NucleiURL: cfg.NucleiURL,
 			RedHatURL: cfg.RedHatURL},
 		maven:    cfg.MavenURL,
@@ -475,6 +476,8 @@ func (s *realSources) Releases(ctx context.Context, p store.Product, t Target) (
 		rs, err = s.rel.PHP(ctx)
 	case p.Kind == string(watch.KindPackagist):
 		rs, err = s.rel.Packagist(ctx, pkg.Name)
+	case p.Kind == string(watch.KindGo):
+		rs, err = s.rel.GoModule(ctx, pkg.Name)
 	case p.Kind == string(watch.KindWordPress):
 		rs, err = s.rel.WordPressCore(ctx)
 	default:

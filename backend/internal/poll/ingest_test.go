@@ -592,6 +592,37 @@ func TestRealSources(t *testing.T) {
 	}
 }
 
+func TestRealSourcesGoReleases(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		paths []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		if strings.HasSuffix(r.URL.Path, "/@v/list") {
+			_, _ = w.Write([]byte("v3.8.0\nv3.7.9\n"))
+			return
+		}
+		_, _ = w.Write([]byte(`{"Version":"v3.8.0","Time":"2026-11-23T10:52:13Z"}`))
+	}))
+	defer srv.Close()
+	cfg := realConfig(srv.URL)
+	cfg.GoProxyURL = srv.URL + "/goproxy"
+	s := NewSources(nil, cfg)
+	traefik := source.PackageRef{Ecosystem: "Go", Name: "github.com/traefik/traefik/v3"}
+	rs, err := s.Releases(ctx, store.Product{ID: "traefik", Kind: "go"}, target("traefik", store.RoleSelf, nil, traefik))
+	if err != nil || len(rs) != 2 || rs[1].Version != "3.8.0" {
+		t.Fatalf("releases = %+v, %v", rs, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(paths) == 0 || paths[0] != "/goproxy/github.com/traefik/traefik/v3/@v/list" {
+		t.Errorf("paths = %v", paths)
+	}
+}
+
 func TestRealSourcesFailures(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "down", http.StatusBadGateway)
