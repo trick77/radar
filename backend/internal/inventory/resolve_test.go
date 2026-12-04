@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -25,30 +27,53 @@ var resolveWatchlist = watch.Watchlist{Products: []watch.Product{
 		Images: []string{"**/eclipse-temurin"}},
 }}
 
-type resolveCall struct{ repository, digest string }
+type resolveCall struct {
+	repository, digest string
+	skip               int
+}
 
-// fakeResolver answers every lookup with version and err and records the calls.
+// fakeResolver answers every lookup with version, no older versions left, and err (or with answer when set) and
+// records the calls.
 type fakeResolver struct {
 	mu      sync.Mutex
 	version string
 	err     error
+	answer  func(skip int) (version string, next int)
 	calls   []resolveCall
 	called  chan struct{} // gets a value per call when set
 }
 
-func (f *fakeResolver) Resolve(_ context.Context, repository, digest string, valid func(string) (string, bool),
-	less func(a, b string) bool) (string, error) {
+func (f *fakeResolver) Resolve(_ context.Context, repository, digest string, skip int,
+	valid func(string) (string, bool), less func(a, b string) bool) (string, int, error) {
 	f.mu.Lock()
-	f.calls = append(f.calls, resolveCall{repository, digest})
-	version, err := f.version, f.err
+	f.calls = append(f.calls, resolveCall{repository, digest, skip})
+	version, next, err := f.version, 0, f.err
+	if f.answer != nil {
+		version, next = f.answer(skip)
+	}
 	f.mu.Unlock()
 	if f.called != nil {
 		f.called <- struct{}{}
 	}
 	if valid == nil || less == nil {
-		return "", errors.New("no rule")
+		return "", 0, errors.New("no rule")
 	}
-	return version, err
+	return version, next, err
+}
+
+// versionsResolver answers like a registry whose product has n versions, newest first ("1.0.<n-1>" down to "1.0.0"),
+// the digest on the hit-th newest (1-based; 0 = none), asked 25 at a time.
+func versionsResolver(n, hit int) func(skip int) (string, int) {
+	return func(skip int) (string, int) {
+		end := min(skip+25, n)
+		if hit > skip && hit <= end {
+			return fmt.Sprintf("1.0.%d", n-hit), 0
+		}
+		if end < n {
+			return "", end
+		}
+		return "", 0
+	}
 }
 
 func (f *fakeResolver) count() int {
@@ -92,13 +117,13 @@ func TestResolve_hitSetsVersionAndSecondHostNeedsNoCall(t *testing.T) {
 		t.Fatalf("before the lookup: %+v", im)
 	}
 	pending, err := e.svc.pendingDigests(ctx)
-	if err != nil || len(pending) != 1 || pending[0] != (pendingDigest{liteRepo, digest, "litellm"}) {
+	if err != nil || len(pending) != 1 || pending[0] != (pendingDigest{liteRepo, digest, "litellm", 0}) {
 		t.Fatalf("pending = %+v, %v", pending, err)
 	}
 	e.kicks, e.changes = nil, 0
 
 	e.svc.resolvePass(ctx)
-	if r.count() != 1 || r.calls[0] != (resolveCall{liteRepo, digest}) {
+	if r.count() != 1 || r.calls[0] != (resolveCall{liteRepo, digest, 0}) {
 		t.Fatalf("calls = %+v", r.calls)
 	}
 	if im := onlyImage(t, e, web1.ID); im.Version != "1.98.4" || im.VersionSource != SourceDigest {
@@ -161,6 +186,126 @@ func TestResolve_missRetriedAfterSixHours(t *testing.T) {
 	}
 	if im := onlyImage(t, e, h.ID); im.Version != "" {
 		t.Errorf("image after misses = %+v", im)
+	}
+}
+
+func TestResolve_secondPassFindsThe30thNewest(t *testing.T) {
+	e, r, _ := resolveEnv(t, "", nil)
+	r.answer = versionsResolver(40, 30)
+	h := e.host(t, "web1")
+	e.ingest(t, h, report([]agentwire.Container{latest("proxy", liteRepo+":latest", liteRepo)}, nil))
+	e.svc.resolvePass(ctx)
+	if iv, _, err := e.st.ImageVersionOf(ctx, liteRepo, digest); err != nil || iv.Version != "" || iv.Searched != 25 {
+		t.Fatalf("after the first pass = %+v, %v; want a miss with 25 searched", iv, err)
+	}
+	e.now = e.now.Add(resolveContinue - time.Minute)
+	e.svc.resolvePass(ctx)
+	if r.count() != 1 {
+		t.Fatalf("calls = %d before the search goes on, want 1", r.count())
+	}
+	e.now = e.now.Add(2 * time.Minute)
+	e.svc.resolvePass(ctx)
+	if r.count() != 2 || r.calls[1] != (resolveCall{liteRepo, digest, 25}) {
+		t.Fatalf("calls = %+v, want the second from 25 on", r.calls)
+	}
+	if im := onlyImage(t, e, h.ID); im.Version != "1.0.10" || im.VersionSource != SourceDigest {
+		t.Errorf("image = %+v, want the 30th-newest version", im)
+	}
+	if iv, _, _ := e.st.ImageVersionOf(ctx, liteRepo, digest); iv.Version != "1.0.10" || iv.Searched != 0 {
+		t.Errorf("stored = %+v", iv)
+	}
+	e.now = e.now.Add(48 * time.Hour)
+	e.svc.resolvePass(ctx)
+	if r.count() != 2 {
+		t.Errorf("calls = %d, want a hit to be final", r.count())
+	}
+}
+
+func TestResolve_exhaustedSearchStartsOverAfterSixHours(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		n     int
+		skips []int
+	}{
+		{"out of versions", 30, []int{0, 25}},
+		{"cap reached", 1000, []int{0, 25, 50, 75, 100, 125, 150, 175}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, r, _ := resolveEnv(t, "", nil)
+			r.answer = versionsResolver(tc.n, 0)
+			h := e.host(t, "web1")
+			e.ingest(t, h, report([]agentwire.Container{latest("proxy", liteRepo+":latest", liteRepo)}, nil))
+			for range len(tc.skips) + 2 {
+				e.svc.resolvePass(ctx)
+				e.now = e.now.Add(resolveContinue)
+			}
+			var got []int
+			for _, c := range r.calls {
+				got = append(got, c.skip)
+			}
+			if !slices.Equal(got, tc.skips) {
+				t.Fatalf("skips = %v, want %v", got, tc.skips)
+			}
+			iv, _, err := e.st.ImageVersionOf(ctx, liteRepo, digest)
+			if err != nil || iv.Version != "" || iv.Searched != 0 {
+				t.Fatalf("stored = %+v, %v; want an exhausted miss", iv, err)
+			}
+			e.now = iv.CheckedAt.Add(resolveRetry - time.Minute)
+			e.svc.resolvePass(ctx)
+			if r.count() != len(tc.skips) {
+				t.Fatalf("calls = %d before resolveRetry, want %d", r.count(), len(tc.skips))
+			}
+			e.now = e.now.Add(2 * time.Minute)
+			e.svc.resolvePass(ctx)
+			if r.count() != len(tc.skips)+1 || r.calls[len(tc.skips)].skip != 0 {
+				t.Errorf("calls = %+v, want one more from the newest version on", r.calls)
+			}
+		})
+	}
+}
+
+// A hit stored for the image's earlier product is no answer for its current one: the digest is asked again.
+func TestResolve_hitOfAnotherProductAskedAgain(t *testing.T) {
+	temurin := func(id string, major int) watch.Product {
+		return watch.Product{ID: id, Name: id, Kind: watch.KindJDK, Major: major, Distribution: "temurin",
+			Images: []string{"**/eclipse-temurin"}}
+	}
+	java25, java21 := temurin("java25", 25), temurin("java21", 21)
+	const repo = "docker.io/library/eclipse-temurin"
+	e := newSvcEnv(t, watch.Watchlist{Products: []watch.Product{java25, java21}})
+	r := &fakeResolver{version: "25.0.1"}
+	e.svc.o.Resolver = r
+	h := e.host(t, "web1")
+	e.ingest(t, h, report([]agentwire.Container{latest("jre", "eclipse-temurin:latest", "eclipse-temurin")}, nil))
+	e.svc.resolvePass(ctx)
+	if im := onlyImage(t, e, h.ID); im.ProductID != "java25" || im.Version != "25.0.1" {
+		t.Fatalf("first mapping = %+v", im)
+	}
+
+	// The watchlist now lists java21 first: the image is java21's, and 25.0.1 is no version of it.
+	wl := watch.Watchlist{Products: []watch.Product{java21, java25}}
+	e.svc = e.service(wl)
+	e.svc.o.Resolver = r
+	if err := e.svc.Remap(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if im := onlyImage(t, e, h.ID); im.ProductID != "java21" || im.Version != "" {
+		t.Fatalf("after the remap = %+v, want java21 without a version", im)
+	}
+	pending, err := e.svc.pendingDigests(ctx)
+	if err != nil || len(pending) != 1 || pending[0] != (pendingDigest{repo, digest, "java21", 0}) {
+		t.Fatalf("pending = %+v, %v; want the digest asked again for java21", pending, err)
+	}
+	r.version = "21.0.5"
+	e.svc.resolvePass(ctx)
+	if r.count() != 2 {
+		t.Fatalf("calls = %+v", r.calls)
+	}
+	if im := onlyImage(t, e, h.ID); im.Version != "21.0.5" || im.VersionSource != SourceDigest {
+		t.Errorf("image = %+v, want java21's version", im)
+	}
+	if iv, _, _ := e.st.ImageVersionOf(ctx, repo, digest); iv.Version != "21.0.5" {
+		t.Errorf("stored = %+v, want the new answer", iv)
 	}
 }
 
@@ -313,7 +458,8 @@ func TestResolve_ignoresSecondaries(t *testing.T) {
 	e.ingest(t, h, report([]agentwire.Container{tagged, floating}, nil))
 
 	pending, err := e.svc.pendingDigests(ctx)
-	if err != nil || len(pending) != 1 || pending[0] != (pendingDigest{"docker.io/library/wordpress", digest, "wordpress"}) {
+	if err != nil || len(pending) != 1 ||
+		pending[0] != (pendingDigest{"docker.io/library/wordpress", digest, "wordpress", 0}) {
 		t.Fatalf("pending = %+v, %v; want the floating container's primary only", pending, err)
 	}
 	e.svc.resolvePass(ctx)

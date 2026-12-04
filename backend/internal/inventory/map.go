@@ -114,7 +114,7 @@ func NewMapper(wl watch.Watchlist) *Mapper {
 // Image assigns a container image. A bare image id takes its repository from the first parsable repo digest that
 // matches a product, and then has no tag. A matching product that names no version variable wins over one that does
 // (that one may still take a version from the image, see Also); among them the first in watchlist order wins; a jdk or
-// go product matches only when the image's major (the tag's leading number, else the label's, else that of the
+// go product matches only when the image's major (the tag's leading number, else the label's, else that of a matching
 // product's version variable) is one of its own or unknown. env holds the image variables the agent reported; a
 // product with a version_env takes its version from that variable first, then from tag and label; a variable whose
 // major is not one of the product's gives no version.
@@ -176,10 +176,22 @@ func (m *Mapper) Also(image string, repoDigests []string, label string, env map[
 func (m *Mapper) assign(ref Ref, label string, env map[string]string) Assignment {
 	repo := strings.Split(ref.Repository(), "/")
 	refMajor, refHasMajor := leadingMajor(ref.Tag, label)
-	// A matching product without a version variable is the image's own: a product reading a variable shares its
-	// pattern only to take a second version from the image (Also).
+	// The image's major: tag, else label, else the variable of any matching product that reads a valid version from
+	// it (eclipse-temurin:latest with JAVA_VERSION=21.0.5+11 is a 21 image).
+	major, hasMajor := refMajor, refHasMajor
 	for _, p := range m.products {
-		if p.versionEnv != "" || refHasMajor && !p.fits(refMajor) || !p.matches(repo) {
+		if hasMajor {
+			break
+		}
+		if v, envMajor, ok := p.envVersion(env); v != "" && ok && p.matches(repo) {
+			major, hasMajor = envMajor, true
+		}
+	}
+	// A matching product without a version variable is the image's own: a product reading a variable shares its
+	// pattern only to take a second version from the image (Also). One restricted to other majors than the image's
+	// is not.
+	for _, p := range m.products {
+		if p.versionEnv != "" || hasMajor && !p.fits(major) || !p.matches(repo) {
 			continue
 		}
 		a := Assignment{ProductID: p.id}

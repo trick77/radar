@@ -329,6 +329,7 @@ Go types:
 | `digest` | TEXT | no |  | 2 |
 | `version` | TEXT | no | `''` |  |
 | `checked_at` | INTEGER | no |  |  |
+| `searched` | INTEGER | no | `0` |  |
 
 ## llm_output
 
@@ -706,6 +707,7 @@ erDiagram
         TEXT digest PK
         TEXT version
         INTEGER checked_at
+        INTEGER searched
     }
     llm_output {
         TEXT vuln_id PK, FK

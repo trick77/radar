@@ -18,6 +18,10 @@ const (
 	// resolveRetry is how long a miss (no tag had the digest, or the registry failed) stands before it is asked again.
 	// A hit is kept for good: a digest never changes its content.
 	resolveRetry = 6 * time.Hour
+	// resolveContinue is how long a miss with older versions left to ask waits before the search goes on with them.
+	resolveContinue = 15 * time.Minute
+	// resolveMaxSearched caps the versions asked about one digest; a search that reaches it counts as exhausted.
+	resolveMaxSearched = 200
 	// resolvePerPass caps the registry lookups of one pass; the next wake-up takes the rest.
 	resolvePerPass = 20
 	// resolveTimeout bounds one lookup: a registry paging through thousands of tags must not hold the worker.
@@ -25,14 +29,19 @@ const (
 )
 
 // Resolver finds the version whose tag carries an image digest; *registry.Client is one. valid reads a tag as a
-// version of the product, less orders two versions; "" when no tag has the digest.
+// version of the product, less orders two versions. The versions are asked newest first, skip of them passed over;
+// version is "" when none of those asked has the digest, next the skip that continues with older ones (0 when none
+// remain or a version was found).
 type Resolver interface {
-	Resolve(ctx context.Context, repository, digest string, valid func(tag string) (string, bool),
-		less func(a, b string) bool) (string, error)
+	Resolve(ctx context.Context, repository, digest string, skip int, valid func(tag string) (string, bool),
+		less func(a, b string) bool) (version string, next int, err error)
 }
 
-// pendingDigest is one registry lookup the worker owes.
-type pendingDigest struct{ repository, digest, productID string }
+// pendingDigest is one registry lookup the worker owes; skip is how many of the newest versions were asked already.
+type pendingDigest struct {
+	repository, digest, productID string
+	skip                          int
+}
 
 // imageRepository is the normalised repository of a stored image reference; false for a bare image id, whose
 // repository came from a repo digest the store does not keep.
@@ -71,17 +80,24 @@ func (s *Service) digestVersion(ctx context.Context, im store.HostImage) (string
 		return "", nil
 	}
 	iv, found, err := s.o.Store.ImageVersionOf(ctx, repo, im.Digest)
-	if err != nil || !found || iv.Version == "" {
+	if err != nil || !found || !s.validHit(iv, im.ProductID) {
 		return "", err
 	}
-	valid, _, ok := s.o.Mapper.TagRule(im.ProductID)
-	if !ok {
-		return "", nil
-	}
-	if v, ok := valid(iv.Version); !ok || v != iv.Version {
-		return "", nil
-	}
 	return iv.Version, nil
+}
+
+// validHit reports whether iv is a hit that is a version of productID (under its tag rule, unchanged by it). A hit
+// stored for another product (the watchlist or the image's mapping changed since) is none.
+func (s *Service) validHit(iv store.ImageVersion, productID string) bool {
+	if iv.Version == "" {
+		return false
+	}
+	valid, _, ok := s.o.Mapper.TagRule(productID)
+	if !ok {
+		return false
+	}
+	v, ok := valid(iv.Version)
+	return ok && v == iv.Version
 }
 
 // applyDigestVersions gives every image awaiting its digest's version the stored answer, when there is one.
@@ -142,7 +158,9 @@ func (s *Service) resolvePass(ctx context.Context) {
 }
 
 // pendingDigests is the distinct (repository, digest, product) of the stored images awaiting their digest's version
-// that were never asked or whose miss is older than resolveRetry, sorted.
+// that are due, sorted: never asked; a stored hit that is no version of the image's product (asked again from the
+// newest version on); a miss with older versions left, after resolveContinue (the search goes on where it stopped);
+// a miss whose search was exhausted, after resolveRetry (from the newest version on).
 func (s *Service) pendingDigests(ctx context.Context) ([]pendingDigest, error) {
 	images, err := s.o.Store.HostImages(ctx, 0)
 	if err != nil {
@@ -170,10 +188,23 @@ func (s *Service) pendingDigests(ctx context.Context) ([]pendingDigest, error) {
 		if _, _, ok := s.o.Mapper.TagRule(im.ProductID); !ok {
 			continue
 		}
-		if iv, ok := answered[[2]string{repo, im.Digest}]; ok && (iv.Version != "" || now.Sub(iv.CheckedAt) < resolveRetry) {
-			continue
+		skip := 0
+		if iv, ok := answered[[2]string{repo, im.Digest}]; ok {
+			switch {
+			case iv.Version != "":
+				if s.validHit(iv, im.ProductID) {
+					continue
+				}
+			case iv.Searched > 0:
+				if now.Sub(iv.CheckedAt) < resolveContinue {
+					continue
+				}
+				skip = iv.Searched
+			case now.Sub(iv.CheckedAt) < resolveRetry:
+				continue
+			}
 		}
-		p := pendingDigest{repository: repo, digest: im.Digest, productID: im.ProductID}
+		p := pendingDigest{repository: repo, digest: im.Digest, productID: im.ProductID, skip: skip}
 		if !seen[p] {
 			seen[p] = true
 			out = append(out, p)
@@ -186,16 +217,19 @@ func (s *Service) pendingDigests(ctx context.Context) ([]pendingDigest, error) {
 	return out, nil
 }
 
-// resolveOne asks the registry about one digest and stores the answer. A failed lookup is logged and stored as a
-// miss, so a broken registry is asked again after resolveRetry, not on every pass. A hit goes to every image of that
-// repository, digest and product still without a version, and the running versions follow.
+// resolveOne asks the registry about one digest, from p.skip on, and stores the answer, replacing the stored one. A
+// miss with older versions left records how far the search got (searched), so it goes on after resolveContinue; one
+// that ran out of versions or reached resolveMaxSearched starts over after resolveRetry. A failed lookup is logged
+// and stored as an exhausted miss, so a broken registry is asked again after resolveRetry, not on every pass. A hit
+// goes to every image of that repository, digest and product still without a version, and the running versions
+// follow.
 func (s *Service) resolveOne(ctx context.Context, p pendingDigest) error {
 	valid, less, ok := s.o.Mapper.TagRule(p.productID)
 	if !ok {
 		return nil
 	}
 	rctx, cancel := context.WithTimeout(ctx, resolveTimeout)
-	version, err := s.o.Resolver.Resolve(rctx, p.repository, p.digest, valid, less)
+	version, next, err := s.o.Resolver.Resolve(rctx, p.repository, p.digest, p.skip, valid, less)
 	cancel()
 	if err != nil {
 		if ctx.Err() != nil {
@@ -203,15 +237,21 @@ func (s *Service) resolveOne(ctx context.Context, p pendingDigest) error {
 		}
 		host, _, _ := strings.Cut(p.repository, "/")
 		s.o.Log.Warn("registry lookup failed", "registry", host, "repository", p.repository, logging.Err(err))
-		version = ""
+		version, next = "", 0
 	}
 	if version != "" {
+		next = 0
 		if v, ok := valid(version); !ok || v != version {
 			version = "" // the resolver must answer with a version valid gave it
 		}
 	}
+	searched := 0
+	if version == "" && next > p.skip && next < resolveMaxSearched {
+		searched = next
+	}
 	now := s.o.Now()
-	iv := store.ImageVersion{Repository: p.repository, Digest: p.digest, Version: version, CheckedAt: now}
+	iv := store.ImageVersion{Repository: p.repository, Digest: p.digest, Version: version, Searched: searched,
+		CheckedAt: now}
 	var hits []store.HostImage
 	full := false
 	if version != "" {

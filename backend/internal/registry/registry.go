@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
@@ -25,7 +27,7 @@ const (
 	pageSize = "1000"
 	// maxBody caps one response body read: a tags page, a discarded manifest.
 	maxBody = 8 << 20
-	// maxVersions is how many distinct versions, newest first, get a manifest request.
+	// maxVersions is how many distinct versions one Resolve asks, newest first after its skip.
 	maxVersions = 25
 
 	// manifestAccept must list the index types: without them a registry answers a multi-arch tag with the digest
@@ -41,16 +43,157 @@ const (
 var tagPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
 
 // Client asks registries. Zero value is not usable; use New.
+//
+// The registry host of a lookup comes from an image name an agent reported, and a "**/name" pattern matches any host:
+// one enrolled host could make the hub connect wherever it likes. So every connection (registry, token realm,
+// redirect) is dialled only to an address checked at dial time: never loopback, private, link-local, CGNAT or
+// unspecified (IPv4-mapped included), except for a host the operator configured a login for (their own Harbor).
 type Client struct {
 	hc        *http.Client
 	creds     Creds
 	userAgent string
 	scheme    string       // "https"; tests talk to plain-http fakes
 	log       *slog.Logger // nil = slog.Default(); see SetLogger
+	// allowLoopback lets tests reach 127.0.0.1 httptest servers; false in production.
+	allowLoopback bool
+	// lookup resolves a host name; nil = the system resolver. Tests point every name at 127.0.0.1.
+	lookup func(ctx context.Context, host string) ([]netip.Addr, error)
 
 	mu       sync.Mutex
 	auth     map[authKey]string // Authorization value per registry host and repository
 	rejected map[string]bool    // registry hosts whose rejected login was logged
+}
+
+// errRefusedAddress is a connection the address check refused.
+var errRefusedAddress = errors.New("refusing to connect to a loopback, private or link-local address")
+
+// cgnat and thisNetwork are the IPv4 ranges netip has no predicate for.
+var (
+	cgnat       = netip.MustParsePrefix("100.64.0.0/10")
+	thisNetwork = netip.MustParsePrefix("0.0.0.0/8")
+)
+
+// internal reports whether ip is an address the hub must not be talked into: loopback, private, link-local, CGNAT,
+// unspecified (an IPv4-mapped IPv6 address is judged as its IPv4 address).
+func internal(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
+		ip.IsInterfaceLocalMulticast() || ip.IsUnspecified() || cgnat.Contains(ip) || thisNetwork.Contains(ip)
+}
+
+// hostname is a host[:port] without its port and brackets, lowercased.
+func hostname(hostport string) string {
+	return strings.ToLower((&url.URL{Host: hostport}).Hostname())
+}
+
+// configured reports whether the operator configured a login for host (by name, any port): only such a host may
+// sit on an internal address.
+func (c *Client) configured(host string) bool {
+	for k := range c.creds {
+		if hostname(k) == host {
+			return true
+		}
+	}
+	return false
+}
+
+// allowed reports whether the hub may connect to ip for host.
+func (c *Client) allowed(host string, ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return !internal(ip) || c.allowLoopback && ip.IsLoopback() || c.configured(host)
+}
+
+// checkLiteral refuses a registry host that is an internal IP literal before any request.
+func (c *Client) checkLiteral(r repo) error {
+	h := hostname(r.endpoint)
+	if ip, err := netip.ParseAddr(h); err == nil && !c.allowed(h, ip) {
+		return fmt.Errorf("registry %s: %s: %w", r.host, r.path, errRefusedAddress)
+	}
+	return nil
+}
+
+// resolve is host's addresses: the literal itself, else what lookup answers.
+func (c *Client) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return []netip.Addr{ip}, nil
+	}
+	if c.lookup != nil {
+		return c.lookup(ctx, host)
+	}
+	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+}
+
+// guardedDial resolves the host, refuses it when any of its addresses is not allowed, and dials the checked addresses
+// themselves through inner, so neither DNS rebinding nor a redirect can reach an address the check did not see.
+func (c *Client) guardedDial(inner func(ctx context.Context, network, addr string) (net.Conn, error)) func(
+	ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		h, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		host := strings.ToLower(h)
+		ips, err := c.resolve(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("%s: no address", host)
+		}
+		for _, ip := range ips {
+			if !c.allowed(host, ip) {
+				return nil, fmt.Errorf("%s: %w", host, errRefusedAddress)
+			}
+		}
+		var lastErr error
+		for _, ip := range ips {
+			conn, err := inner(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+			if err == nil {
+				return conn, nil
+			}
+			lastErr = err
+		}
+		return nil, lastErr
+	}
+}
+
+// guard is hc with its transport's dial behind guardedDial. hc's Transport is used when it is an *http.Transport (a
+// clone), else the default transport is. No proxy: it would connect for the hub, past the address check. A redirect
+// must stay on https.
+func (c *Client) guard(hc *http.Client) *http.Client {
+	cl := http.Client{Timeout: 30 * time.Second}
+	if hc != nil {
+		cl = *hc
+	}
+	var tr *http.Transport
+	if t, ok := cl.Transport.(*http.Transport); ok {
+		tr = t.Clone()
+	} else {
+		tr = http.DefaultTransport.(*http.Transport).Clone()
+	}
+	inner := tr.DialContext
+	if inner == nil {
+		d := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+		inner = d.DialContext
+	}
+	tr.DialContext = c.guardedDial(inner)
+	tr.DialTLSContext = nil
+	tr.Proxy = nil
+	cl.Transport = tr
+	prev := cl.CheckRedirect
+	cl.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.URL.Scheme != "https" && req.URL.Scheme != c.scheme {
+			return errors.New("redirect to plain http refused")
+		}
+		if prev != nil {
+			return prev(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	return &cl
 }
 
 // SetLogger sends the Client's warnings to l instead of slog's default logger. Call it before the first Resolve.
@@ -66,18 +209,18 @@ func (c *Client) logger() *slog.Logger {
 
 type authKey struct{ host, path string }
 
-// New returns a Client sending its requests through hc (nil: a client with a 30 s timeout). creds holds the logins
-// per registry host; userAgent ("" for none) goes with every request.
+// New returns a Client sending its requests through a copy of hc (nil: a client with a 30 s timeout) whose dial
+// checks every address (see Client). creds holds the logins per registry host; userAgent ("" for none) goes with
+// every request.
 func New(hc *http.Client, creds Creds, userAgent string) *Client {
-	if hc == nil {
-		hc = &http.Client{Timeout: 30 * time.Second}
-	}
 	cp := make(Creds, len(creds))
 	for host, l := range creds {
 		cp[strings.ToLower(host)] = l
 	}
-	return &Client{hc: hc, creds: cp, userAgent: userAgent, scheme: "https", auth: map[authKey]string{},
+	c := &Client{creds: cp, userAgent: userAgent, scheme: "https", auth: map[authKey]string{},
 		rejected: map[string]bool{}}
+	c.hc = c.guard(hc)
+	return c
 }
 
 // repo is a parsed repository: host as configured ("docker.io"), path below it, endpoint the host asked.
@@ -101,37 +244,52 @@ func parseRepository(s string) (repo, error) {
 // repository is the normalised form (docker.io/library/wordpress, ghcr.io/berriai/litellm), digest the image's repo
 // digest (sha256:..., the index's for a multi-arch image). valid reports whether a tag is a version of the product and
 // returns it normalised (the rule the caller uses for tags elsewhere); tags of one version are grouped. less reports
-// whether version a is older than version b; the newest 25 distinct versions are asked, newest first, one tag each:
-// the bare tag (the version itself or "v" + version), else the version's shortest tag. A missing repository or tag
-// is no error; a refused login, a rate limit (429) or another unexpected status is.
-func (c *Client) Resolve(ctx context.Context, repository, digest string, valid func(tag string) (version string, ok bool), less func(a, b string) bool) (string, error) {
+// whether version a is older than version b. The distinct versions are ordered newest first; skip of them are passed
+// over and the next 25 are asked, one tag each: the bare tag (the version itself or "v" + version), else the
+// version's shortest tag. next is the skip that continues the search with older versions, 0 when none remain (always 0
+// with a version found). A missing repository or tag is no error; a refused login, a rate limit (429), a refused
+// address or another unexpected status is.
+func (c *Client) Resolve(ctx context.Context, repository, digest string, skip int,
+	valid func(tag string) (version string, ok bool), less func(a, b string) bool) (version string, next int, err error) {
 	r, err := parseRepository(repository)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if digest == "" {
-		return "", fmt.Errorf("registry %s: %s: empty digest", r.host, r.path)
+		return "", 0, fmt.Errorf("registry %s: %s: empty digest", r.host, r.path)
+	}
+	if err := c.checkLiteral(r); err != nil {
+		return "", 0, err
 	}
 	tags, found, err := c.tags(ctx, r)
 	if err != nil || !found {
-		return "", err
+		return "", 0, err
 	}
-	for _, cand := range candidates(tags, valid, less) {
+	all := candidates(tags, valid, less)
+	skip = max(skip, 0)
+	if skip >= len(all) {
+		return "", 0, nil
+	}
+	end := min(skip+maxVersions, len(all))
+	for _, cand := range all[skip:end] {
 		d, err := c.manifestDigest(ctx, r, cand.tag)
 		if err != nil {
-			return "", err
+			return "", 0, err
 		}
 		if d == digest {
-			return cand.version, nil
+			return cand.version, 0, nil
 		}
 	}
-	return "", nil
+	if end < len(all) {
+		return "", end, nil
+	}
+	return "", 0, nil
 }
 
 type candidate struct{ version, tag string }
 
-// candidates picks one tag per valid version, newest maxVersions versions first. Variant tags
-// (7.1.5-php8.3-fpm-alpine) carry other digests than the bare tag, which "latest" shares.
+// candidates picks one tag per valid version, every version newest first. Variant tags (7.1.5-php8.3-fpm-alpine)
+// carry other digests than the bare tag, which "latest" shares.
 func candidates(tags []string, valid func(string) (string, bool), less func(a, b string) bool) []candidate {
 	byVersion := map[string]string{}
 	for _, tag := range tags {
@@ -165,9 +323,6 @@ func candidates(tags []string, valid func(string) (string, bool), less func(a, b
 		}
 		return 0
 	})
-	if len(versions) > maxVersions {
-		versions = versions[:maxVersions]
-	}
 	out := make([]candidate, len(versions))
 	for i, v := range versions {
 		out[i] = candidate{version: v, tag: byVersion[v]}
