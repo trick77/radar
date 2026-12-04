@@ -68,6 +68,10 @@ type Product struct {
 	CPEs []string `yaml:"cpes,omitempty"`
 }
 
+// MaxVersionEnvLen caps the name of a version variable (and the server's reported values): longer ones are dropped
+// from agent reports, so a watchlist naming one could never match.
+const MaxVersionEnvLen = 64
+
 // MaxCPEs caps a product's CPEs: each one is a paced NVD request per pass.
 const MaxCPEs = 4
 
@@ -368,7 +372,10 @@ func checkKind(p Product, fault func(string, ...any)) {
 		if len(p.Images) == 0 {
 			fault("version_env: needs images")
 		}
-		if !VersionEnvPattern.MatchString(p.VersionEnv) {
+		switch {
+		case len(p.VersionEnv) > MaxVersionEnvLen:
+			fault("version_env: at most %d characters", MaxVersionEnvLen)
+		case !VersionEnvPattern.MatchString(p.VersionEnv):
 			fault("version_env: want an image variable ending in _VERSION, got %q", p.VersionEnv)
 		}
 	}

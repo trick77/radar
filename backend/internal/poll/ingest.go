@@ -296,7 +296,8 @@ func (p *Poller) ingestExploitSignals(ctx context.Context, ps *pass) error {
 }
 
 // ingestNVD fetches NVD for the products it serves, from the stored cursor (120 days back at first, and for a
-// product without a baseline). The cursor moves to the pass's start once every NVD fetch succeeded.
+// product without a baseline); a github product whose CPE set was not yet fetched in full gets every CVE of it
+// instead (nvdFull), whether baselined or not. The cursor moves to the pass's start once every NVD fetch succeeded.
 func (p *Poller) ingestNVD(ctx context.Context, ps *pass) error {
 	prods, err := p.o.Store.Products(ctx)
 	if err != nil {
@@ -309,8 +310,16 @@ func (p *Poller) ingestNVD(ctx context.Context, ps *pass) error {
 	cursor, cerr := time.Parse(time.RFC3339, state.Cursor)
 	for _, prod := range prods {
 		if !needsNVD(prod) {
+			// A github product whose cpes went forgets its full fetch: one added back later is fetched in full
+			// again, as the incremental passes skipped it meanwhile.
+			if prod.Kind == string(watch.KindGitHub) && prod.NVDCPEs != nil {
+				if err := p.o.Store.SetNVDCPEs(ctx, prod.ID, nil); err != nil {
+					return err
+				}
+			}
 			continue
 		}
+		full := nvdFull(prod)
 		since := cursor
 		if cerr != nil || prod.BaselineAt == nil {
 			since = ps.now.Add(-nvdFirstBack)
@@ -325,6 +334,12 @@ func (p *Poller) ingestNVD(ctx context.Context, ps *pass) error {
 		}
 		p.slowOK[prod.ID] = ok
 		p.noteIngest(prod)
+		// Only a fetch that fully succeeded marks the set as fetched; a failed one is retried in full next pass.
+		if full && ok {
+			if err := p.o.Store.SetNVDCPEs(ctx, prod.ID, prod.CPEs); err != nil {
+				return err
+			}
+		}
 	}
 	if ps.ok[SrcNVD] {
 		ps.cursor[SrcNVD] = ps.now.UTC().Format(time.RFC3339)

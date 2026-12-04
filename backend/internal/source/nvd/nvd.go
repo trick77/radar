@@ -73,6 +73,14 @@ func (c Client) Modified(ctx context.Context, cpe string, pkg source.PackageRef,
 	}
 }
 
+// All returns every CVE matching cpe whatever its age, all pages, attributed to pkg: the backfill of a product
+// whose CPE NVD may be the only advisory source for. No lastMod window, so no 120-day limit applies.
+func (c Client) All(ctx context.Context, cpe string, pkg source.PackageRef) ([]source.Advisory, error) {
+	q := url.Values{}
+	q.Set("virtualMatchString", cpe)
+	return c.pages(ctx, q, cpe, pkg)
+}
+
 // CVE fetches one CVE by id; ok is false when NVD does not know it.
 func (c Client) CVE(ctx context.Context, id, cpe string, pkg source.PackageRef) (a source.Advisory, ok bool, err error) {
 	q := url.Values{}

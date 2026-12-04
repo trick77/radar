@@ -400,3 +400,29 @@ func TestVersionStartExcludingIsAnExclusiveLowerBound(t *testing.T) {
 		t.Errorf("start-only 8.3.10 = %v", v)
 	}
 }
+
+// All asks for every CVE of a CPE: no lastMod window, every page, each one paced.
+func TestAll(t *testing.T) {
+	body := fixture(t, "nvd-php-cpe.json")
+	srv, rec := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("startIndex") == "0" {
+			_, _ = w.Write(body)
+			return
+		}
+		_, _ = w.Write([]byte(`{"totalResults":21,"vulnerabilities":[]}`))
+	})
+	waits := 0
+	c := Client{HTTP: source.NewClient(nil), BaseURL: srv.URL,
+		Wait: func(context.Context) error { waits++; return nil }}
+	advs, err := c.All(context.Background(), "cpe:2.3:a:php:php", source.PackageRef{Ecosystem: "PHP", Name: "php"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(advs) == 0 || len(rec.reqs) != 2 || waits != 2 {
+		t.Fatalf("advisories = %d, requests = %d, waits = %d", len(advs), len(rec.reqs), waits)
+	}
+	q := rec.reqs[0].URL.Query()
+	if q.Get("virtualMatchString") != "cpe:2.3:a:php:php" || q.Has("lastModStartDate") || q.Has("lastModEndDate") {
+		t.Errorf("query = %v", q)
+	}
+}

@@ -177,8 +177,12 @@ func TestMapper_ImageVersionEnv(t *testing.T) {
 		want               Assignment
 	}{
 		{"env only", "nginx:latest", "", env, Assignment{"nginx", "1.31.10", SourceEnv}},
-		{"tag wins", "nginx:1.31.9", "", env, Assignment{"nginx", "1.31.9", SourceTag}},
-		{"label wins", "nginx:latest", "1.31.8", env, Assignment{"nginx", "1.31.8", SourceLabel}},
+		{"variable over tag", "nginx:1.31.9", "", env, Assignment{"nginx", "1.31.10", SourceEnv}},
+		{"variable over label", "nginx:latest", "1.31.8", env, Assignment{"nginx", "1.31.10", SourceEnv}},
+		{"variable over a date tag", "nginx:2026.12.01", "", env, Assignment{"nginx", "1.31.10", SourceEnv}},
+		{"tag without a valid variable", "nginx:1.31.9", "", map[string]string{"NGINX_VERSION": "1.31"},
+			Assignment{"nginx", "1.31.9", SourceTag}},
+		{"label without the variable", "nginx:latest", "1.31.8", nil, Assignment{"nginx", "1.31.8", SourceLabel}},
 		{"variable absent", "nginx:latest", "", map[string]string{"OTHER_VERSION": "1.2.3"}, Assignment{"nginx", "", ""}},
 		{"no variables", "nginx:latest", "", nil, Assignment{"nginx", "", ""}},
 		{"two fields", "nginx:latest", "", map[string]string{"NGINX_VERSION": "1.31"}, Assignment{"nginx", "", ""}},
@@ -213,13 +217,29 @@ func TestMapper_ImageVersionEnvMajor(t *testing.T) {
 	}{
 		{"traefik:latest", "", map[string]string{"TRAEFIK_VERSION": "v2.11.5"}, Assignment{"traefik2", "2.11.5", SourceEnv}},
 		{"traefik:latest", "", map[string]string{"TRAEFIK_VERSION": "3.8.0"}, Assignment{"traefik3", "3.8.0", SourceEnv}},
-		// A major from the tag or label picks the product over the variable's, as the tag's does over the label's.
-		{"traefik:v3", "", map[string]string{"TRAEFIK_VERSION": "2.11.5"}, Assignment{"traefik3", "2.11.5", SourceEnv}},
+		// The variable decides over the tag's major.
+		{"traefik:v3", "", map[string]string{"TRAEFIK_VERSION": "2.11.5"}, Assignment{"traefik2", "2.11.5", SourceEnv}},
+		{"traefik:v2.11.4", "", map[string]string{"TRAEFIK_VERSION": "3.8.0"}, Assignment{"traefik3", "3.8.0", SourceEnv}},
 		{"traefik:latest", "v3.8.0", map[string]string{"TRAEFIK_VERSION": "2.11.5"},
-			Assignment{"traefik3", "3.8.0", SourceLabel}},
+			Assignment{"traefik2", "2.11.5", SourceEnv}},
 	} {
 		if got := m.Image(tc.image, nil, tc.label, tc.env); got != tc.want {
 			t.Errorf("Image(%q, label %q, env %v) = %+v, want %+v", tc.image, tc.label, tc.env, got, tc.want)
+		}
+	}
+	// A single product ignores a variable of another major: tag and label then decide, and a variable alone names
+	// the image's major.
+	only3 := NewMapper(watch.Watchlist{Products: []watch.Product{gomod("traefik3", "github.com/traefik/traefik/v3")}})
+	for _, tc := range []struct {
+		image, label string
+		want         Assignment
+	}{
+		{"traefik:v3.8.0", "", Assignment{"traefik3", "3.8.0", SourceTag}},
+		{"traefik:latest", "v3.8.0", Assignment{"traefik3", "3.8.0", SourceLabel}},
+		{"traefik:latest", "", Assignment{}},
+	} {
+		if got := only3.Image(tc.image, nil, tc.label, map[string]string{"TRAEFIK_VERSION": "2.11.5"}); got != tc.want {
+			t.Errorf("only3 Image(%q, label %q) = %+v, want %+v", tc.image, tc.label, got, tc.want)
 		}
 	}
 }

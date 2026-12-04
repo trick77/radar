@@ -55,6 +55,54 @@ func TestSyncWatchlist_keepsEOL(t *testing.T) {
 	}
 }
 
+// The fully fetched CPE set is the poller's: stored sorted, untouched by a watchlist sync, cleared with nil.
+func TestSetNVDCPEs(t *testing.T) {
+	s := open(t)
+	ctx := t.Context()
+	p := watch.Product{ID: "nginx", Name: "nginx", Kind: watch.KindGitHub, Repo: "nginx/nginx",
+		CPEs: []string{"f5:nginx_open_source", "f5:nginx"}}
+	wl := watch.Watchlist{Products: []watch.Product{p}}
+	if err := s.SyncWatchlist(ctx, wl, time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
+	}
+	nvd := func() []string {
+		t.Helper()
+		ps, err := s.Products(ctx)
+		if err != nil || len(ps) != 1 {
+			t.Fatal(ps, err)
+		}
+		return ps[0].NVDCPEs
+	}
+	if got := nvd(); got != nil {
+		t.Errorf("before a fetch = %v", got)
+	}
+	if err := s.SetNVDCPEs(ctx, "nginx", p.CPEs); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"f5:nginx", "f5:nginx_open_source"}
+	if got := nvd(); !reflect.DeepEqual(got, want) {
+		t.Errorf("after a fetch = %v, want %v", got, want)
+	}
+	if !reflect.DeepEqual(p.CPEs, []string{"f5:nginx_open_source", "f5:nginx"}) {
+		t.Errorf("caller's slice sorted in place: %v", p.CPEs)
+	}
+	if err := s.SyncWatchlist(ctx, wl, time.Unix(2, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if got := nvd(); !reflect.DeepEqual(got, want) {
+		t.Errorf("after a sync = %v, want it kept", got)
+	}
+	if err := s.SetNVDCPEs(ctx, "nginx", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := nvd(); got != nil {
+		t.Errorf("cleared = %v", got)
+	}
+	if err := s.SetNVDCPEs(ctx, "gone", want); err != nil {
+		t.Errorf("unknown product: %v", err)
+	}
+}
+
 func TestSyncWatchlist_keepsCPEs(t *testing.T) {
 	s := open(t)
 	p := watch.Product{ID: "nginx", Name: "nginx", Kind: watch.KindGitHub, Repo: "nginx/nginx"}

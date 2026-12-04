@@ -37,7 +37,7 @@ const (
 	maxFailedSockets = 64
 	// maxEnvVars and maxEnvString bound a container's version variables; the rest are dropped silently.
 	maxEnvVars   = 16
-	maxEnvString = 64
+	maxEnvString = watch.MaxVersionEnvLen
 )
 
 // sweepEvery is how often Run recomputes the agent running versions, so a silent host drops out without a report and
@@ -165,6 +165,29 @@ func versionEnv(in map[string]string) map[string]string {
 	return out
 }
 
+// keptEnv is the stored variables of a container reported without any, while its image id is the stored one: an
+// image's configuration cannot change under the same id, and the agent omits the field when the image inspect failed
+// (an old agent never sends it), so the absence says nothing. nil once the image id changed or is unknown.
+func keptEnv(prev store.HostImage, imageID string) map[string]string {
+	if imageID == "" || prev.ImageID != imageID {
+		return nil
+	}
+	return prev.VersionEnv
+}
+
+// storedImages is the host's stored images by (socket, container).
+func (s *Service) storedImages(ctx context.Context, hostID int64) (map[[2]string]store.HostImage, error) {
+	ims, err := s.o.Store.HostImages(ctx, hostID)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[[2]string]store.HostImage, len(ims))
+	for _, im := range ims {
+		out[[2]string{im.Socket, im.Container}] = im
+	}
+	return out, nil
+}
+
 // skipped counts the entries mapReport left out and keeps the first reason.
 type skipped struct {
 	n     int
@@ -232,8 +255,9 @@ func cut(s string, n int) string {
 
 // mapReport turns a report validate passed into the stored shape. Odd entries are skipped and over-long optional
 // fields cleared (both noted in CollectError), over-long host fields cut; a repeated container or package keeps its
-// first entry.
-func (s *Service) mapReport(rep agentwire.Report) store.HostReport {
+// first entry. stored holds the host's stored images by (socket, container): a container reported without version
+// variables keeps the stored ones while its image id is unchanged (see keptEnv).
+func (s *Service) mapReport(rep agentwire.Report, stored map[[2]string]store.HostImage) store.HostReport {
 	out := store.HostReport{
 		AgentVersion: cut(rep.AgentVersion, maxString), ReportedName: cut(rep.Host.Hostname, maxString),
 		OSID: cut(rep.Host.OSID, maxString), OSVersion: cut(rep.Host.OSVersion, maxString),
@@ -258,6 +282,9 @@ func (s *Service) mapReport(rep agentwire.Report) store.HostReport {
 		}
 		c.RepoDigests = shortOnly(c.RepoDigests, 0)
 		env := versionEnv(c.VersionEnv)
+		if len(c.VersionEnv) == 0 {
+			env = keptEnv(stored[key], c.ImageID)
+		}
 		// The stored digest is the one of the repo digest that gave the product, else the first.
 		a, matched := s.o.Mapper.ImageDigest(c.Image, c.RepoDigests, c.VersionLabel, env)
 		out.Images = append(out.Images, store.HostImage{Socket: c.Socket, Container: c.Name, Runtime: c.Runtime,
@@ -321,7 +348,14 @@ func (s *Service) Ingest(ctx context.Context, h store.Host, rep agentwire.Report
 	if err := validate(rep); err != nil {
 		return err
 	}
-	r := s.mapReport(rep)
+	var stored map[[2]string]store.HostImage
+	if rep.Containers != nil {
+		var err error
+		if stored, err = s.storedImages(ctx, h.ID); err != nil {
+			return err
+		}
+	}
+	r := s.mapReport(rep, stored)
 	full, err := s.firstVersion(ctx, r)
 	if err != nil {
 		return err

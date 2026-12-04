@@ -302,7 +302,7 @@ func TestMapReport_failedSocketsCapped(t *testing.T) {
 	for i := range maxFailedSockets + 10 {
 		rep.FailedSockets = append(rep.FailedSockets, "/run/s"+strconv.Itoa(i))
 	}
-	if got := svc.mapReport(rep).KeepSockets; len(got) != maxFailedSockets || got[0] != "/run/s0" {
+	if got := svc.mapReport(rep, nil).KeepSockets; len(got) != maxFailedSockets || got[0] != "/run/s0" {
 		t.Errorf("keep sockets = %d, first %q", len(got), got[0])
 	}
 }
@@ -492,6 +492,37 @@ func TestIngest_versionFromEnv(t *testing.T) {
 	rvs := e.running(t, "nginx")
 	if len(rvs) != 2 {
 		t.Errorf("nginx running = %+v", rvs)
+	}
+}
+
+// A report without variables keeps the stored ones, and the version from them, while the image id is unchanged.
+func TestIngest_keepsVersionEnvOfSameImage(t *testing.T) {
+	e := newSvcEnv(t, nginxWatchlist)
+	h := e.host(t, "web1")
+	web := ctr("web", "nginx:latest")
+	web.VersionEnv = map[string]string{"NGINX_VERSION": "1.31.10"}
+	e.ingest(t, h, report([]agentwire.Container{web}, nil))
+	if im := e.images(t)[0]; im.Version != "1.31.10" || im.VersionSource != SourceEnv {
+		t.Fatalf("with variables = %+v", im)
+	}
+
+	web.VersionEnv = nil
+	e.ingest(t, h, report([]agentwire.Container{web}, nil))
+	if im := e.images(t)[0]; im.Version != "1.31.10" || im.VersionSource != SourceEnv ||
+		im.VersionEnv["NGINX_VERSION"] != "1.31.10" {
+		t.Errorf("same image without variables = %+v, want them kept", im)
+	}
+	if rvs := e.running(t, "nginx"); len(rvs) != 1 || rvs[0].Version != "1.31.10" {
+		t.Errorf("nginx running = %+v", rvs)
+	}
+
+	web.ImageID = "sha256:img-web-new"
+	e.ingest(t, h, report([]agentwire.Container{web}, nil))
+	if im := e.images(t)[0]; im.Version != "" || im.VersionSource != "" || im.VersionEnv != nil {
+		t.Errorf("new image without variables = %+v, want them cleared", im)
+	}
+	if rvs := e.running(t, "nginx"); len(rvs) != 0 {
+		t.Errorf("nginx running = %+v, want none", rvs)
 	}
 }
 
