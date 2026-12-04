@@ -69,6 +69,8 @@ products:
     package: github.com/traefik/traefik/v3
     repo: traefik/traefik
     images: ["**/traefik"]
+    # eol: the product's slug on endoflife.date, for support dates. go only, optional.
+    eol: traefik
 
 # intervals: poll interval per source as a Go duration, at least 1m. Optional.
 # intervals:

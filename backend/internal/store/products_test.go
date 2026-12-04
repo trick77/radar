@@ -3,6 +3,7 @@ package store
 import (
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/trick77/radar/internal/watch"
 )
@@ -34,5 +35,20 @@ func TestSelfPackages(t *testing.T) {
 				t.Fatalf("SelfPackages = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestSyncWatchlist_keepsEOL(t *testing.T) {
+	s := open(t)
+	p := watch.Product{ID: "traefik", Name: "Traefik", Kind: watch.KindGo, Package: "github.com/traefik/traefik/v3"}
+	for _, eol := range []string{"traefik", ""} {
+		p.EOL = eol
+		if err := s.SyncWatchlist(t.Context(), watch.Watchlist{Products: []watch.Product{p}}, time.Unix(1, 0)); err != nil {
+			t.Fatal(err)
+		}
+		ps, err := s.Products(t.Context())
+		if err != nil || len(ps) != 1 || ps[0].EOL != eol {
+			t.Fatalf("products = %+v, %v; want eol %q", ps, err, eol)
+		}
 	}
 }

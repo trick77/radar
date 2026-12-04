@@ -344,6 +344,7 @@ Go types:
 | `position` | INTEGER | no |  |  |
 | `first_seen` | INTEGER | no |  |  |
 | `baseline_at` | INTEGER | yes |  |  |
+| `eol` | TEXT | no | `''` |  |
 
 ## release
 
@@ -673,6 +674,7 @@ erDiagram
         INTEGER position
         INTEGER first_seen
         INTEGER baseline_at
+        TEXT eol
     }
     release {
         TEXT product_id PK, FK

@@ -13,8 +13,10 @@ import (
 type Product struct {
 	ID   string
 	Name string
-	// Kind is the watchlist kind: pypi, maven-boot, jdk, php, packagist or wordpress.
+	// Kind is the watchlist kind: pypi, maven-boot, jdk, php, packagist, wordpress or go.
 	Kind string
+	// EOL is the endoflife.date product slug the watchlist names (kind go), empty when none is given.
+	EOL string
 	// Repo is the GitHub owner/name, empty when none is given.
 	Repo string
 	Icon string
