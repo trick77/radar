@@ -204,6 +204,60 @@ func TestComponentAddedLaterIsSummarisedOnce(t *testing.T) {
 	}
 }
 
+// cpes added to a baselined github product backfill years of old CVEs: they are told in one component summary, not
+// a push each; a CVE published after that is news again.
+func TestNVDBackfillIsSummarisedOnce(t *testing.T) {
+	nginx := watch.Product{ID: "nginx", Name: "nginx", Kind: watch.KindGitHub, Repo: "nginx/nginx",
+		Running: []string{"1.31.8"}}
+	e := newEnv(t, nginx)
+	e.withAlerter(t)
+	e.scan(t)
+	if e.product(t, "nginx").BaselineAt == nil {
+		t.Fatal("nginx not baselined")
+	}
+	pkg := source.PackageRef{Ecosystem: "GitHub", Name: "nginx/nginx"}
+	old := func(id string) source.Advisory {
+		return source.Advisory{Source: "nvd", ID: id, Summary: id, Severity: source.SeverityCritical,
+			Affected: []source.Affected{{Package: pkg, Ranges: []vercmp.Range{{Fixed: "1.31.9"}}}}}
+	}
+	for i := range 5 {
+		e.src.nvd["nginx"] = append(e.src.nvd["nginx"], old("CVE-2019-"+strconv.Itoa(1000+i)))
+	}
+	pushes := func() []store.Alert {
+		var out []store.Alert
+		for _, a := range e.pending(t) {
+			if a.FindingID != 0 || strings.HasPrefix(a.Dedup, "component:") {
+				out = append(out, a)
+			}
+		}
+		return out
+	}
+
+	nginx.CPEs = []string{"f5:nginx"}
+	e.sync(t, nginx)
+	for range 2 {
+		e.scan(t)
+	}
+	if fs := e.findings(t, store.FindingQuery{ProductID: "nginx"}); len(fs) != 5 {
+		t.Fatalf("findings = %d, want the 5 backfilled", len(fs))
+	}
+	got := pushes()
+	if len(got) != 1 || !strings.HasPrefix(got[0].Dedup, "component:nginx:nginx:") {
+		t.Fatalf("pending = %+v, want one component summary", got)
+	}
+	if e.product(t, "nginx").NVDCPEs == nil {
+		t.Error("backfill not marked")
+	}
+
+	// The next CVE is pushed on its own.
+	e.src.nvd["nginx"] = append(e.src.nvd["nginx"], old("CVE-2026-2000"))
+	e.clk.add(time.Hour)
+	e.scan(t)
+	if got := pushes(); len(got) != 2 {
+		t.Errorf("pending after a new CVE = %d, want the summary and one push", len(got))
+	}
+}
+
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
 
 // A plugin without a stored release at the product's baseline is not judged yet: it stays out of the baseline and,

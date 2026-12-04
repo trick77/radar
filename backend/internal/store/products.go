@@ -3,11 +3,13 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/watch"
 )
 
@@ -40,7 +42,8 @@ func components(p watch.Product) []wantComponent {
 	case watch.KindGo:
 		return self("Go", p.Package)
 	case watch.KindGitHub:
-		return self("GitHub", strings.ToLower(p.Repo))
+		pkg := githubPackage(p.Repo)
+		return self(pkg.Ecosystem, pkg.Name)
 	case watch.KindJDK:
 		return self("JDK", fmt.Sprintf("%s-%d", p.Distribution, p.Major))
 	case watch.KindPHP:
@@ -128,6 +131,9 @@ func (s *Store) SyncWatchlist(ctx context.Context, w watch.Watchlist, now time.T
 }
 
 func syncProduct(ctx context.Context, tx *sql.Tx, p watch.Product, position int, now time.Time) error {
+	if err := resetNVDOnPackageChange(ctx, tx, p); err != nil {
+		return err
+	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO product (id, name, kind, repo, icon, note, eol, cpes, position,
 		first_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET name = excluded.name, kind = excluded.kind, repo = excluded.repo,
@@ -141,6 +147,60 @@ func syncProduct(ctx context.Context, tx *sql.Tx, p watch.Product, position int,
 		return err
 	}
 	return syncRunning(ctx, tx, p.ID, p.Running, now)
+}
+
+// githubPackage is the self package of a github product of repo, as components names it.
+func githubPackage(repo string) source.PackageRef {
+	return source.PackageRef{Ecosystem: "GitHub", Name: strings.ToLower(repo)}
+}
+
+// resetNVDOnPackageChange forgets the NVD full fetch of a stored product whose kind or package the watchlist changes:
+// the marker no longer describes what the CPEs were fetched for. A github product's old package also loses its NVD
+// entries (resetNVD), so nothing fetched for it keeps matching.
+func resetNVDOnPackageChange(ctx context.Context, tx *sql.Tx, p watch.Product) error {
+	var kind, repo string
+	err := tx.QueryRowContext(ctx, `SELECT kind, repo FROM product WHERE id = ?`, p.ID).Scan(&kind, &repo)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return err
+	}
+	if kind == string(p.Kind) && strings.EqualFold(repo, p.Repo) {
+		return nil
+	}
+	if kind == string(watch.KindGitHub) {
+		if err := resetNVD(ctx, tx, githubPackage(repo)); err != nil {
+			return err
+		}
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE product SET nvd_cpes = '' WHERE id = ?`, p.ID)
+	return err
+}
+
+// ResetNVD drops what NVD said about a github package before its CPE set is fetched anew: every NVD record loses its
+// affected entry for pkg (records are merged, never pruned, so a removed CPE's CVEs would match forever), and every
+// github product of that package forgets its full fetch, so a failed refetch is retried. One transaction; the judge
+// then resolves the findings nothing matches any more.
+func (s *Store) ResetNVD(ctx context.Context, pkg source.PackageRef) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error { return resetNVD(ctx, tx, pkg) })
+}
+
+func resetNVD(ctx context.Context, tx *sql.Tx, pkg source.PackageRef) error {
+	if err := pruneAffected(ctx, tx, "nvd", pkg); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE product SET nvd_cpes = '' WHERE kind = ? AND lower(repo) = ?`,
+		string(watch.KindGitHub), pkg.Name)
+	return err
+}
+
+// ClearComponentBaseline makes a component of a baselined product wait for its baseline again, so the findings of a
+// backfill are judged quietly and told in one component summary instead of a push each.
+func (s *Store) ClearComponentBaseline(ctx context.Context, productID, component string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM component_baseline WHERE product_id = ? AND component = ?`,
+		productID, component)
+	return err
 }
 
 // storedComponents reads a product's components with their packages.

@@ -51,6 +51,40 @@ func TestReleases(t *testing.T) {
 	}
 }
 
+// A GitHub release promoted from pre-release is announced; an old release that paging further back surfaced is
+// stored silently, a patch on an older line is not.
+func TestGitHubReleaseAnnouncements(t *testing.T) {
+	gp := watch.Product{ID: "gp", Name: "Gradio", Kind: watch.KindGitHub, Repo: "gradio-app/gradio"}
+	e := newEnv(t, gp)
+	day := func(d int) time.Time { return time.Date(2026, 11, d, 0, 0, 0, 0, time.UTC) }
+	e.src.releases["gp/gp"] = []source.Release{{Version: "4.39.0", Published: day(20)},
+		{Version: "4.40.0", Published: day(28), Prerelease: true}}
+	e.scan(t)
+	if rel := e.activity(t, "release"); len(rel) != 0 {
+		t.Fatalf("release activity before the baseline = %+v", rel)
+	}
+	e.src.releases["gp/gp"] = []source.Release{{Version: "4.39.0", Published: day(20)},
+		{Version: "4.40.0", Published: day(28)},                  // promoted
+		{Version: "4.38.20", Published: day(25)},                 // patch on an older line
+		{Version: "4.2.0", Published: day(28).AddDate(0, -3, 0)}, // surfaced by paging further back
+		{Version: "4.1.0"}, // no date: cannot tell
+		{Version: "4.41.0", Published: day(28).AddDate(0, -3, 0)}} // newer than all, whatever its date
+	e.run(t, e.p.PassFast)
+	var got []string
+	for _, a := range e.activity(t, "release") {
+		got = append(got, a.Text)
+	}
+	slices.Sort(got)
+	want := []string{"Gradio 4.1.0 released", "Gradio 4.38.20 released", "Gradio 4.40.0 released",
+		"Gradio 4.41.0 released"}
+	if !slices.Equal(got, want) {
+		t.Errorf("release activity = %q\nwant %q", got, want)
+	}
+	if rs, err := e.st.Releases(ctx, "gp", "gp"); err != nil || len(rs) != 6 {
+		t.Errorf("releases = %+v, %v; want all 6 stored", rs, err)
+	}
+}
+
 func TestBootFailure(t *testing.T) {
 	e := newEnv(t, bootProduct)
 	e.src.bootErr = errors.New("bom: boot 3.4.0: status 404")
@@ -138,8 +172,8 @@ func TestNVDGitHubBackfill(t *testing.T) {
 	if cpes, windowed := asked(); len(cpes) != 1 || windowed[0] {
 		t.Errorf("failing pass asked %v windowed %v, want one full fetch ending at the failure", cpes, windowed)
 	}
-	if got := marker(); !slices.Equal(got, []string{"f5:nginx"}) {
-		t.Errorf("marker after a failed full fetch = %v, want the old set", got)
+	if got := marker(); got != nil {
+		t.Errorf("marker after a failed full fetch = %v, want it cleared with the old set's entries", got)
 	}
 	mu.Lock()
 	fail = false
@@ -170,6 +204,91 @@ func TestNVDGitHubBackfill(t *testing.T) {
 	e.run(t, e.p.PassSlow)
 	if _, windowed := asked(); len(windowed) != 1 || windowed[0] {
 		t.Errorf("cpes back: windowed %v, want a full fetch", windowed)
+	}
+}
+
+// A CPE removed from the set leaves no match behind: the refetch's results alone remain, and no cpes at all match
+// nothing.
+func TestNVDRemovedCPEStopsMatching(t *testing.T) {
+	answers := map[string]string{
+		"cpe:2.3:a:f5:nginx":             nvdRecord("CVE-2026-1001", "cpe:2.3:a:f5:nginx:*:*:*:*:*:*:*:*", "1.31.9"),
+		"cpe:2.3:a:f5:nginx_open_source": nvdRecord("CVE-2026-1002", "cpe:2.3:a:f5:nginx_open_source:*:*:*:*:*:*:*:*", "1.31.9"),
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		v := answers[r.URL.Query().Get("virtualMatchString")]
+		if r.URL.Path != "/nvd/rest/json/cves/2.0" || v == "" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"resultsPerPage":1,"startIndex":0,"totalResults":1,"vulnerabilities":[%s]}`, v)
+	}))
+	defer srv.Close()
+	nginx := watch.Product{ID: "nginx", Name: "nginx", Kind: watch.KindGitHub, Repo: "nginx/nginx",
+		Running: []string{"1.31.8"}, CPEs: []string{"f5:nginx", "f5:nginx_open_source"}}
+	e := newEnv(t, nginx)
+	cfg := realConfig(srv.URL)
+	cfg.Now = e.clk.Now
+	e.p = New(Options{Store: e.st, Sources: NewSources(nil, cfg), Now: e.clk.Now})
+	pkg := source.PackageRef{Ecosystem: "GitHub", Name: "nginx/nginx"}
+	// matching lists the CVEs whose stored NVD record still names the package, and the open findings.
+	matching := func() (records, findings []string) {
+		t.Helper()
+		for _, id := range []string{"CVE-2026-1001", "CVE-2026-1002"} {
+			recs, err := e.st.Records(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range recs {
+				if slices.ContainsFunc(r.Affected, func(a source.Affected) bool { return a.Package == pkg }) {
+					records = append(records, id)
+				}
+			}
+		}
+		for _, f := range e.findings(t, store.FindingQuery{ProductID: "nginx"}) {
+			findings = append(findings, f.VulnID)
+		}
+		slices.Sort(findings)
+		return records, findings
+	}
+
+	e.run(t, e.p.PassSlow)
+	both := []string{"CVE-2026-1001", "CVE-2026-1002"}
+	if recs, fs := matching(); !slices.Equal(recs, both) || !slices.Equal(fs, both) {
+		t.Fatalf("both cpes: records %v, findings %v", recs, fs)
+	}
+
+	nginx.CPEs = []string{"f5:nginx"}
+	e.sync(t, nginx)
+	e.run(t, e.p.PassSlow)
+	one := []string{"CVE-2026-1001"}
+	if recs, fs := matching(); !slices.Equal(recs, one) || !slices.Equal(fs, one) {
+		t.Errorf("nginx_open_source removed: records %v, findings %v; want CVE-2026-1001 alone", recs, fs)
+	}
+
+	nginx.CPEs = nil
+	e.sync(t, nginx)
+	e.run(t, e.p.PassSlow)
+	if recs, fs := matching(); len(recs) != 0 || len(fs) != 0 {
+		t.Errorf("no cpes: records %v, findings %v; want none", recs, fs)
+	}
+}
+
+// An advisory the store refuses keeps the backfill pending: the marker is set only once every one was stored.
+func TestNVDBackfillPendingWhileAStoreFails(t *testing.T) {
+	nginx := watch.Product{ID: "nginx", Name: "nginx", Kind: watch.KindGitHub, Repo: "nginx/nginx",
+		CPEs: []string{"f5:nginx"}}
+	e := newEnv(t, nginx)
+	pkg := source.PackageRef{Ecosystem: "GitHub", Name: "nginx/nginx"}
+	good := source.Advisory{Source: "nvd", ID: "CVE-2026-1", Affected: []source.Affected{{Package: pkg}}}
+	e.src.nvd["nginx"] = []source.Advisory{good, {Source: "nvd", ID: " "}} // no id: the store refuses it
+	e.run(t, e.p.PassSlow)
+	if got := e.product(t, "nginx").NVDCPEs; got != nil {
+		t.Errorf("marker after a refused advisory = %v, want none", got)
+	}
+	e.src.nvd["nginx"] = []source.Advisory{good}
+	e.run(t, e.p.PassSlow)
+	if got := e.product(t, "nginx").NVDCPEs; !slices.Equal(got, []string{"f5:nginx"}) {
+		t.Errorf("marker once all were stored = %v", got)
 	}
 }
 

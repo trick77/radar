@@ -84,7 +84,8 @@ type product struct {
 	self     [][2]string // ecosystem, name as the advisory names it
 	// majors are the majors whose images a jdk or go product takes (watch.Product.ImageMajors); nil = any major.
 	majors []int
-	// versionEnv is the image variable read when tag and label give no version; "" = none.
+	// versionEnv is the image variable holding the version; when the image has it, it wins over tag and label.
+	// "" = none.
 	versionEnv string
 }
 

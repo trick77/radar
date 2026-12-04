@@ -39,6 +39,27 @@ func TestReleases(t *testing.T) {
 	}
 }
 
+func TestPutReleasesReportsAPromotion(t *testing.T) {
+	s := open(t)
+	ctx := t.Context()
+	addProduct(t, s, "p")
+	if _, err := s.PutReleases(ctx, "p", "core", []source.Release{{Version: "2.0", Prerelease: true},
+		{Version: "1.9", Prerelease: true}}, t0); err != nil {
+		t.Fatal(err)
+	}
+	added, err := s.PutReleases(ctx, "p", "core", []source.Release{{Version: "2.0"}, {Version: "1.9", Prerelease: true}}, t0)
+	if err != nil || !reflect.DeepEqual(added, []string{"2.0"}) {
+		t.Fatalf("promoted: added = %v, %v; want [2.0]", added, err)
+	}
+	added, err = s.PutReleases(ctx, "p", "core", []source.Release{{Version: "2.0"}, {Version: "1.9", Prerelease: true}}, t0)
+	if err != nil || added != nil {
+		t.Fatalf("again: added = %v, %v; want none", added, err)
+	}
+	if rs, err := s.Releases(ctx, "p", "core"); err != nil || rs[1].Version != "2.0" || rs[1].Prerelease {
+		t.Fatalf("releases = %+v, %v; want 2.0 stable", rs, err)
+	}
+}
+
 func TestPutReleasesKeepsAStoredDate(t *testing.T) {
 	s := open(t)
 	ctx := t.Context()
