@@ -40,6 +40,15 @@ type fixture struct {
 // hostToken is the fixture host's agent token.
 const hostToken = "rda_fixture-host-token"
 
+// adminToken guards the fixture's /api/v1/ and UI; the request helpers send it as Bearer.
+const adminToken = "test-admin-token"
+
+// asAdmin adds the admin token to req as Bearer and returns it.
+func asAdmin(req *http.Request) *http.Request {
+	req.Header.Set("Authorization", "Bearer "+adminToken)
+	return req
+}
+
 func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
@@ -185,12 +194,21 @@ func newFixture(t *testing.T) *fixture {
 	fx.inv = inventory.New(inventory.Options{Store: st, Mapper: inventory.NewMapper(wl), Log: quiet(),
 		Now: func() time.Time { return now }, DropAfter: 7 * 24 * time.Hour, OnChange: fx.hub.Publish})
 	fx.h = New(Deps{Log: quiet(), Dist: built, Store: st, Secret: secret, Events: fx.hub,
-		Now: func() time.Time { return now }, Inventory: fx.inv})
+		Now: func() time.Time { return now }, Inventory: fx.inv, AdminToken: adminToken})
 	return fx
 }
 
-// do sends a request to the fixture's handler.
+// do sends a request with the admin token to the fixture's handler.
 func (fx *fixture) do(method, path string, body any) *httptest.ResponseRecorder {
+	return fx.send(method, path, body, true)
+}
+
+// anon sends a request without any credential.
+func (fx *fixture) anon(method, path string, body any) *httptest.ResponseRecorder {
+	return fx.send(method, path, body, false)
+}
+
+func (fx *fixture) send(method, path string, body any, admin bool) *httptest.ResponseRecorder {
 	var rd *bytes.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -203,6 +221,9 @@ func (fx *fixture) do(method, path string, body any) *httptest.ResponseRecorder 
 	}
 	req := httptest.NewRequest(method, path, rd)
 	req.Header.Set("Content-Type", "application/json")
+	if admin {
+		asAdmin(req)
+	}
 	rec := httptest.NewRecorder()
 	fx.h.ServeHTTP(rec, req)
 	return rec

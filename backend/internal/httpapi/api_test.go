@@ -546,8 +546,8 @@ func TestMute_refusals(t *testing.T) {
 	wantError(t, fx.do(http.MethodPost, good, "not an object"), http.StatusBadRequest, "")
 
 	// Without a secret no token is valid.
-	h := New(Deps{Log: quiet(), Dist: built, Store: fx.st})
-	req := httptest.NewRequest(http.MethodGet, good, nil)
+	h := New(Deps{Log: quiet(), Dist: built, Store: fx.st, AdminToken: adminToken})
+	req := asAdmin(httptest.NewRequest(http.MethodGet, good, nil))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	wantError(t, rec, http.StatusNotFound, "not found")
@@ -569,7 +569,11 @@ func TestEvents(t *testing.T) {
 	fx := newFixture(t)
 	srv := httptest.NewServer(fx.h)
 	defer srv.Close()
-	resp, err := http.Get(srv.URL + "/api/v1/events")
+	req, err := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(asAdmin(req))
 	if err != nil {
 		t.Fatal(err)
 	}
