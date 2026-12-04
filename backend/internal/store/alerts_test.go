@@ -21,7 +21,7 @@ func TestAlerts_dedupPendingAttempts(t *testing.T) {
 	if queued, err := s.QueueAlert(ctx, &dup); err != nil || queued {
 		t.Errorf("duplicate queued = %v, %v", queued, err)
 	}
-	b := Alert{Dedup: "digest:2026-W49", Level: LevelSoon, Title: "Digest", Body: "y", CreatedAt: t0.Add(-time.Hour)}
+	b := Alert{Dedup: "baseline:q", Level: LevelSoon, Title: "Summary", Body: "y", CreatedAt: t0.Add(-time.Hour)}
 	if _, err := s.QueueAlert(ctx, &b); err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +30,7 @@ func TestAlerts_dedupPendingAttempts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := ids(pending, func(a Alert) string { return a.Dedup }); !reflect.DeepEqual(got, []string{"digest:2026-W49", "baseline:p"}) {
+	if got := ids(pending, func(a Alert) string { return a.Dedup }); !reflect.DeepEqual(got, []string{"baseline:q", "baseline:p"}) {
 		t.Errorf("pending = %v, want oldest first", got)
 	}
 	if want := a; !reflect.DeepEqual(pending[1], want) {

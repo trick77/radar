@@ -211,11 +211,11 @@ type Finding struct {
 // Table: alert
 type Alert struct {
 	ID int64
-	// FindingID is 0 for a product-level alert (baseline summary, digest).
+	// FindingID is 0 for a product-level alert (baseline or component summary).
 	FindingID int64
 	ProductID string
 	// Dedup keeps an alert from being queued twice: "f<finding id>:<trigger>", "baseline:<product>:<baseline_at
-	// unix>", "component:<product>:<component>:<baseline_at unix>", "digest:<iso week>".
+	// unix>", "component:<product>:<component>:<baseline_at unix>".
 	Dedup     string
 	Level     string
 	Title     string

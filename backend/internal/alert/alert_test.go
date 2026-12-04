@@ -50,7 +50,7 @@ type env struct {
 	a   *Alerter
 }
 
-// t0 is a Monday before 07:00 UTC: no digest is due yet.
+// t0 is the tests' start time.
 var t0 = time.Date(2026, 12, 7, 5, 0, 0, 0, time.UTC)
 
 func newEnv(t *testing.T) *env {
@@ -339,50 +339,6 @@ func TestSend_resolvedBeforeSending(t *testing.T) {
 	}
 }
 
-func TestPlan_digest(t *testing.T) {
-	e := newEnv(t)
-	e.baselined("litellm")
-	e.vuln("CVE-2026-1", "x")
-	f := e.finding("litellm", "CVE-2026-1", store.LevelWatch, false)
-	e.now = time.Date(2026, 12, 7, 6, 59, 0, 0, time.UTC)
-	e.run()
-	e.wantPushes(0)
-	e.now = time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
-	e.run()
-	e.now = time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
-	e.run()
-	e.wantPushes(1)
-	m := e.snd.sent[0]
-	if !strings.HasSuffix(m.Title, "2026-W50") || m.Severity != notify.Normal ||
-		!strings.Contains(m.Body, "LiteLLM: 0 now, 0 soon, 1 watch") {
-		t.Errorf("digest = %+v", m)
-	}
-	// A week without an open finding has none.
-	if err := e.st.ResolveFinding(t.Context(), f.ID, e.now); err != nil {
-		t.Fatal(err)
-	}
-	e.now = time.Date(2026, 12, 14, 8, 0, 0, 0, time.UTC)
-	e.run()
-	e.wantPushes(1)
-}
-
-func TestPlan_digestListsNowFindings(t *testing.T) {
-	e := newEnv(t)
-	e.baselined("litellm")
-	e.baselined("php")
-	e.vuln("CVE-2026-1", "x")
-	e.finding("litellm", "CVE-2026-1", store.LevelNow, false, "kev")
-	e.run()
-	e.snd.sent = nil
-	e.now = time.Date(2026, 12, 13, 23, 0, 0, 0, time.UTC) // Sunday, same ISO week
-	e.run()
-	e.wantPushes(1)
-	if body := e.snd.sent[0].Body; !strings.Contains(body, "Patch now:\n- CVE-2026-1 on LiteLLM 1.82.0") ||
-		strings.Contains(body, "PHP") {
-		t.Errorf("digest body = %q", body)
-	}
-}
-
 // queue puts n plain alerts in the queue.
 func (e *env) queue(n int, lvl string) {
 	e.t.Helper()
@@ -541,10 +497,8 @@ func TestPlan_withoutChannelNoBacklog(t *testing.T) {
 	e.a = New(Options{Store: e.st, Sender: e.snd, Now: func() time.Time { return e.now }})
 	e.now = e.now.Add(MaxAge)
 	e.run()
-	for _, m := range e.snd.sent { // the week's digest is due by now; nothing of the backlog
-		if !strings.Contains(m.Title, "digest") {
-			t.Errorf("pushed %q from the backlog", m.Title)
-		}
+	for _, m := range e.snd.sent {
+		t.Errorf("pushed %q from the backlog", m.Title)
 	}
 	if len(e.pending()) != 0 || len(e.activity("alert-failed")) != 1 {
 		t.Errorf("pending %d, alert-failed %d", len(e.pending()), len(e.activity("alert-failed")))
@@ -677,18 +631,6 @@ func TestPlan_reopenedFindingAlertsAgain(t *testing.T) {
 	e.wantPushes(2)
 	if strings.HasPrefix(e.snd.sent[1].Body, "Escalated") {
 		t.Errorf("re-open push = %q, want a first push", e.snd.sent[1].Body)
-	}
-}
-
-func TestPlan_noDigestBeforeABaseline(t *testing.T) {
-	e := newEnv(t)
-	e.vuln("CVE-2026-1", "x")
-	e.finding("litellm", "CVE-2026-1", store.LevelNow, true, "kev")
-	e.now = time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
-	e.run()
-	e.wantPushes(0)
-	if p := e.pending(); len(p) != 0 {
-		t.Errorf("pending = %+v", p)
 	}
 }
 
