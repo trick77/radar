@@ -1,0 +1,38 @@
+# Radar agent, rootful Docker host. Each `#__AGENT_<KEY>__` line is replaced whole by a block that carries its own
+# key, or deleted: the file is valid YAML with the markers left in.
+#
+# Access to the Docker socket is root-equivalent, and a read-only bind does not make the API read-only (it only stops
+# replacing the socket file). Hence a read-only, capability-less container that listens on nothing: no ports, no host
+# network, no healthcheck. The agent sees only this socket's containers.
+services:
+  radar-agent:
+    image: ghcr.io/trick77/radar-agent:latest
+    restart: unless-stopped
+    # distroless nonroot; the socket is root:docker 0660, so it needs the host's docker gid (group_add below).
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      # SELinux-enforcing hosts: `- label=disable`, else the container may not connect to the socket.
+    env_file:
+      - .env
+    # group_add: ["<gid>"], the gid from `stat -L -c %g /var/run/docker.sock` (-L: the socket, not a symlink to it).
+    group_add:
+      - "988"
+    volumes:
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+        read_only: true
+      # The host's OS for the report; /etc/os-release would be the image's own. Only when the host has the file.
+      - type: bind
+        source: /etc/os-release
+        target: /host/etc/os-release
+        read_only: true
+      # The host's name for the report; inside the container the hostname is the container id. Only when the host
+      # has the file: a missing bind source fails container creation.
+      - type: bind
+        source: /etc/hostname
+        target: /host/etc/hostname
+        read_only: true

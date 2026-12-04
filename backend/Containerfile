@@ -1,7 +1,9 @@
 # syntax=docker/dockerfile:1
 # Build from the repository root: docker build -f backend/Containerfile .
+# Two images from one file. The server is the LAST stage, so a build without
+# --target produces it; the agent is built with --target radar-agent.
 
-# --- Stage 1: build the SPA ---
+# --- Server: build the SPA ---
 FROM node:26-alpine AS node
 WORKDIR /app
 COPY ui/package.json ui/package-lock.json ./ui/
@@ -11,12 +13,29 @@ COPY ui/ ./ui/
 # here.
 RUN npm --prefix ui run build
 
-# --- Stage 2: the server with the embedded SPA (pure Go, no cgo) ---
-FROM golang:1.27-alpine AS build
+# --- Go sources, shared by both binaries (pure Go, no cgo) ---
+FROM golang:1.27-alpine AS gosrc
 WORKDIR /app/backend
 COPY backend/go.mod backend/go.sum ./
 RUN go mod download
 COPY backend/ ./
+
+# --- Agent: build the binary (no UI stage: nothing to embed) ---
+FROM gosrc AS agent-build
+# Declared after the module download: it changes on every release.
+ARG VERSION=dev
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/trick77/ship/kit/version.Version=${VERSION}" -o /out/radar-agent ./cmd/radar-agent
+
+# --- Agent: runtime ---
+# No EXPOSE: the agent only reports out and listens on nothing.
+FROM gcr.io/distroless/static-debian13:nonroot AS radar-agent
+COPY --from=agent-build /out/radar-agent /radar-agent
+# distroless nonroot's own uid, never 1000 (the host's first user).
+USER 65532:65532
+ENTRYPOINT ["/radar-agent"]
+
+# --- Server: build the binary with the embedded SPA ---
+FROM gosrc AS build
 # The context leaves the host's web/dist out (.dockerignore): //go:embed all:dist
 # bakes this stage's build into the binary.
 COPY --from=node /app/backend/web/dist ./web/dist
@@ -25,7 +44,7 @@ COPY --from=node /app/backend/web/dist ./web/dist
 ARG VERSION=dev
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/trick77/ship/kit/version.Version=${VERSION}" -o /out/radar ./cmd/radar
 
-# --- Stage 3: minimal runtime ---
+# --- Server: minimal runtime ---
 FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=build /out/radar /radar
 # distroless nonroot's own uid, never 1000 (the host's first user).
