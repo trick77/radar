@@ -118,9 +118,20 @@ func (p Product) Patchable(f store.Finding) bool {
 	return p.Release(f) != ""
 }
 
+// FixedBelow reports whether f's fixed version is at or below its running version: the fix shipped on an older
+// line only. False when either does not parse.
+func (p Product) FixedBelow(f store.Finding) bool {
+	c, err := vercmp.Compare(p.Scheme, f.FixedIn, f.Running)
+	return err == nil && c <= 0
+}
+
 // Release is the lowest stable release of the self component above f's running version (when that parses) and at
-// or above f's fixed version; "" when there is none, f has no fixed version or it does not parse.
+// or above f's fixed version; "" when there is none, f has no fixed version or it does not parse, and when it cannot
+// be decided (f is not of the self component, no self release is stored).
 func (p Product) Release(f store.Finding) string {
+	if p.Self == "" || f.Component != p.Self || !p.known {
+		return ""
+	}
 	if f.FixedIn == "" || !vercmp.Valid(p.Scheme, f.FixedIn) {
 		return ""
 	}

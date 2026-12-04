@@ -73,7 +73,9 @@ func (a *api) buildVuln(r *http.Request, rd *reader, v store.Vuln) (VulnDetail, 
 		Published: tsOrNull(v.Published), Modified: tsOrNull(v.Modified), CWEs: list(v.CWEs), Vector: v.CVSSVector,
 		Signals: vi.signals, Plain: textRow(plain, plainOK), Needs: textRow(needs, needsOK),
 		Records: make([]RecordRow, 0, len(recs)), Timeline: timeline(v, recs, sg, fes)}
-	d.Level, d.Triggers = vulnLevel(fs)
+	if d.Level, d.Triggers, err = rd.vulnLevel(fs); err != nil {
+		return VulnDetail{}, err
+	}
 	watched, err := rd.watchedPackages()
 	if err != nil {
 		return VulnDetail{}, err

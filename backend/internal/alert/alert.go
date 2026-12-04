@@ -190,7 +190,7 @@ func (a *Alerter) Plan(ctx context.Context) error {
 			return err
 		}
 		_, muted = mutes[f.ID]
-		if err := p.fixAppeared(ctx, prod, f, muted); err != nil {
+		if err := p.fixAppeared(ctx, prod, f, muted, siblings); err != nil {
 			return err
 		}
 	}
@@ -209,15 +209,6 @@ func (p *planner) fix(ctx context.Context, prod store.Product) (patch.Product, e
 	return fx, err
 }
 
-// noFix reports whether f is a now or soon finding without a stable release to patch to.
-func (p *planner) noFix(ctx context.Context, prod store.Product, f store.Finding) (bool, error) {
-	fx, err := p.fix(ctx, prod)
-	if err != nil {
-		return false, err
-	}
-	return patch.Action(f.Level, fx.Patchable(f)) == patch.ActionNoFix, nil
-}
-
 // input is what a push of f is made of: its vuln, signals and whether it has no stable fix yet.
 func (p *planner) input(ctx context.Context, prod store.Product, f store.Finding) (findingInput, error) {
 	in := findingInput{finding: f, product: prod}
@@ -228,35 +219,49 @@ func (p *planner) input(ctx context.Context, prod store.Product, f store.Finding
 	if in.signal, err = p.st.Signal(ctx, f.VulnID); err != nil {
 		return in, err
 	}
-	in.noFix, err = p.noFix(ctx, prod, f)
-	return in, err
+	fx, err := p.fix(ctx, prod)
+	if err != nil {
+		return in, err
+	}
+	in.noFix = patch.Action(f.Level, fx.Patchable(f)) == patch.ActionNoFix
+	in.fixedBelow = in.noFix && fx.FixedBelow(f)
+	return in, nil
 }
 
 // push queues a finding's push made of in. A push without a stable fix also stores the covered row with dedup
 // suffix triggerNoFix: it is what makes fixAppeared push once that fix is released.
+// Both are stored in one transaction: a push without its marker would never be followed by the fix push.
 func (p *planner) push(ctx context.Context, al *store.Alert, in findingInput) error {
-	queued, err := p.queue(ctx, al)
-	if err != nil || !queued {
-		return err
+	var marker []store.Alert
+	if in.noFix {
+		marker = []store.Alert{p.coveredRow(in.finding, triggerNoFix, pushedNoFix)}
 	}
-	p.pushed[in.finding.ID] = true
-	if !in.noFix {
-		return nil
+	al.Covered = p.a.o.Sender == nil
+	queued, err := p.st.QueueSummary(ctx, al, marker)
+	if err == nil && queued {
+		p.pushed[in.finding.ID] = true
 	}
-	return p.covered(ctx, in.finding, triggerNoFix, pushedNoFix)
+	return err
 }
 
 // fixAppeared pushes a finding that was pushed without a stable fix once a stable release carries it: once (dedup
 // "f<id>:fixed"), with the activity fix-available. A finding never pushed as "no fix yet" (a baseline finding, one
 // pushed with a fix to go to) never gets it. A muted finding, or one pushed in this plan already, records it as
 // covered instead.
-func (p *planner) fixAppeared(ctx context.Context, prod store.Product, f store.Finding, muted bool) error {
+func (p *planner) fixAppeared(ctx context.Context, prod store.Product, f store.Finding, muted bool,
+	siblings []store.Finding) error {
 	if f.Level != store.LevelNow && f.Level != store.LevelSoon {
 		return nil
 	}
 	fx, err := p.fix(ctx, prod)
-	if err != nil || !fx.Patchable(f) {
+	if err != nil {
 		return err
+	}
+	// Only a stable release that carries the fix counts; undecidable (no self component, no release stored) waits
+	// for a later plan.
+	rel := fx.Release(f)
+	if rel == "" {
+		return nil
 	}
 	rows, err := p.st.AlertsFor(ctx, f.ID)
 	if err != nil {
@@ -269,15 +274,22 @@ func (p *planner) fixAppeared(ctx context.Context, prod store.Product, f store.F
 	if !have[findingDedup(f.ID, triggerNoFix)] || have[findingDedup(f.ID, triggerFixed)] {
 		return nil
 	}
-	rel := fx.Release(f)
+	sibTold, err := p.siblingFixed(ctx, siblings)
+	if err != nil {
+		return err
+	}
 	var queued bool
+	cover := func(title string) (bool, error) {
+		return p.st.CoverAlert(ctx, &store.Alert{FindingID: f.ID, ProductID: f.ProductID,
+			Dedup: findingDedup(f.ID, triggerFixed), Level: f.Level, Title: title, CreatedAt: p.now})
+	}
 	switch {
+	case sibTold:
+		queued, err = cover(coveredBySibling)
 	case muted:
-		queued, err = p.st.CoverAlert(ctx, &store.Alert{FindingID: f.ID, ProductID: f.ProductID,
-			Dedup: findingDedup(f.ID, triggerFixed), Level: f.Level, Title: coveredByMute, CreatedAt: p.now})
+		queued, err = cover(coveredByMute)
 	case p.pushed[f.ID]:
-		queued, err = p.st.CoverAlert(ctx, &store.Alert{FindingID: f.ID, ProductID: f.ProductID,
-			Dedup: findingDedup(f.ID, triggerFixed), Level: f.Level, Title: coveredByThisPlan, CreatedAt: p.now})
+		queued, err = cover(coveredByThisPlan)
 	default:
 		in, ierr := p.input(ctx, prod, f)
 		if ierr != nil {
@@ -291,12 +303,27 @@ func (p *planner) fixAppeared(ctx context.Context, prod store.Product, f store.F
 	if err != nil || !queued {
 		return err
 	}
-	text := fmt.Sprintf("%s on %s %s can now be patched", f.VulnID, prod.Name, f.Running)
-	if rel != "" {
-		text += ": " + rel
+	if sibTold {
+		return nil // the sibling's push wrote the activity
 	}
+	text := fmt.Sprintf("%s on %s %s can now be patched: %s", f.VulnID, prod.Name, f.Running, rel)
 	return p.st.AddActivity(ctx, store.Activity{At: p.now, Kind: "fix-available", ProductID: f.ProductID,
 		VulnID: f.VulnID, Text: text})
+}
+
+// siblingFixed reports whether a sibling already has its fix push (sent, pending or covered): the fix of a vuln is
+// told once for all running versions.
+func (p *planner) siblingFixed(ctx context.Context, siblings []store.Finding) (bool, error) {
+	for _, s := range siblings {
+		rows, err := p.st.AlertsFor(ctx, s.ID)
+		if err != nil {
+			return false, err
+		}
+		if slices.ContainsFunc(rows, func(r store.Alert) bool { return r.Dedup == findingDedup(s.ID, triggerFixed) }) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // vuln reads a vuln through the plan's cache.
@@ -329,7 +356,8 @@ func findingDedup(findingID int64, trigger string) string {
 }
 
 // summarised is what a summary says about findings of prod: the counts per action and the `now` findings with a
-// stable fix it lists, and the covered rows of their triggers.
+// stable fix it lists, and the covered rows of their triggers (and the no-fix marker of a finding without a stable
+// fix).
 func (p *planner) summarised(ctx context.Context, prod store.Product, fs []store.Finding, title string) (
 	counts levelCounts, listed []listedFinding, cover []store.Alert, err error) {
 	fx, err := p.fix(ctx, prod)
@@ -342,6 +370,10 @@ func (p *planner) summarised(ctx context.Context, prod store.Product, fs []store
 		if f.Baseline {
 			for _, t := range f.Triggers {
 				cover = append(cover, p.coveredRow(f, t, title))
+			}
+			// Told "no fix yet" by the summary: the fix push follows once a stable release carries it.
+			if action == patch.ActionNoFix {
+				cover = append(cover, p.coveredRow(f, triggerNoFix, title))
 			}
 		}
 		if action != store.LevelNow {
@@ -443,6 +475,15 @@ func (p *planner) finding(ctx context.Context, prod store.Product, f store.Findi
 	told, sibTop, sibRows, err := p.siblingHistory(ctx, f, siblings)
 	if err != nil {
 		return err
+	}
+	// A sibling pushed without a stable fix told f the same: f gets the marker too, so the fix push still comes
+	// when that sibling is gone (rolling upgrade).
+	if d := findingDedup(f.ID, triggerNoFix); told[triggerNoFix] && !have[d] &&
+		slices.ContainsFunc(f.Triggers, func(t string) bool { return told[t] }) {
+		if err := p.covered(ctx, f, triggerNoFix, coveredBySibling); err != nil {
+			return err
+		}
+		have[d] = true
 	}
 	if muted {
 		fresh := freshTriggers(f, have)
@@ -567,9 +608,9 @@ func (p *planner) mutedFinding(ctx context.Context, prod store.Product, f store.
 }
 
 // siblingHistory is what the alert rows of f's siblings told: the triggers of f told for a sibling (sent or covered),
-// the highest level of any real sibling push (a row with a message, sent or pending: covered rows only record what a
-// summary or another finding's push told, so they do not count as "pushed at this level"), and whether a sibling has
-// rows at all.
+// told[triggerNoFix] when a sibling was told without a stable fix, the highest level of any real sibling push (a row
+// with a message, sent or pending: covered rows only record what a summary or another finding's push told, so they
+// do not count as "pushed at this level"), and whether a sibling has rows at all.
 func (p *planner) siblingHistory(ctx context.Context, f store.Finding, siblings []store.Finding) (
 	told map[string]bool, top int, hasRows bool, err error) {
 	told = map[string]bool{}
@@ -584,7 +625,7 @@ func (p *planner) siblingHistory(ctx context.Context, f store.Finding, siblings 
 			if r.Body != "" { // a real push, sent or pending; a covered row was never pushed for this sibling
 				top = max(top, store.LevelRank(r.Level))
 			}
-			if t, ok := strings.CutPrefix(r.Dedup, prefix); ok && slices.Contains(f.Triggers, t) {
+			if t, ok := strings.CutPrefix(r.Dedup, prefix); ok && (t == triggerNoFix || slices.Contains(f.Triggers, t)) {
 				told[t] = true
 			}
 		}
