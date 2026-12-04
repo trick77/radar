@@ -497,9 +497,7 @@ func TestPlan_withoutChannelNoBacklog(t *testing.T) {
 	e.a = New(Options{Store: e.st, Sender: e.snd, Now: func() time.Time { return e.now }})
 	e.now = e.now.Add(MaxAge)
 	e.run()
-	for _, m := range e.snd.sent {
-		t.Errorf("pushed %q from the backlog", m.Title)
-	}
+	e.wantPushes(0)
 	if len(e.pending()) != 0 || len(e.activity("alert-failed")) != 1 {
 		t.Errorf("pending %d, alert-failed %d", len(e.pending()), len(e.activity("alert-failed")))
 	}
