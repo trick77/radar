@@ -252,19 +252,47 @@ func affectedRanges(g advisory, pkg source.PackageRef) (out []vercmp.Range, ok b
 }
 
 // otherMajor reports whether an advisory entry's package (ecosystem, name) is a different major of pkg's Go module:
-// pkg and the entry are both Go, the entry's name is a module path of the same family (equal up to the major suffix)
-// and its major differs. A blank or free-text name ("traefik") is no module path of the family and is kept.
+// pkg and the entry are both Go, and the entry's name (a module or a package below it) carries an explicit major
+// element right after pkg's family path ("/vN", gopkg.in ".vN") that differs from pkg's major. A name without such
+// an element is kept: maintainers write the unsuffixed path for vN releases too (gotenberg `<= 8.30.1`, argo-cd
+// `<=2.8.4`), and its ranges hold only their own major anyway. So is a blank or free-text name ("traefik").
 func otherMajor(pkg source.PackageRef, ecosystem, name string) bool {
 	if !strings.EqualFold(pkg.Ecosystem, "go") || !strings.EqualFold(strings.TrimSpace(ecosystem), "go") {
 		return false
 	}
 	base, major := modulePath(pkg.Name)
-	eBase, eMajor := modulePath(name)
-	return base != "" && strings.EqualFold(base, eBase) && major != eMajor
+	if base == "" {
+		return false
+	}
+	n, explicit := explicitMajor(base, strings.TrimSpace(name))
+	return explicit && n != major
 }
 
-// modulePath splits a Go module path into its family path and major: "/vN" (N >= 2) and gopkg.in's ".vN" are
-// stripped and give N; a path without a suffix is major 1 (0 and 1 need none).
+// explicitMajor finds the major element directly after the family path base in name: "/vN" (N >= 2) or, for
+// gopkg.in, ".vN", followed by the end of name or "/". ok is false when name is not below base or has no such element.
+func explicitMajor(base, name string) (major int, ok bool) {
+	if len(name) <= len(base) || !strings.EqualFold(name[:len(base)], base) {
+		return 0, false
+	}
+	rest := name[len(base):]
+	sep, minimum := "/v", 2
+	if strings.HasPrefix(base, "gopkg.in/") {
+		sep, minimum = ".v", 0
+	}
+	rest, found := strings.CutPrefix(rest, sep)
+	if !found {
+		return 0, false
+	}
+	digits, _, _ := strings.Cut(rest, "/")
+	n, valid := majorNumber(digits)
+	if !valid || n < minimum {
+		return 0, false
+	}
+	return n, true
+}
+
+// modulePath splits a product's Go module path into its family path and major: "/vN" (N >= 2) and gopkg.in's ".vN"
+// are stripped and give N; a path without a suffix is major 1 (0 and 1 need none).
 func modulePath(path string) (base string, major int) {
 	path = strings.TrimSpace(path)
 	if strings.HasPrefix(path, "gopkg.in/") {
