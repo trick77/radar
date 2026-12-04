@@ -37,10 +37,18 @@ var loginAliases = map[string]string{
 	"lscr.io":              "ghcr.io",
 }
 
+// aliasRealms are the only realm hosts a login taken through loginAliases goes to: the alias target's own token
+// host. A realm the alias host merely fits (lscr.io's own domain) is not the target's and gets no login.
+var aliasRealms = map[string][]string{
+	"docker.io": {"auth.docker.io"},
+	"ghcr.io":   {"ghcr.io"},
+}
+
 // plausibleHost is what a configured host looks like: letters, digits, dots and dashes, an optional port.
 var plausibleHost = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?$`)
 
-// ParseCreds reads "host=user:token host=user:token" (space separated). An empty string gives an empty map.
+// ParseCreds reads "host=user:token host=user:token" (space separated). An empty string gives an empty map. A host
+// without a port stands for port 443 only (harbor.corp:443 is the same entry); harbor.corp:8443 is another.
 // A fault names the entry's host when it looks like one, else the entry's position; never anything right of "=".
 func ParseCreds(s string) (Creds, error) {
 	creds := Creds{}
@@ -50,6 +58,7 @@ func ParseCreds(s string) (Creds, error) {
 		if !ok || !plausibleHost.MatchString(host) {
 			return nil, fmt.Errorf("registry creds: entry %d: want host=user:token", i+1)
 		}
+		host = canonHost(host)
 		user, token, ok := strings.Cut(login, ":")
 		if !ok {
 			return nil, fmt.Errorf("registry creds: %s: want user:token", host)
@@ -72,8 +81,9 @@ func (c *Client) authorize(ctx context.Context, r repo, challenge string) (strin
 	case "bearer":
 		return c.fetchToken(ctx, r, params)
 	case "basic":
-		l, ok := c.creds[r.host]
-		if !ok {
+		// The challenge comes from the registry itself: only a login configured for exactly that host and port.
+		l, viaAlias, ok := c.loginFor(r.host)
+		if !ok || viaAlias {
 			return "", fmt.Errorf("registry %s: %s: basic login required, none configured", r.host, r.path)
 		}
 		if c.scheme != "https" {
@@ -87,7 +97,8 @@ func (c *Client) authorize(ctx context.Context, r repo, challenge string) (strin
 // fetchToken gets a pull token for r from the challenge's realm. The realm must be https and belong to the registry
 // (realmFits): the challenge comes from a host an agent named, and the hub must not be sent to fetch from anywhere
 // else. The login goes along only when the operator configured one for the registry host itself (loginFor): a
-// registry nobody configured asks its realm anonymously, even when that realm is a configured host's.
+// registry nobody configured asks its realm anonymously, even when that realm is a configured host's. A login taken
+// through the alias table (lscr.io → ghcr.io) goes only to the alias target's token host (aliasRealms).
 func (c *Client) fetchToken(ctx context.Context, r repo, params map[string]string) (string, error) {
 	realm, err := url.Parse(params["realm"])
 	if err != nil || realm.Host == "" {
@@ -108,7 +119,10 @@ func (c *Client) fetchToken(ctx context.Context, r repo, params map[string]strin
 	q.Set("scope", "repository:"+r.path+":pull")
 	realm.RawQuery = q.Encode()
 
-	l, withLogin := c.loginFor(r.host)
+	l, viaAlias, withLogin := c.loginFor(r.host)
+	if viaAlias {
+		withLogin = slices.Contains(aliasRealms[loginAliases[canonHost(r.host)]], realmHost)
+	}
 	withLogin = withLogin && realm.Scheme == "https"
 	auth := ""
 	if withLogin {
@@ -134,6 +148,9 @@ func (e *loginRejectedError) Error() string { return e.msg }
 func (c *Client) warnRejected(host string) {
 	c.mu.Lock()
 	first := !c.rejected[host]
+	if first && len(c.rejected) >= maxCached {
+		clear(c.rejected)
+	}
 	c.rejected[host] = true
 	c.mu.Unlock()
 	if first {
@@ -219,21 +236,19 @@ func related(a, b string) bool {
 		strings.HasSuffix(b, "."+a) && strings.Contains(a, ".")
 }
 
-// loginFor is the login for a registry host: the one configured for it (with its port, else by name), else the one
-// of the host it is an alias of (lscr.io takes ghcr.io's, registry-1.docker.io docker.io's).
-func (c *Client) loginFor(host string) (Login, bool) {
-	if l, ok := c.creds[host]; ok {
-		return l, true
+// loginFor is the login for a registry host: the one configured for exactly that host and port (canonHost), else,
+// for a host on port 443, the one of the host it is an alias of (lscr.io takes ghcr.io's, registry-1.docker.io
+// docker.io's; viaAlias true, see aliasRealms).
+func (c *Client) loginFor(host string) (l Login, viaAlias, ok bool) {
+	key := canonHost(host)
+	if l, ok := c.creds[key]; ok {
+		return l, false, true
 	}
-	name := hostname(host)
-	if l, ok := c.creds[name]; ok {
-		return l, true
-	}
-	if target, ok := loginAliases[name]; ok {
+	if target, found := loginAliases[key]; found {
 		l, ok := c.creds[target]
-		return l, ok
+		return l, ok, ok
 	}
-	return Login{}, false
+	return Login{}, false, false
 }
 
 func basicAuth(l Login) string {

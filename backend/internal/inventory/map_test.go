@@ -356,6 +356,25 @@ func TestMapper_ImageJDKMajor(t *testing.T) {
 	}
 }
 
+// Only a variable of a product of the same kind names the image's major: PHP 8 says nothing about a Go app's major.
+func TestMapper_ImageMajorFromRelatedVariableOnly(t *testing.T) {
+	m := NewMapper(watch.Watchlist{Products: []watch.Product{
+		{ID: "myapp", Name: "myapp", Kind: watch.KindGo, Package: "example.com/myapp", Images: []string{"**/myapp"}},
+		{ID: "php", Name: "PHP", Kind: watch.KindPHP, VersionEnv: "PHP_VERSION", Images: []string{"**/myapp"}},
+	}})
+	env := map[string]string{"PHP_VERSION": "8.3.30"}
+	if got := m.Image("myapp:latest", nil, "", env); got != (Assignment{ProductID: "myapp"}) {
+		t.Errorf("Image = %+v, want the go product primary", got)
+	}
+	if got := m.Also("myapp:latest", nil, "", env); !slices.Equal(got, []Assignment{{"php", "8.3.30", SourceEnv}}) {
+		t.Errorf("Also = %+v, want php secondary", got)
+	}
+	// A tag still names the major for every kind.
+	if got := m.Image("myapp:v2.0.0", nil, "", env); got != (Assignment{"php", "8.3.30", SourceEnv}) {
+		t.Errorf("v2 image = %+v, want php: the go product takes majors 0 and 1 only", got)
+	}
+}
+
 func TestMapper_ImageDigestTriesEveryRepoDigest(t *testing.T) {
 	m := NewMapper(watch.Watchlist{Products: []watch.Product{litellm("**/litellm")}})
 	mirror := "mirror.local/cache/app@" + digest

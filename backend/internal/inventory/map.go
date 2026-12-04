@@ -81,6 +81,7 @@ type Assignment struct{ ProductID, Version, Source string }
 
 type product struct {
 	id       string
+	kind     watch.Kind
 	patterns [][]string // each split on "/"
 	scheme   vercmp.Scheme
 	hasSch   bool
@@ -99,7 +100,7 @@ type Mapper struct{ products []product }
 func NewMapper(wl watch.Watchlist) *Mapper {
 	m := &Mapper{}
 	for _, p := range wl.Products {
-		mp := product{id: p.ID, self: store.SelfPackages(p), majors: p.ImageMajors(), versionEnv: p.VersionEnv}
+		mp := product{id: p.ID, kind: p.Kind, self: store.SelfPackages(p), majors: p.ImageMajors(), versionEnv: p.VersionEnv}
 		for _, pat := range p.Images {
 			mp.patterns = append(mp.patterns, strings.Split(pat, "/"))
 		}
@@ -114,8 +115,8 @@ func NewMapper(wl watch.Watchlist) *Mapper {
 // Image assigns a container image. A bare image id takes its repository from the first parsable repo digest that
 // matches a product, and then has no tag. A matching product that names no version variable wins over one that does
 // (that one may still take a version from the image, see Also); among them the first in watchlist order wins; a jdk or
-// go product matches only when the image's major (the tag's leading number, else the label's, else that of a matching
-// product's version variable) is one of its own or unknown. env holds the image variables the agent reported; a
+// go product matches only when the image's major (the tag's leading number, else the label's, else that of the
+// version variable of a matching product of the same kind) is one of its own or unknown. env holds the image variables the agent reported; a
 // product with a version_env takes its version from that variable first, then from tag and label; a variable whose
 // major is not one of the product's gives no version.
 func (m *Mapper) Image(image string, repoDigests []string, label string, env map[string]string) Assignment {
@@ -176,22 +177,14 @@ func (m *Mapper) Also(image string, repoDigests []string, label string, env map[
 func (m *Mapper) assign(ref Ref, label string, env map[string]string) Assignment {
 	repo := strings.Split(ref.Repository(), "/")
 	refMajor, refHasMajor := leadingMajor(ref.Tag, label)
-	// The image's major: tag, else label, else the variable of any matching product that reads a valid version from
-	// it (eclipse-temurin:latest with JAVA_VERSION=21.0.5+11 is a 21 image).
-	major, hasMajor := refMajor, refHasMajor
-	for _, p := range m.products {
-		if hasMajor {
-			break
-		}
-		if v, envMajor, ok := p.envVersion(env); v != "" && ok && p.matches(repo) {
-			major, hasMajor = envMajor, true
-		}
-	}
 	// A matching product without a version variable is the image's own: a product reading a variable shares its
 	// pattern only to take a second version from the image (Also). One restricted to other majors than the image's
 	// is not.
 	for _, p := range m.products {
-		if p.versionEnv != "" || hasMajor && !p.fits(major) || !p.matches(repo) {
+		if p.versionEnv != "" || !p.matches(repo) {
+			continue
+		}
+		if major, ok := m.imageMajor(p.kind, refMajor, refHasMajor, repo, env); ok && !p.fits(major) {
 			continue
 		}
 		a := Assignment{ProductID: p.id}
@@ -229,6 +222,26 @@ func (m *Mapper) assign(ref Ref, label string, env map[string]string) Assignment
 		return a
 	}
 	return Assignment{}
+}
+
+// imageMajor is the image's major as judged for a product of kind: the tag's, else the label's (refMajor), else that
+// of the variable of a matching product of the same kind that reads a valid version from it (eclipse-temurin:latest
+// with JAVA_VERSION=21.0.5+11 is a 21 image for a jdk product). Another kind's variable says nothing about it: PHP 8
+// in a Go app's image is no Go major.
+func (m *Mapper) imageMajor(kind watch.Kind, refMajor int, refHasMajor bool, repo []string,
+	env map[string]string) (int, bool) {
+	if refHasMajor {
+		return refMajor, true
+	}
+	for _, q := range m.products {
+		if q.kind != kind || !q.matches(repo) {
+			continue
+		}
+		if v, major, ok := q.envVersion(env); v != "" && ok {
+			return major, true
+		}
+	}
+	return 0, false
 }
 
 // matches reports whether one of the product's patterns matches the repository segments.
