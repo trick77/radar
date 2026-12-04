@@ -2,6 +2,13 @@ go:
   dir: backend
 ui:
   embed: backend/web/dist
+steps:
+  # setup-agent.sh is POSIX sh, curl'd onto hosts whose /bin/sh is dash or busybox ash: its suite under sh and dash.
+  - { name: setup-agent, run: make test-setup-agent }
+  # Server and agent share one go.mod: nothing in the compiler keeps server code out of the agent binary.
+  - { name: agent imports, run: ./scripts/agent-imports.sh }
 images:
   - { containerfile: backend/Containerfile }
+  # The agent, same version as the server it reports to; ship's default containerfile is the root one.
+  - { suffix: -agent, target: radar-agent, containerfile: backend/Containerfile }
 visibility: public

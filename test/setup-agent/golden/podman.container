@@ -1,0 +1,38 @@
+# Radar agent, rootless Podman (Quadlet, Podman >= 4.4): goes to ~/.config/containers/systemd/radar-agent.container.
+# Each `#__AGENT_<KEY>__` line is replaced whole by its block, or deleted.
+# Needs `systemctl --user enable --now podman.socket` and `loginctl enable-linger <user>` (else it stops at logout).
+# This agent sees only this user's containers. Access to the socket is full control over them, hence read-only,
+# capability-less, and listening on nothing.
+
+[Unit]
+Description=Radar agent
+After=podman.socket
+Requires=podman.socket
+
+[Container]
+Image=ghcr.io/trick77/radar-agent:latest
+AutoUpdate=registry
+User=65532:65532
+# The rootless socket belongs to the user: without keep-id, uid 65532 maps to a subuid that cannot open it.
+UserNS=keep-id:uid=65532,gid=65532
+ReadOnly=true
+DropCapability=ALL
+NoNewPrivileges=true
+# Holds AGENT_TOKEN, a secret: keep it 0600.
+EnvironmentFile=%h/.config/radar-agent/env
+Environment=AGENT_SOCKETS=/run/podman/podman.sock
+Volume=%t/podman/podman.sock:/run/podman/podman.sock:ro
+# The host's OS for the report: Volume=/etc/os-release:/host/etc/os-release:ro, only when the host has the file.
+Volume=/etc/os-release:/host/etc/os-release:ro
+# The host's name for the report; inside the container the hostname is the container id. Only when the host has the
+# file: a missing bind source fails the unit.
+Volume=/etc/hostname:/host/etc/hostname:ro
+# SELinux-enforcing hosts: SecurityLabelDisable=true. Not :z/:Z, which relabels the runtime's own socket file and is
+# undone whenever the socket is recreated.
+SecurityLabelDisable=true
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

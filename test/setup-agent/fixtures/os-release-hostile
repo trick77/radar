@@ -1,0 +1,7 @@
+NAME="Pwn$(touch @PWNED@)"
+ID=debian
+VERSION_ID="13`touch @PWNED@`"
+PRETTY_NAME="Evil $(touch @PWNED@) `touch @PWNED@` 'quoted' | piped"
+ID_LIKE='rhel $(touch @PWNED@)'
+touch @PWNED@
+$(touch @PWNED@)

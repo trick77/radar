@@ -1,10 +1,18 @@
-.PHONY: build fe-build run test tidy
+.PHONY: build fe-build run test test-setup-agent tidy
 
 tidy:
 	cd backend && go mod tidy
 
 test:
 	cd backend && go test ./...
+
+test-setup-agent:
+	sh test/setup-agent/run.sh
+	@if command -v dash >/dev/null 2>&1; then \
+		dash test/setup-agent/run.sh; \
+	else \
+		echo "dash not installed - skipping the dash pass (CI runs it)"; \
+	fi
 
 # vite builds into backend/web/dist and does not empty it (emptyOutDir: false):
 # the old hashed bundles would be embedded too.
