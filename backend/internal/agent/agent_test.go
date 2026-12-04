@@ -3,7 +3,9 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -148,6 +150,44 @@ func TestCollect_imageInspectFails(t *testing.T) {
 	}
 	if rep.FailedSockets != nil {
 		t.Errorf("FailedSockets = %q, want none", rep.FailedSockets)
+	}
+}
+
+// A report the hub would refuse for its size loses the version variables, with one note; containers stay. A smaller
+// one keeps them.
+func TestFitBody(t *testing.T) {
+	env := map[string]string{}
+	for i := range 16 {
+		env[fmt.Sprintf("P%02d_VERSION", i)] = strings.Repeat("1", 64)
+	}
+	build := func(n int) agentwire.Report {
+		rep := agentwire.Report{Containers: make([]agentwire.Container, n)}
+		for i := range rep.Containers {
+			rep.Containers[i] = agentwire.Container{Name: fmt.Sprintf("c%d", i), ImageID: "sha256:a", VersionEnv: env}
+		}
+		return rep
+	}
+	small := build(10)
+	fitBody(&small)
+	if small.Containers[0].VersionEnv == nil || small.Errors != nil {
+		t.Errorf("small report changed: errors %q", small.Errors)
+	}
+	big := build(1000) // ~1.4 MB with variables
+	fitBody(&big)
+	if len(big.Containers) != 1000 {
+		t.Fatalf("Containers = %d, want 1000", len(big.Containers))
+	}
+	for _, c := range big.Containers {
+		if c.VersionEnv != nil {
+			t.Fatalf("%s: VersionEnv kept", c.Name)
+		}
+	}
+	if !reflect.DeepEqual(big.Errors, []string{"version variables left out: report too large"}) {
+		t.Errorf("Errors = %q", big.Errors)
+	}
+	b, err := json.Marshal(big)
+	if err != nil || len(b) > bodyLimit {
+		t.Errorf("encoded %d bytes, err %v, want at most %d", len(b), err, bodyLimit)
 	}
 }
 

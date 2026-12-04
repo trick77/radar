@@ -206,21 +206,135 @@ func TestVersionEnv(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		name string
-		env  []string
-		want map[string]string
+		name  string
+		env   []string
+		want  map[string]string
+		valid int
 	}{
-		{"none", nil, nil},
+		{"none", nil, nil, 0},
 		{"filtered", []string{"lower_VERSION=1", "WITH_SPACE_VERSION=1 2", "SLASH_VERSION=/opt/x", "NOEQ_VERSION",
 			"_LEAD_VERSION=1", "VERSION=1", "LONG_VERSION=" + strings.Repeat("1", 65), "DASH_VERSION=-1",
 			"OK_VERSION=" + strings.Repeat("1", 64), "PKG_VERSION=1:2.3"}, map[string]string{
-			"OK_VERSION": strings.Repeat("1", 64)}},
+			"OK_VERSION": strings.Repeat("1", 64)}, 1},
 		{"key length", []string{strings.Repeat("L", 57) + "_VERSION=1", strings.Repeat("K", 56) + "_VERSION=1"},
-			map[string]string{strings.Repeat("K", 56) + "_VERSION": "1"}},
-		{"first 16 by key", many, want},
+			map[string]string{strings.Repeat("K", 56) + "_VERSION": "1"}, 1},
+		{"first 16 by key", many, want, 17},
 	} {
-		if got := versionEnv(tc.env); !reflect.DeepEqual(got, tc.want) {
-			t.Errorf("%s: versionEnv = %v, want %v", tc.name, got, tc.want)
+		if got, valid := versionEnv(tc.env); !reflect.DeepEqual(got, tc.want) || valid != tc.valid {
+			t.Errorf("%s: versionEnv = %v, %d, want %v, %d", tc.name, got, valid, tc.want, tc.valid)
+		}
+	}
+}
+
+// envAPI lists one container of image sha256:0123456789abcdef; inspect answers the scripted statuses in turn (200
+// with env after the script ends) and counts the requests.
+func envAPI(t *testing.T, env string, statuses ...int) (sock string, n *atomic.Int32) {
+	t.Helper()
+	n = &atomic.Int32{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /containers/json", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[{"Names":["/a"],"Image":"nginx","ImageID":"sha256:0123456789abcdef"}]`))
+	})
+	mux.HandleFunc("GET /images/json", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("[]")) })
+	mux.HandleFunc("GET /images/{id}/json", func(w http.ResponseWriter, _ *http.Request) {
+		i := int(n.Add(1)) - 1
+		if i < len(statuses) && statuses[i] != http.StatusOK {
+			http.Error(w, "boom", statuses[i])
+			return
+		}
+		_, _ = w.Write([]byte(`{"Config":{"Env":` + env + `}}`))
+	})
+	return serve(t, mux), n
+}
+
+// An image's variables are inspected once and kept for later collections; an empty result is kept too.
+func TestContainers_inspectCached(t *testing.T) {
+	for _, env := range []string{`["NGINX_VERSION=1.31.10"]`, `["PATH=/bin"]`} {
+		sock, n := envAPI(t, env)
+		rt := New(sock)
+		var first []agentwire.Container
+		for i := range 2 {
+			got, warnings, err := rt.Containers(context.Background())
+			if err != nil || warnings != nil {
+				t.Fatalf("%s: collection %d: %v, warnings %q", env, i, err, warnings)
+			}
+			if i == 0 {
+				first = got
+			} else if !reflect.DeepEqual(got, first) {
+				t.Errorf("%s: second collection = %+v, want %+v", env, got, first)
+			}
+		}
+		if n.Load() != 1 {
+			t.Errorf("%s: inspects = %d, want 1", env, n.Load())
+		}
+	}
+}
+
+// A failed inspect is not kept: the next collection asks again, and its success is kept.
+func TestContainers_inspectRetried(t *testing.T) {
+	sock, n := envAPI(t, `["NGINX_VERSION=1.31.10"]`, http.StatusInternalServerError)
+	rt := New(sock)
+	want := map[string]string{"NGINX_VERSION": "1.31.10"}
+	for i, tc := range []struct {
+		warn bool
+		env  map[string]string
+	}{{true, nil}, {false, want}, {false, want}} {
+		got, warnings, err := rt.Containers(context.Background())
+		if err != nil || len(got) != 1 {
+			t.Fatalf("collection %d: %v, %+v", i, err, got)
+		}
+		if (len(warnings) == 1) != tc.warn || !reflect.DeepEqual(got[0].VersionEnv, tc.env) {
+			t.Errorf("collection %d: VersionEnv %v, warnings %q", i, got[0].VersionEnv, warnings)
+		}
+	}
+	if n.Load() != 2 {
+		t.Errorf("inspects = %d, want 2", n.Load())
+	}
+}
+
+// An image no listed container uses any more leaves the cache.
+func TestContainers_cacheEvicted(t *testing.T) {
+	sock, _ := envAPI(t, `["NGINX_VERSION=1.31.10"]`)
+	rt := New(sock)
+	if _, _, err := rt.Containers(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	rt.mu.Lock()
+	rt.envs["sha256:gone"] = imageEnv{}
+	rt.mu.Unlock()
+	if _, _, err := rt.Containers(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if _, ok := rt.envs["sha256:gone"]; ok || len(rt.envs) != 1 {
+		t.Errorf("cache = %v, want only the listed image", rt.envs)
+	}
+}
+
+// A cut list is reported once per collection, cached or not.
+func TestContainers_capWarning(t *testing.T) {
+	var env []string
+	for i := range 18 {
+		env = append(env, fmt.Sprintf("P%02d_VERSION=1.0", i))
+	}
+	b, err := json.Marshal(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sock, _ := envAPI(t, string(b))
+	rt := New(sock)
+	for i := range 2 {
+		got, warnings, err := rt.Containers(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got[0].VersionEnv) != 16 {
+			t.Errorf("collection %d: %d variables, want 16", i, len(got[0].VersionEnv))
+		}
+		want := []string{"image 0123456789ab: 18 version variables, 16 reported"}
+		if !reflect.DeepEqual(warnings, want) {
+			t.Errorf("collection %d: warnings = %q, want %q", i, warnings, want)
 		}
 	}
 }
