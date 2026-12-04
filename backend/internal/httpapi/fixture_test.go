@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/trick77/radar/internal/enroll"
+	"github.com/trick77/radar/internal/inventory"
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
 	"github.com/trick77/radar/internal/vercmp"
@@ -30,7 +32,13 @@ type fixture struct {
 	hub *Hub
 	// f1 (litellm, now, alerted), f2 (litellm, watch, never alerted), f3 (boot, soon), f4 (php, resolved).
 	f1, f2, f3, f4 store.Finding
+	// host is enrolled with hostToken; inv takes its reports.
+	host store.Host
+	inv  *inventory.Service
 }
+
+// hostToken is the fixture host's agent token.
+const hostToken = "rda_fixture-host-token"
 
 func must(t *testing.T, err error) {
 	t.Helper()
@@ -169,10 +177,15 @@ func newFixture(t *testing.T) *fixture {
 	must(t, st.SourceFailed(ctx, "ghsa", now.Add(-3*time.Hour), "rate limited"))
 	must(t, st.SourceOK(ctx, "ghsa", now.Add(-2*time.Hour), ""))
 
+	fx.host, err = st.AddHost(ctx, "web1", enroll.Hash(hostToken), day("2026-10-01"))
+	must(t, err)
+
 	fx.hub = NewHub()
 	t.Cleanup(fx.hub.Close)
+	fx.inv = inventory.New(inventory.Options{Store: st, Mapper: inventory.NewMapper(wl), Log: quiet(),
+		Now: func() time.Time { return now }, DropAfter: 7 * 24 * time.Hour, OnChange: fx.hub.Publish})
 	fx.h = New(Deps{Log: quiet(), Dist: built, Store: st, Secret: secret, Events: fx.hub,
-		Now: func() time.Time { return now }})
+		Now: func() time.Time { return now }, Inventory: fx.inv})
 	return fx
 }
 

@@ -19,7 +19,9 @@ import (
 
 	"github.com/trick77/radar/internal/alert"
 	"github.com/trick77/radar/internal/config"
+	"github.com/trick77/radar/internal/enroll"
 	"github.com/trick77/radar/internal/httpapi"
+	"github.com/trick77/radar/internal/inventory"
 	"github.com/trick77/radar/internal/llm"
 	"github.com/trick77/radar/internal/poll"
 	"github.com/trick77/radar/internal/source"
@@ -38,6 +40,14 @@ func main() {
 			os.Exit(1)
 		}
 		os.Exit(httpx.Healthcheck(httpx.LocalURL(cfg.Addr, "/healthz")))
+	}
+	// Run by hand: the error goes to stderr as plain text, not through the JSON logger.
+	if len(os.Args) > 1 && os.Args[1] == "host" {
+		if err := hostCmd(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "radar host: %v\n", err)
+			os.Exit(1)
+		}
+		return
 	}
 	// A bad BACKEND_LOG_LEVEL fails boot instead of logging at info.
 	log, err := logging.Setup(logging.Options{Level: os.Getenv("BACKEND_LOG_LEVEL"), LevelVar: "BACKEND_LOG_LEVEL"})
@@ -85,6 +95,21 @@ func notifyTest(log *slog.Logger) error {
 	}
 	log.Info("test message sent", "channels", labels)
 	return nil
+}
+
+// hostCmd runs one `radar host` verb against the server's database.
+func hostCmd(args []string) error {
+	cfg, err := config.Load(os.Getenv)
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(cfg.DataDir, "app.db"))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = st.Close() }()
+	return enroll.Run(ctx, st, args, os.Stdout, time.Now())
 }
 
 // llmSummariser builds the vuln text writer; nil when no model is configured or its key variable is not set.
@@ -157,10 +182,11 @@ func serve(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	var poller *poll.Poller
 	if cfg.Offline {
 		log.Info("offline: poller not started")
 	} else {
-		poller := poll.New(poll.Options{
+		poller = poll.New(poll.Options{
 			Store:    st,
 			Sources:  poll.NewSources(source.NewClient(nil), poll.SourceConfig{GitHubToken: cfg.GitHubToken, NVDKey: cfg.NVDKey}),
 			Log:      log.With("component", "poll"),
@@ -180,14 +206,31 @@ func serve(log *slog.Logger) error {
 				}
 			},
 		})
+	}
+	var kick func(full bool)
+	if poller != nil {
+		kick = poller.Kick
+	}
+	inv := inventory.New(inventory.Options{Store: st, Mapper: inventory.NewMapper(wl),
+		Log: log.With("component", "inventory"), DropAfter: cfg.HostDropAfter, OnChange: events.Publish, Kick: kick})
+	// The watchlist may have changed while the server was down.
+	if err := inv.Remap(ctx); err != nil {
+		return fmt.Errorf("remap inventory: %w", err)
+	}
+	if poller != nil {
 		polling.Go(func() {
 			if err := poller.Run(ctx); err != nil {
 				log.Error("poller stopped", logging.Err(err))
 			}
 		})
 	}
+	polling.Go(func() {
+		if err := inv.Run(ctx); err != nil {
+			log.Error("inventory stopped", logging.Err(err))
+		}
+	})
 	srv := httpx.NewServer(cfg.Addr, httpapi.New(httpapi.Deps{Log: log, Dist: web.Dist(), Store: st, Secret: secret,
-		Events: events}))
+		Events: events, Inventory: inv, HostDropAfter: cfg.HostDropAfter}))
 	// An open event stream is never idle: without this, shutdown would wait out its timeout.
 	srv.RegisterOnShutdown(events.Close)
 	log.Info("listening", "addr", cfg.Addr)

@@ -65,5 +65,8 @@ func (a *api) buildProduct(r *http.Request, rd *reader, p store.Product) (Produc
 	if d.Trend, err = rd.trend(p.ID); err != nil {
 		return ProductDetail{}, err
 	}
+	if d.Hosts, err = a.productHosts(r, p.ID); err != nil {
+		return ProductDetail{}, err
+	}
 	return d, nil
 }

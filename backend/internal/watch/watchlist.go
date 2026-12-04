@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"regexp"
 	"strings"
 	"time"
@@ -52,6 +53,7 @@ type Product struct {
 	Running      []string    `yaml:"running,omitempty"` // versions in use; may be empty
 	Components   []Component `yaml:"components,omitempty"`
 	Plugins      []string    `yaml:"plugins,omitempty"`
+	Images       []string    `yaml:"images,omitempty"` // repository globs, no tag; leading "**/" = any registry+path
 	Icon         string      `yaml:"icon,omitempty"`
 	Note         string      `yaml:"note,omitempty"`
 }
@@ -119,6 +121,7 @@ func (w Watchlist) Validate() error {
 		errs = append(errs, errors.New("no products"))
 	}
 	seen := map[string]bool{}
+	imageOwner := map[string][]imageOwner{}
 	for i, p := range w.Products {
 		label := p.ID
 		if label == "" {
@@ -142,6 +145,7 @@ func (w Watchlist) Validate() error {
 		}
 		checkRunning(p.Running, fault)
 		checkKind(p, fault)
+		checkImages(p, label, imageOwner, fault)
 	}
 	for name, v := range w.Intervals {
 		d, err := time.ParseDuration(v)
@@ -170,6 +174,63 @@ func checkRunning(running []string, fault func(string, ...any)) {
 	}
 }
 
+// imageOwner is a product listing an image pattern.
+type imageOwner struct {
+	label string
+	kind  Kind
+	major int
+}
+
+// shares reports whether o and other may list the same pattern: two jdk products of different majors may, as the
+// mapper tells their images apart by the tag's major.
+func (o imageOwner) shares(other imageOwner) bool {
+	return o.label != other.label && o.kind == KindJDK && other.kind == KindJDK && o.major != other.major
+}
+
+// checkImages checks a product's image patterns; owner maps each pattern seen so far to the products listing it, so
+// one pattern cannot name two products (jdk products of different majors excepted).
+func checkImages(p Product, label string, owner map[string][]imageOwner, fault func(string, ...any)) {
+	me := imageOwner{label: label, kind: p.Kind, major: p.Major}
+	for _, pat := range p.Images {
+		if pat == "" {
+			fault("image pattern is empty")
+			continue
+		}
+		if pat != strings.ToLower(pat) {
+			fault("image pattern %q must be lowercase", pat)
+		}
+		if strings.Contains(pat[strings.LastIndex(pat, "/")+1:], ":") || strings.Contains(pat, "@") {
+			fault("image pattern %q must not have a tag or digest", pat)
+		}
+		for i, seg := range strings.Split(pat, "/") {
+			if strings.Contains(seg, "**") {
+				if i != 0 || seg != "**" {
+					fault("image pattern %q: ** is only allowed as the whole first segment", pat)
+				}
+				continue
+			}
+			if _, err := path.Match(seg, ""); errors.Is(err, path.ErrBadPattern) {
+				fault("image pattern %q: bad segment %q", pat, seg)
+			}
+		}
+		clash := -1
+		for i, prev := range owner[pat] {
+			if !me.shares(prev) {
+				clash = i
+				break
+			}
+		}
+		switch {
+		case clash < 0:
+			owner[pat] = append(owner[pat], me)
+		case owner[pat][clash].label == label:
+			fault("image pattern %q listed twice", pat)
+		default:
+			fault("image pattern %q is also listed by product %s", pat, owner[pat][clash].label)
+		}
+	}
+}
+
 // checkKind checks the fields a kind needs and refuses the ones that do not belong to it.
 func checkKind(p Product, fault func(string, ...any)) {
 	var allowed map[string]bool
@@ -192,6 +253,9 @@ func checkKind(p Product, fault func(string, ...any)) {
 	case KindMavenBoot:
 		allowed = map[string]bool{"components": true}
 		checkComponents(p.Components, fault)
+		if len(p.Images) > 0 {
+			fault("images: not supported for kind maven-boot (an image tag is the application's version, not Spring Boot's)")
+		}
 	case KindWordPress:
 		allowed = map[string]bool{"plugins": true}
 		checkPlugins(p, fault)

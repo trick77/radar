@@ -63,6 +63,61 @@ type RunningVersion struct {
 	Since time.Time
 }
 
+// Host is an enrolled host whose agent reports what runs on it.
+//
+// Table: host
+type Host struct {
+	ID   int64
+	Name string
+	// TokenHash is the SHA-256 of the agent token; the token itself is never stored.
+	TokenHash []byte
+	CreatedAt time.Time
+	// LastSeen is when the last report was accepted; nil while none was.
+	LastSeen     *time.Time
+	AgentVersion string
+	// ReportedName is the hostname the agent reports; display only, never identity.
+	ReportedName string
+	OSID         string
+	OSVersion    string
+	Arch         string
+	CollectError string
+}
+
+// HostImage is a container a host's agent saw, keyed by its name so a recreated container keeps its row.
+//
+// Table: host_image
+type HostImage struct {
+	HostID    int64
+	Socket    string
+	Container string
+	// Runtime is docker or podman.
+	Runtime      string
+	Image        string
+	Digest       string
+	ImageID      string
+	VersionLabel string
+	// ProductID is "" while the image is not assigned to a product.
+	ProductID string
+	// Version is "" while the version is unknown.
+	Version string
+	// LastSeen is the last report that listed the container.
+	LastSeen time.Time
+}
+
+// HostPackage is a package a host's agent saw installed.
+//
+// Table: host_package
+type HostPackage struct {
+	HostID    int64
+	Ecosystem string
+	Name      string
+	Version   string
+	// ProductID is "" while the package is not assigned to a product.
+	ProductID string
+	// LastSeen is the last report that listed the package.
+	LastSeen time.Time
+}
+
 // SourceState is how an upstream source last went: its last success and failure, the failure's text and the
 // source's resume cursor.
 //

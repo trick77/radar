@@ -1,0 +1,413 @@
+package inventory
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/trick77/ship/kit/logging"
+
+	"github.com/trick77/radar/internal/agentwire"
+	"github.com/trick77/radar/internal/store"
+)
+
+// How long a report counts.
+const (
+	// GoneAfter is how long an observation absent from reports keeps counting. A day, so a container stopped for a
+	// maintenance window keeps its version in use: were it to go, the judge would resolve its findings (dropping
+	// their mutes) and the restart would reopen them as new and push again. The price: a removed container's version
+	// counts for a day.
+	GoneAfter = 24 * time.Hour
+	// StaleAfter is how long a host may be silent before the UI flags it; nothing else depends on it.
+	StaleAfter = 3 * time.Hour
+)
+
+// Report limits. Over a count limit the report is refused whole; an entry with an over-long or missing field is
+// skipped (or the field cleared), so one odd entry cannot make every report of a host fail.
+const (
+	maxContainers    = 2000
+	maxPackages      = 20000
+	maxString        = 512
+	maxCollectErr    = 1000
+	maxFailedSockets = 64
+)
+
+// sweepEvery is how often Run recomputes the agent running versions, so a silent host drops out without a report and
+// a host removed by `radar host rm` (another process, which leaves the recompute to the server) is noticed, published
+// and kicked within a minute. One cheap statement.
+const sweepEvery = time.Minute
+
+// Options configures a Service.
+type Options struct {
+	Store     *store.Store
+	Mapper    *Mapper
+	Log       *slog.Logger
+	Now       func() time.Time // nil = time.Now
+	DropAfter time.Duration    // a host silent this long stops feeding running_version
+	OnChange  func()           // may be nil
+	Kick      func(full bool)  // may be nil (offline: no poller)
+}
+
+// Service stores agent reports mapped to the watchlist and keeps the agent running versions current.
+type Service struct{ o Options }
+
+// New returns a Service with o's nil fields defaulted.
+func New(o Options) *Service {
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if o.Log == nil {
+		o.Log = slog.New(slog.DiscardHandler)
+	}
+	return &Service{o: o}
+}
+
+// InvalidError is a report the server refuses; the handler answers 400 with its text.
+type InvalidError struct{ Msg string }
+
+func (e *InvalidError) Error() string { return e.Msg }
+
+// invalid builds an *InvalidError.
+func invalid(format string, args ...any) error {
+	return &InvalidError{Msg: fmt.Sprintf(format, args...)}
+}
+
+// validate refuses a report of another schema or over a count limit; everything else is mapReport's to clean up.
+func validate(rep agentwire.Report) error {
+	if rep.Schema != agentwire.Schema {
+		return invalid("unsupported schema %d, want %d", rep.Schema, agentwire.Schema)
+	}
+	if len(rep.Containers) > maxContainers {
+		return invalid("more than %d containers", maxContainers)
+	}
+	if len(rep.Packages) > maxPackages {
+		return invalid("more than %d packages", maxPackages)
+	}
+	return nil
+}
+
+// long reports whether any of ss is over maxString bytes.
+func long(ss ...string) bool {
+	for _, s := range ss {
+		if len(s) > maxString {
+			return true
+		}
+	}
+	return false
+}
+
+// containerFault is why a container is skipped; "" when it is kept.
+func containerFault(i int, c agentwire.Container) string {
+	switch {
+	case c.Socket == "" || c.Name == "":
+		return fmt.Sprintf("container %d: empty socket or name", i)
+	case c.Runtime != "docker" && c.Runtime != "podman":
+		return fmt.Sprintf("container %d: runtime is not docker or podman", i)
+	case long(c.Socket, c.Name, c.Image, c.ImageID):
+		return fmt.Sprintf("container %d: a field is longer than %d bytes", i, maxString)
+	}
+	return ""
+}
+
+// packageFault is why a package is skipped; "" when it is kept.
+func packageFault(i int, p agentwire.Package) string {
+	switch {
+	case p.Ecosystem == "" || p.Name == "" || p.Version == "":
+		return fmt.Sprintf("package %d: empty ecosystem, name or version", i)
+	case long(p.Ecosystem, p.Name, p.Version):
+		return fmt.Sprintf("package %d: a field is longer than %d bytes", i, maxString)
+	}
+	return ""
+}
+
+// shortOnly is ss without the entries over maxString bytes and the empty ones, at most limit of them (0 = no limit).
+func shortOnly(ss []string, limit int) []string {
+	var out []string
+	for _, s := range ss {
+		if limit > 0 && len(out) == limit {
+			break
+		}
+		if s != "" && !long(s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// skipped counts the entries mapReport left out and keeps the first reason.
+type skipped struct {
+	n     int
+	first string
+}
+
+func (sk *skipped) add(reason string) {
+	if sk.n == 0 {
+		sk.first = reason
+	}
+	sk.n++
+}
+
+// collectError is the agent's errors (each cut to maxString), joined, with the skip note appended; at most
+// maxCollectErr bytes, the note kept whole.
+func collectError(errs []string, sk skipped) string {
+	cutErrs := make([]string, len(errs))
+	for i, e := range errs {
+		cutErrs[i] = cut(e, maxString)
+	}
+	text := strings.Join(cutErrs, "; ")
+	if sk.n == 0 {
+		return cut(text, maxCollectErr)
+	}
+	note := cut(fmt.Sprintf("%d entries skipped by the server: %s", sk.n, sk.first), maxCollectErr)
+	if text == "" {
+		return note
+	}
+	room := maxCollectErr - len(note) - len("; ")
+	if room <= 0 {
+		return note
+	}
+	return cut(text, room) + "; " + note
+}
+
+// repoDigest is the "sha256:…" part of the repo digest ("repo@sha256:…") at index i, of the first one when i is
+// -1; "" when there is none.
+func repoDigest(digests []string, i int) string {
+	if i < 0 {
+		i = 0
+	}
+	if i >= len(digests) {
+		return ""
+	}
+	d := digests[i]
+	if i := strings.LastIndex(d, "@"); i >= 0 {
+		d = d[i+1:]
+	}
+	if !strings.HasPrefix(d, "sha256:") {
+		return ""
+	}
+	return d
+}
+
+// cut shortens s to at most n bytes without splitting a UTF-8 sequence.
+func cut(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+// mapReport turns a report validate passed into the stored shape. Odd entries are skipped and over-long optional
+// fields cleared (both noted in CollectError), over-long host fields cut; a repeated container or package keeps its
+// first entry.
+func (s *Service) mapReport(rep agentwire.Report) store.HostReport {
+	out := store.HostReport{
+		AgentVersion: cut(rep.AgentVersion, maxString), ReportedName: cut(rep.Host.Hostname, maxString),
+		OSID: cut(rep.Host.OSID, maxString), OSVersion: cut(rep.Host.OSVersion, maxString),
+		Arch:      cut(rep.Host.Arch, maxString),
+		HasImages: rep.Containers != nil, HasPackages: rep.Packages != nil,
+		KeepSockets: shortOnly(rep.FailedSockets, maxFailedSockets),
+	}
+	var sk skipped
+	seenC := map[[2]string]bool{}
+	for i, c := range rep.Containers {
+		if f := containerFault(i, c); f != "" {
+			sk.add(f)
+			continue
+		}
+		key := [2]string{c.Socket, c.Name}
+		if seenC[key] {
+			continue
+		}
+		seenC[key] = true
+		if long(c.VersionLabel) {
+			c.VersionLabel = ""
+		}
+		c.RepoDigests = shortOnly(c.RepoDigests, 0)
+		// The stored digest is the one of the repo digest that gave the product, else the first.
+		a, matched := s.o.Mapper.ImageDigest(c.Image, c.RepoDigests, c.VersionLabel)
+		out.Images = append(out.Images, store.HostImage{Socket: c.Socket, Container: c.Name, Runtime: c.Runtime,
+			Image: c.Image, Digest: repoDigest(c.RepoDigests, matched), ImageID: c.ImageID, VersionLabel: c.VersionLabel,
+			ProductID: a.ProductID, Version: a.Version})
+	}
+	seenP := map[[2]string]bool{}
+	for i, p := range rep.Packages {
+		if f := packageFault(i, p); f != "" {
+			sk.add(f)
+			continue
+		}
+		key := [2]string{p.Ecosystem, p.Name}
+		if seenP[key] {
+			continue
+		}
+		seenP[key] = true
+		out.Packages = append(out.Packages, store.HostPackage{Ecosystem: p.Ecosystem, Name: p.Name,
+			Version: p.Version, ProductID: s.packageProduct(p.Ecosystem, p.Name, p.Version)})
+	}
+	out.CollectError = collectError(rep.Errors, sk)
+	return out
+}
+
+// packageProduct is the product a package belongs to; "" also when its version is not valid for the ecosystem, as
+// host_package has no "version unknown" state and such a version must never reach running_version.
+func (s *Service) packageProduct(ecosystem, name, version string) string {
+	a := s.o.Mapper.Package(ecosystem, name, version)
+	if a.Version == "" {
+		return ""
+	}
+	return a.ProductID
+}
+
+// firstVersion reports whether a product the report assigns a version to has no running version yet.
+func (s *Service) firstVersion(ctx context.Context, r store.HostReport) (bool, error) {
+	checked := map[string]bool{}
+	check := func(productID, version string) (bool, error) {
+		if productID == "" || version == "" || checked[productID] {
+			return false, nil
+		}
+		checked[productID] = true
+		rvs, err := s.o.Store.Running(ctx, productID)
+		return len(rvs) == 0, err
+	}
+	for _, im := range r.Images {
+		if first, err := check(im.ProductID, im.Version); first || err != nil {
+			return first, err
+		}
+	}
+	for _, p := range r.Packages {
+		if first, err := check(p.ProductID, p.Version); first || err != nil {
+			return first, err
+		}
+	}
+	return false, nil
+}
+
+// Ingest validates rep, maps it to the watchlist and stores it as host h's latest report.
+func (s *Service) Ingest(ctx context.Context, h store.Host, rep agentwire.Report) error {
+	if err := validate(rep); err != nil {
+		return err
+	}
+	r := s.mapReport(rep)
+	full, err := s.firstVersion(ctx, r)
+	if err != nil {
+		return err
+	}
+	now := s.o.Now()
+	changed, err := s.o.Store.PutHostReport(ctx, h.ID, r, now, now.Add(-GoneAfter), now.Add(-s.o.DropAfter))
+	if err != nil {
+		return err
+	}
+	s.notify(changed, full)
+	return nil
+}
+
+// notify tells the UI that host data changed and, when versions changed, kicks the poller.
+func (s *Service) notify(versionsChanged, full bool) {
+	if s.o.OnChange != nil {
+		s.o.OnChange()
+	}
+	if versionsChanged && s.o.Kick != nil {
+		s.o.Kick(full)
+	}
+}
+
+// Remap re-runs the mapper over every stored image and package and stores the assignments that changed. It runs at
+// start, after the watchlist sync, as the watchlist may have changed while the server was down.
+func (s *Service) Remap(ctx context.Context) error {
+	images, err := s.o.Store.HostImages(ctx, 0)
+	if err != nil {
+		return err
+	}
+	pkgs, err := s.o.Store.HostPackages(ctx, 0)
+	if err != nil {
+		return err
+	}
+	var (
+		reImages []store.HostImage
+		rePkgs   []store.HostPackage
+		full     bool
+		checked  = map[string]bool{}
+	)
+	first := func(productID, version string) error {
+		if full || productID == "" || version == "" || checked[productID] {
+			return nil
+		}
+		checked[productID] = true
+		rvs, err := s.o.Store.Running(ctx, productID)
+		full = len(rvs) == 0
+		return err
+	}
+	for _, im := range images {
+		// A bare image id took its repository from the repo digests, which are not stored: the next report remaps it.
+		if _, ok := ParseRef(im.Image); !ok {
+			continue
+		}
+		a := s.o.Mapper.Image(im.Image, nil, im.VersionLabel)
+		if a.ProductID == im.ProductID && a.Version == im.Version {
+			continue
+		}
+		im.ProductID, im.Version = a.ProductID, a.Version
+		reImages = append(reImages, im)
+		if err := first(a.ProductID, a.Version); err != nil {
+			return err
+		}
+	}
+	for _, p := range pkgs {
+		id := s.packageProduct(p.Ecosystem, p.Name, p.Version)
+		if id == p.ProductID {
+			continue
+		}
+		p.ProductID = id
+		rePkgs = append(rePkgs, p)
+		if err := first(id, p.Version); err != nil {
+			return err
+		}
+	}
+	if len(reImages) == 0 && len(rePkgs) == 0 {
+		return nil
+	}
+	now := s.o.Now()
+	changed, err := s.o.Store.Reassign(ctx, reImages, rePkgs, now, now.Add(-s.o.DropAfter))
+	if err != nil {
+		return err
+	}
+	s.o.Log.Info("inventory remapped", "images", len(reImages), "packages", len(rePkgs))
+	s.notify(changed, full)
+	return nil
+}
+
+// Run recomputes the agent running versions at once (covering a host removed while the server was down) and then
+// every sweepEvery until ctx ends, so a silent or removed host drops out without depending on reports arriving.
+// Errors are logged; Run returns nil when ctx ends.
+func (s *Service) Run(ctx context.Context) error {
+	t := time.NewTicker(sweepEvery)
+	defer t.Stop()
+	for {
+		s.sweep(ctx)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+		}
+	}
+}
+
+// sweep recomputes the agent running versions once.
+func (s *Service) sweep(ctx context.Context) {
+	now := s.o.Now()
+	changed, err := s.o.Store.RecomputeAgentRunning(ctx, now, now.Add(-s.o.DropAfter))
+	if err != nil {
+		if ctx.Err() == nil {
+			s.o.Log.Error("recompute agent versions", logging.Err(err))
+		}
+		return
+	}
+	if changed {
+		s.notify(true, false)
+	}
+}

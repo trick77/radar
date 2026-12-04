@@ -22,6 +22,8 @@ products:
     repo: BerriAI/litellm
     # running: the versions actually deployed, one entry per version in use. Optional, every kind.
     running: ["1.98.1"]
+    # images: container repository globs ("**/" = any registry); agents feed the running version through them. Optional.
+    images: ["**/litellm", "**/litellm-non_root"]
     # note: a free-text remark the UI shows. Optional, every kind. (icon: likewise optional.)
     note: proxy
 

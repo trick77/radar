@@ -1,0 +1,36 @@
+package store
+
+import (
+	"reflect"
+	"testing"
+
+	"github.com/trick77/radar/internal/watch"
+)
+
+func TestSelfPackages(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		p    watch.Product
+		want [][2]string
+	}{
+		{"pypi", watch.Product{ID: "litellm", Kind: watch.KindPyPI, Package: "litellm"}, [][2]string{{"PyPI", "litellm"}}},
+		{"jdk", watch.Product{ID: "java", Kind: watch.KindJDK, Major: 25, Distribution: "temurin"},
+			[][2]string{{"JDK", "temurin-25"}}},
+		{"wordpress without plugins", watch.Product{ID: "wp", Kind: watch.KindWordPress, Plugins: []string{"elementor"}},
+			[][2]string{{"WordPress", "core"}}},
+		{"maven-boot", watch.Product{ID: "boot", Kind: watch.KindMavenBoot, Components: watch.DefaultBootComponents()},
+			[][2]string{
+				{"Maven", "org.springframework.boot:spring-boot"},
+				{"Maven", "org.springframework.boot:spring-boot-autoconfigure"},
+				{"Maven", "org.springframework.boot:spring-boot-actuator"},
+			}},
+		{"maven-boot without spring-boot", watch.Product{ID: "boot", Kind: watch.KindMavenBoot,
+			Components: []watch.Component{{Name: "jackson", Packages: []string{"g:a"}}}}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SelfPackages(tc.p); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("SelfPackages = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

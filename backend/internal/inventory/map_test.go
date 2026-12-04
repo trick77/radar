@@ -1,0 +1,182 @@
+package inventory
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/trick77/radar/internal/vercmp"
+	"github.com/trick77/radar/internal/watch"
+)
+
+const digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+func TestParseRef(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want Ref
+		ok   bool
+	}{
+		{"nginx", Ref{Registry: "docker.io", Path: "library/nginx"}, true},
+		{"nginx:1.27", Ref{Registry: "docker.io", Path: "library/nginx", Tag: "1.27"}, true},
+		{"user/app", Ref{Registry: "docker.io", Path: "user/app"}, true},
+		{"docker.io/nginx", Ref{Registry: "docker.io", Path: "library/nginx"}, true},
+		{"index.docker.io/user/app", Ref{Registry: "docker.io", Path: "user/app"}, true},
+		{"host:5000/x:tag", Ref{Registry: "host:5000", Path: "x", Tag: "tag"}, true},
+		{"localhost/a/b", Ref{Registry: "localhost", Path: "a/b"}, true},
+		{"GHCR.io/BerriAI/LiteLLM:V1.0", Ref{Registry: "ghcr.io", Path: "berriai/litellm", Tag: "v1.0"}, true},
+		{"repo@" + digest, Ref{Registry: "docker.io", Path: "library/repo", Digest: digest}, true},
+		{"ghcr.io/o/repo:tag@" + digest, Ref{Registry: "ghcr.io", Path: "o/repo", Tag: "tag", Digest: digest}, true},
+		{digest, Ref{}, false},
+		{strings.TrimPrefix(digest, "sha256:"), Ref{}, false},
+		{"", Ref{}, false},
+		{"repo@@", Ref{}, false},
+		{"repo:", Ref{}, false},
+	} {
+		t.Run(tc.in, func(t *testing.T) {
+			got, ok := ParseRef(tc.in)
+			if got != tc.want || ok != tc.ok {
+				t.Fatalf("ParseRef(%q) = %+v, %v, want %+v, %v", tc.in, got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}
+
+func TestVersion(t *testing.T) {
+	all := []vercmp.Scheme{vercmp.PEP440, vercmp.Dotted, vercmp.JDK, vercmp.Maven}
+	for _, tc := range []struct {
+		schemes          []vercmp.Scheme
+		tag, label, want string
+	}{
+		{[]vercmp.Scheme{vercmp.PEP440}, "v1.105.1", "", "1.105.1"},
+		{[]vercmp.Scheme{vercmp.PEP440}, "main-v1.98.4-stable", "", "1.98.4"},
+		{[]vercmp.Scheme{vercmp.PEP440}, "1.98.4rc1", "", "1.98.4rc1"},
+		{[]vercmp.Scheme{vercmp.Dotted}, "8.3.30-apache-bookworm", "", "8.3.30"},
+		{[]vercmp.Scheme{vercmp.Dotted}, "8.3-apache", "", ""},
+		{[]vercmp.Scheme{vercmp.JDK}, "25.0.4_7-jre", "", "25.0.4"},
+		{[]vercmp.Scheme{vercmp.JDK}, "25-jre", "", ""},
+		{all, "latest", "1.2.3", "1.2.3"},
+		{all, "stable", "1.2.3", "1.2.3"},
+		{all, "", "1.2.3", "1.2.3"},
+		{all, "latest", "", ""},
+	} {
+		for _, sc := range tc.schemes {
+			if got := Version(sc, tc.tag, tc.label); got != tc.want {
+				t.Errorf("Version(%s, %q, %q) = %q, want %q", sc, tc.tag, tc.label, got, tc.want)
+			}
+		}
+	}
+}
+
+func litellm(images ...string) watch.Product {
+	return watch.Product{ID: "litellm", Name: "LiteLLM", Kind: watch.KindPyPI, Package: "litellm", Images: images}
+}
+
+func TestMapper_Image(t *testing.T) {
+	m := NewMapper(watch.Watchlist{Products: []watch.Product{
+		litellm("**/litellm", "**/litellm-non_root"),
+		{ID: "php", Name: "PHP", Kind: watch.KindPHP, Images: []string{"docker.io/library/php", "ghcr.io/*"}},
+		{ID: "wp", Name: "WP", Kind: watch.KindWordPress, Images: []string{"**/php", "**/wordpress"}},
+		{ID: "java", Name: "Java", Kind: watch.KindJDK, Major: 25, Distribution: "temurin",
+			Images: []string{"**/eclipse-temurin"}},
+		{ID: "noself", Name: "No self", Kind: watch.KindMavenBoot,
+			Components: []watch.Component{{Name: "jackson", Packages: []string{"g:a"}}}, Images: []string{"**/boot-app"}},
+	}})
+	for _, tc := range []struct {
+		name, image string
+		digests     []string
+		label       string
+		want        Assignment
+	}{
+		{"ghcr", "ghcr.io/berriai/litellm:v1.105.1", nil, "", Assignment{"litellm", "1.105.1"}},
+		{"own registry", "docker.litellm.ai/berriai/litellm-non_root:v1.105.1", nil, "", Assignment{"litellm", "1.105.1"}},
+		{"deep path", "harbor.example.com/a/b/litellm-non_root:v1.105.1", nil, "", Assignment{"litellm", "1.105.1"}},
+		{"other repo", "ghcr.io/berriai/litellm-database:v1", nil, "", Assignment{}},
+		{"star does not cross slash", "ghcr.io/a/b:1.0.0", nil, "", Assignment{}},
+		{"star in one segment", "ghcr.io/x:1.0.0", nil, "", Assignment{"php", "1.0.0"}},
+		{"first product wins", "php:8.3.30-apache", nil, "", Assignment{"php", "8.3.30"}},
+		{"second product", "wordpress:6.8.1", nil, "", Assignment{"wp", "6.8.1"}},
+		{"floating tag", "php:8.3", nil, "", Assignment{"php", ""}},
+		{"label fallback", "php:latest", nil, "8.3.29", Assignment{"php", "8.3.29"}},
+		{"jdk", "eclipse-temurin:25.0.4_7-jre", nil, "", Assignment{"java", "25.0.4"}},
+		{"no self package", "boot-app:3.4.0", nil, "", Assignment{"noself", ""}},
+		{"bare id with digests", digest, []string{"garbage@@", "ghcr.io/berriai/litellm@" + digest}, "1.98.4",
+			Assignment{"litellm", "1.98.4"}},
+		{"bare id without digests", digest, nil, "1.98.4", Assignment{}},
+		{"unmatched", "redis:7.4.1", nil, "", Assignment{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := m.Image(tc.image, tc.digests, tc.label); got != tc.want {
+				t.Fatalf("Image(%q) = %+v, want %+v", tc.image, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMapper_Package(t *testing.T) {
+	m := NewMapper(watch.Watchlist{Products: []watch.Product{
+		{ID: "lite", Name: "Lite", Kind: watch.KindPyPI, Package: "Lite_LLM.proxy"},
+		{ID: "boot", Name: "Boot", Kind: watch.KindMavenBoot, Components: watch.DefaultBootComponents()},
+	}})
+	for _, tc := range []struct {
+		eco, name, version string
+		want               Assignment
+	}{
+		{"PyPI", "lite-llm-proxy", "1.98.4", Assignment{"lite", "1.98.4"}},
+		{"PyPI", "LITE__llm-.proxy", "1.98.4", Assignment{"lite", "1.98.4"}},
+		{"PyPI", "lite-llm-proxy", "not a version", Assignment{"lite", ""}},
+		{"PyPI", "litellm", "1.0", Assignment{}},
+		{"Maven", "org.springframework.boot:spring-boot", "3.4.0", Assignment{"boot", "3.4.0"}},
+		{"Maven", "org.springframework:spring-core", "6.2.0", Assignment{}},
+		{"npm", "lite-llm-proxy", "1.0.0", Assignment{}},
+	} {
+		if got := m.Package(tc.eco, tc.name, tc.version); got != tc.want {
+			t.Errorf("Package(%q, %q, %q) = %+v, want %+v", tc.eco, tc.name, tc.version, got, tc.want)
+		}
+	}
+}
+
+func TestMapper_ImageJDKMajor(t *testing.T) {
+	temurin := func(id string, major int) watch.Product {
+		return watch.Product{ID: id, Name: id, Kind: watch.KindJDK, Major: major, Distribution: "temurin",
+			Images: []string{"**/eclipse-temurin"}}
+	}
+	both := NewMapper(watch.Watchlist{Products: []watch.Product{temurin("java21", 21), temurin("java25", 25)}})
+	for _, tc := range []struct {
+		image, label string
+		want         Assignment
+	}{
+		{"eclipse-temurin:21.0.5_11-jre", "", Assignment{"java21", "21.0.5"}},
+		{"eclipse-temurin:25.0.1_8-jdk", "", Assignment{"java25", "25.0.1"}},
+		{"eclipse-temurin:21-jre", "", Assignment{"java21", ""}},
+		{"eclipse-temurin:v25-jre", "", Assignment{"java25", ""}},
+		{"eclipse-temurin:latest", "", Assignment{"java21", ""}},
+		{"eclipse-temurin:latest", "25.0.1+8", Assignment{"java25", "25.0.1"}},
+		{"eclipse-temurin:17.0.9_9-jre", "", Assignment{}},
+	} {
+		if got := both.Image(tc.image, nil, tc.label); got != tc.want {
+			t.Errorf("Image(%q, label %q) = %+v, want %+v", tc.image, tc.label, got, tc.want)
+		}
+	}
+	only25 := NewMapper(watch.Watchlist{Products: []watch.Product{temurin("java25", 25)}})
+	if got := only25.Image("eclipse-temurin:21.0.5_11-jre", nil, ""); got != (Assignment{}) {
+		t.Errorf("a jdk-25 product took a 21 image: %+v", got)
+	}
+}
+
+func TestMapper_ImageDigestTriesEveryRepoDigest(t *testing.T) {
+	m := NewMapper(watch.Watchlist{Products: []watch.Product{litellm("**/litellm")}})
+	mirror := "mirror.local/cache/app@" + digest
+	upstream := "ghcr.io/org/litellm@" + digest
+	a, i := m.ImageDigest(digest, []string{"garbage@@", mirror, upstream}, "1.98.4")
+	if a != (Assignment{"litellm", "1.98.4"}) || i != 2 {
+		t.Errorf("ImageDigest = %+v, %d, want litellm from digest 2", a, i)
+	}
+	if a, i := m.ImageDigest(digest, []string{mirror, "registry.local/other@" + digest}, "1.98.4"); a != (Assignment{}) ||
+		i != -1 {
+		t.Errorf("no digest matches: %+v, %d", a, i)
+	}
+	if a, i := m.ImageDigest("ghcr.io/org/litellm:v1.98.4", []string{mirror, upstream}, ""); a.ProductID != "litellm" ||
+		i != -1 {
+		t.Errorf("normal reference: %+v, %d, want index -1", a, i)
+	}
+}

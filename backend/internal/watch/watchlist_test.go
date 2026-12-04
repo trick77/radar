@@ -56,7 +56,8 @@ func TestLoad_keepsGivenValues(t *testing.T) {
 	if len(boot.Components) != 2 || boot.Components[1].Name != "jackson" {
 		t.Errorf("given components replaced: %v", boot.Components)
 	}
-	if jdk := w.Products[1]; jdk.Distribution != "zulu" || jdk.Icon != "java" {
+	if jdk := w.Products[1]; jdk.Distribution != "zulu" || jdk.Icon != "java" ||
+		!reflect.DeepEqual(jdk.Images, []string{"**/eclipse-temurin", "docker.io/library/openjdk"}) {
 		t.Errorf("jdk = %+v", jdk)
 	}
 	if w.Intervals["osv"] != "30m" || w.Intervals["github"] != "1h" {
@@ -136,6 +137,35 @@ func TestValidate_faults(t *testing.T) {
 		{"package without colon", boot(Component{Name: "a", Packages: []string{"ga"}}), `package "ga" must be group:artifact`},
 		{"package with two colons", boot(Component{Name: "a", Packages: []string{"g:a:1"}}), `package "g:a:1"`},
 		{"package with empty group", boot(Component{Name: "a", Packages: []string{":a"}}), `package ":a"`},
+		{"boot with images", Watchlist{Products: []Product{{ID: "boot", Name: "Boot", Kind: KindMavenBoot,
+			Components: DefaultBootComponents(), Images: []string{"ghcr.io/org/app"}}}},
+			"product boot: images: not supported for kind maven-boot"},
+		{"empty image", ok(func(p *Product) { p.Images = []string{""} }), "image pattern is empty"},
+		{"uppercase image", ok(func(p *Product) { p.Images = []string{"ghcr.io/Org/app"} }), "must be lowercase"},
+		{"image with tag", ok(func(p *Product) { p.Images = []string{"ghcr.io/org/app:1.0"} }), "tag or digest"},
+		{"image with digest", ok(func(p *Product) { p.Images = []string{"org/app@sha256"} }), "tag or digest"},
+		{"inner **", ok(func(p *Product) { p.Images = []string{"ghcr.io/**/app"} }), "** is only allowed"},
+		{"** inside a segment", ok(func(p *Product) { p.Images = []string{"**x/app"} }), "** is only allowed"},
+		{"bad glob", ok(func(p *Product) { p.Images = []string{"ghcr.io/[a/app"} }), `bad segment "[a"`},
+		{"image listed twice", ok(func(p *Product) { p.Images = []string{"**/app", "**/app"} }),
+			`image pattern "**/app" listed twice`},
+		{"image in two products", Watchlist{Products: []Product{
+			{ID: "a", Name: "A", Kind: KindPHP, Images: []string{"**/app"}},
+			{ID: "b", Name: "B", Kind: KindPHP, Images: []string{"**/app"}},
+		}}, `product b: image pattern "**/app" is also listed by product a`},
+		{"image in two jdk products of one major", Watchlist{Products: []Product{
+			{ID: "a", Name: "A", Kind: KindJDK, Major: 21, Images: []string{"**/eclipse-temurin"}},
+			{ID: "b", Name: "B", Kind: KindJDK, Major: 21, Images: []string{"**/eclipse-temurin"}},
+		}}, `product b: image pattern "**/eclipse-temurin" is also listed by product a`},
+		{"image in a jdk and another product", Watchlist{Products: []Product{
+			{ID: "a", Name: "A", Kind: KindJDK, Major: 21, Images: []string{"**/eclipse-temurin"}},
+			{ID: "b", Name: "B", Kind: KindJDK, Major: 25, Images: []string{"**/eclipse-temurin"}},
+			{ID: "c", Name: "C", Kind: KindPHP, Images: []string{"**/eclipse-temurin"}},
+		}}, `product c: image pattern "**/eclipse-temurin" is also listed by product a`},
+		{"image twice in one jdk product", Watchlist{Products: []Product{
+			{ID: "a", Name: "A", Kind: KindJDK, Major: 21, Images: []string{"**/eclipse-temurin"}},
+			{ID: "b", Name: "B", Kind: KindJDK, Major: 25, Images: []string{"**/eclipse-temurin", "**/eclipse-temurin"}},
+		}}, `product b: image pattern "**/eclipse-temurin" listed twice`},
 		{"bad interval", Watchlist{Products: ok(func(*Product) {}).Products, Intervals: map[string]string{"osv": "soon"}},
 			"interval osv"},
 		{"short interval", Watchlist{Products: ok(func(*Product) {}).Products, Intervals: map[string]string{"osv": "30s"}},
@@ -168,12 +198,16 @@ func TestValidate_reportsEveryFault(t *testing.T) {
 
 func TestValidate_acceptsEveryKind(t *testing.T) {
 	w := Watchlist{Products: []Product{
-		{ID: "py", Name: "Py", Kind: KindPyPI, Package: "requests", Repo: "psf/requests", Running: []string{"2.0"}},
+		{ID: "py", Name: "Py", Kind: KindPyPI, Package: "requests", Repo: "psf/requests", Running: []string{"2.0"},
+			Images: []string{"**/requests"}},
 		{ID: "boot", Name: "Boot", Kind: KindMavenBoot, Components: DefaultBootComponents()},
-		{ID: "jdk", Name: "JDK", Kind: KindJDK, Major: 21, Distribution: "zulu"},
-		{ID: "php", Name: "PHP", Kind: KindPHP},
-		{ID: "moodle", Name: "Moodle", Kind: KindPackagist, Package: "moodle/moodle"},
-		{ID: "wp", Name: "WP", Kind: KindWordPress, Plugins: []string{"elementor", "akismet"}},
+		{ID: "jdk", Name: "JDK", Kind: KindJDK, Major: 21, Distribution: "zulu", Images: []string{"**/azul/zulu-openjdk"}},
+		{ID: "jdk25", Name: "JDK 25", Kind: KindJDK, Major: 25, Distribution: "zulu",
+			Images: []string{"**/azul/zulu-openjdk"}},
+		{ID: "php", Name: "PHP", Kind: KindPHP, Images: []string{"docker.io/library/php"}},
+		{ID: "moodle", Name: "Moodle", Kind: KindPackagist, Package: "moodle/moodle", Images: []string{"**/moodle"}},
+		{ID: "wp", Name: "WP", Kind: KindWordPress, Plugins: []string{"elementor", "akismet"},
+			Images: []string{"localhost:5000/wp?/[a-z]*"}},
 	}, Intervals: map[string]string{"osv": "1m"}}
 	if err := w.Validate(); err != nil {
 		t.Fatal(err)

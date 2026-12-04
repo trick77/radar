@@ -11,6 +11,8 @@ import (
 	"github.com/trick77/ship/kit/httpx"
 	"github.com/trick77/ship/kit/version"
 
+	"github.com/trick77/radar/internal/agentwire"
+	"github.com/trick77/radar/internal/inventory"
 	"github.com/trick77/radar/internal/store"
 	"github.com/trick77/radar/web"
 )
@@ -27,6 +29,10 @@ type Deps struct {
 	Events *Hub
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
+	// Inventory takes the agents' reports; nil serves no agent route.
+	Inventory *inventory.Service
+	// HostDropAfter is how long a host may stay silent before it shows as dropped; zero is 7 days.
+	HostDropAfter time.Duration
 }
 
 // api holds the handlers' dependencies.
@@ -59,10 +65,19 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("GET /api/v1/overview", a.overview)
 	mux.HandleFunc("GET /api/v1/findings", a.findings)
 	mux.HandleFunc("GET /api/v1/products/{id}", a.product)
+	mux.HandleFunc("GET /api/v1/hosts", a.hosts)
+	mux.HandleFunc("GET /api/v1/hosts/{name}", a.host)
 	mux.HandleFunc("GET /api/v1/vulns/{id}", a.vuln)
 	mux.HandleFunc("GET /api/v1/mute/{token}", a.getMute)
 	mux.HandleFunc("POST /api/v1/mute/{token}", a.postMute)
 	mux.HandleFunc("GET /api/v1/events", a.events)
+
+	// Agent API: the only routes under /api/agent/, authenticated by the host's own token. A user login layer (OIDC)
+	// wraps /api/v1/ and the UI, never /api/agent/: an agent has no browser session.
+	if d.Inventory != nil {
+		mux.HandleFunc("POST "+agentwire.Path, a.postReport)
+	}
+
 	mux.Handle("/", web.Handler(d.Dist))
 	return httpx.Chain(mux,
 		httpx.AccessLog(d.Log, httpx.AccessLogOptions{RoutineLevel: slog.LevelInfo}),
