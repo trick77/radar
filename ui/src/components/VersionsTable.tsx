@@ -312,6 +312,7 @@ function VersionLine({
   running,
   vulns,
   hosts,
+  reported,
   none,
   open,
   onToggle,
@@ -320,6 +321,8 @@ function VersionLine({
   running: VersionRow[];
   vulns: Record<string, VulnRef>;
   hosts: ProductHost[];
+  // reported is true when a source other than the watchlist lists the version.
+  reported: boolean;
   none: string;
   open: boolean;
   onToggle: () => void;
@@ -336,7 +339,7 @@ function VersionLine({
             {row.running && (
               <span className="pill plain">
                 in use
-                {on.length === 0 && row.hosts > 1 && ` · ${row.hosts} hosts`}
+                {on.length === 0 && !reported && " · from watchlist"}
               </span>
             )}
             {row.latestInLine && (
@@ -423,6 +426,9 @@ export function VersionsTable({
         running={running}
         vulns={vulns}
         hosts={hosts}
+        reported={product.running.some(
+          (v) => v.version === r.version && v.reported,
+        )}
         none={noneText(product)}
         open={open.has(key)}
         onToggle={() => toggle(key)}

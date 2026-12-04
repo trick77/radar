@@ -15,7 +15,7 @@ import { Empty, SkeletonRows } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
 import { FindingsTable } from "../components/FindingsTable";
 import { HostLinks } from "../components/HostLinks";
-import { LevelBadge, levelLabel, levels } from "../components/LevelBadge";
+import { ActionBadge, levelLabel, levels } from "../components/LevelBadge";
 import { isNotFound, NotFound } from "../components/NotFound";
 import { ProductIcon } from "../components/ProductIcon";
 import { Count, SupportText } from "../components/Support";
@@ -40,17 +40,14 @@ function Header({ d }: { d: ProductDetail }) {
         </div>
       </div>
       <div className="phead-side">
-        <LevelBadge level={p.level} />
-        {p.baselined ? (
+        <ActionBadge level={p.level} baselined={p.baselined} />
+        {p.baselined &&
           levels.map((lv) => (
             <span key={lv} className="phead-cnt">
               <Count n={p.counts[lv]} level={lv} />
               {levelLabel[lv].toLowerCase()}
             </span>
-          ))
-        ) : (
-          <span className="text-muted">first scan running</span>
-        )}
+          ))}
       </div>
     </div>
   );
@@ -91,6 +88,8 @@ function RunningTable({
         </thead>
         <tbody>
           {rows.map((r) => {
+            // Only hosts that report the version count; the watchlist's own
+            // row carries no real host count.
             const on = hosts.filter((h) => h.version === r.version);
             return (
               <tr key={r.version}>
@@ -98,13 +97,20 @@ function RunningTable({
                   <span className="ver">{r.version}</span>
                   <span className="l2">
                     line {r.line}
-                    {sep}
-                    {r.hosts === 1 ? "1 host" : `${r.hosts} hosts`}
-                    {on.length > 0 && (
+                    {on.length > 0 ? (
                       <>
+                        {sep}
+                        {on.length === 1 ? "1 host" : `${on.length} hosts`}
                         {sep}
                         <HostLinks hosts={on} />
                       </>
+                    ) : (
+                      !r.reported && (
+                        <>
+                          {sep}
+                          from watchlist
+                        </>
+                      )
                     )}
                   </span>
                 </Cell>

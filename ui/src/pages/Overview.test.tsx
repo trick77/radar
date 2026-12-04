@@ -109,7 +109,12 @@ test("support wording, unbaselined and empty products", () => {
   render(<OverviewPage state={state({ data: o })} />);
   expect(screen.getByText("end of life since 31.12.2025")).toBeInTheDocument();
   expect(screen.getByText("ends 31.01.2027")).toBeInTheDocument();
-  expect(screen.getByText("First scan running")).toBeInTheDocument();
+  // An unbaselined product with findings keeps its level.
+  const boot = within(
+    screen.getAllByRole("link", { name: "Spring Boot" })[0].closest("tr")!,
+  );
+  expect(boot.getByText("Patch now")).toHaveClass("do-now");
+  expect(screen.queryByText("First scan running")).toBeNull();
   expect(screen.getByText("up to date")).toBeInTheDocument();
   expect(screen.getByText("Nothing to do")).toBeInTheDocument();
 });
@@ -120,15 +125,30 @@ test("only a baselined clear product row is idle", () => {
       product({ id: "wp", name: "WordPress", level: "clear" }),
       product({ id: "go", name: "Go", level: "watch" }),
       product({ id: "new", name: "Fresh", level: "clear", baselined: false }),
+      product({ id: "nb", name: "Nginx", level: "soon", baselined: false }),
     ],
   });
   render(<OverviewPage state={state({ data: o })} />);
   const row = (name: string) =>
+    within(screen.getAllByRole("link", { name })[0].closest("tr")!);
+  const tr = (name: string) =>
     screen.getAllByRole("link", { name })[0].closest("tr")!;
-  expect(row("WordPress")).toHaveClass("idle");
-  expect(row("WordPress")).not.toHaveClass("quiet");
-  expect(row("Go")).not.toHaveClass("idle");
-  expect(row("Fresh")).not.toHaveClass("idle");
+  expect(tr("WordPress")).toHaveClass("idle");
+  expect(tr("WordPress")).not.toHaveClass("quiet");
+  expect(row("WordPress").getByText("Nothing to do")).toHaveClass("do-clear");
+  expect(row("WordPress").queryByText("First scan running")).toBeNull();
+  expect(tr("Go")).not.toHaveClass("idle");
+  expect(tr("Fresh")).not.toHaveClass("idle");
+  // Radar cannot know there is nothing to do before the first scan; the
+  // row says so once, in its Action cell.
+  expect(row("Fresh").getAllByText("First scan running")).toHaveLength(1);
+  expect(row("Fresh").getByText("First scan running")).toHaveClass(
+    "text-muted",
+  );
+  expect(row("Fresh").queryByText("Nothing to do")).toBeNull();
+  expect(tr("Nginx")).not.toHaveClass("idle");
+  expect(row("Nginx").getByText("Patch soon")).toHaveClass("do-soon");
+  expect(row("Nginx").queryByText("First scan running")).toBeNull();
 });
 
 test("idle products come last, by name; the rest keep API order", () => {

@@ -11,7 +11,7 @@ import type {
 import { Cell } from "../components/Cell";
 import { Empty, SkeletonRows } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
-import { LevelBadge, levelLabel, levels } from "../components/LevelBadge";
+import { ActionBadge, levelLabel, levels } from "../components/LevelBadge";
 import { ProductIcon } from "../components/ProductIcon";
 import { formatDate, RelTime } from "../components/RelTime";
 import { Count, supportLine } from "../components/Support";
@@ -118,7 +118,7 @@ function ProductRowView({ p }: { p: ProductRow }) {
         <Latest p={p} />
       </Cell>
       <Cell label="Action">
-        <LevelBadge level={p.level} />
+        <ActionBadge level={p.level} baselined={p.baselined} />
       </Cell>
       {p.baselined ? (
         levels.map((lv) => (
@@ -127,8 +127,9 @@ function ProductRowView({ p }: { p: ProductRow }) {
           </Cell>
         ))
       ) : (
-        <Cell colSpan={3} className="num text-muted" label="Open">
-          First scan running
+        // The Action cell already says the first scan is running.
+        <Cell colSpan={3} className="num" label="Open">
+          <span className="text-faint">{"—"}</span>
         </Cell>
       )}
       <Cell label="Newest finding" className="cell-wide">
