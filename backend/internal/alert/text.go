@@ -99,8 +99,11 @@ type findingInput struct {
 	escalated []string
 	// noFix is true when no stable release carries the fix yet.
 	noFix bool
-	// fixedBelow is true when the fixed version is at or below the running one: the fix shipped on an older line.
-	fixedBelow bool
+	// reason is patch's Reason of a noFix finding: why no stable release carries the fix.
+	reason string
+	// upgradeTo is the stable release that fixes the finding when it is another one than its fixed version (a
+	// pre-release, or a fix on an older line); "" otherwise.
+	upgradeTo string
 	// released is the stable release that now carries the fix of a finding pushed before without one; "" otherwise.
 	released string
 }
@@ -142,11 +145,15 @@ func findingMessage(in findingInput, l links) (title, body string) {
 	switch {
 	case f.FixedIn == "":
 		rest = append(rest, "No fixed version known yet")
-	case in.noFix && in.fixedBelow:
+	case in.noFix && in.reason == patch.ReasonOlderLine:
 		rest = append(rest, "No newer stable release carries the fix (fixed in "+notify.Plain(f.FixedIn, maxVersion)+
 			" on an older line)")
-	case in.noFix:
+	case in.noFix && in.reason == patch.ReasonPrerelease:
 		rest = append(rest, "No stable release with the fix yet (fixed in "+notify.Plain(f.FixedIn, maxVersion)+")")
+	case in.noFix:
+		rest = append(rest, "No release with the fix known yet (fixed in "+notify.Plain(f.FixedIn, maxVersion)+")")
+	case in.upgradeTo != "" && in.upgradeTo != f.FixedIn:
+		rest = append(rest, "Fix: upgrade to "+notify.Plain(in.upgradeTo, maxVersion)+" or later")
 	default:
 		rest = append(rest, fixLine(f))
 	}

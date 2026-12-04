@@ -104,3 +104,60 @@ func TestNoFix_countsAndRowLevel(t *testing.T) {
 		}
 	}
 }
+
+// TestNoFix_reason: f1 (litellm 1.98.4, now, fixed in 1.99.0) says why it has no stable fix, on the findings route
+// and the vuln page; other findings carry no reason.
+func TestNoFix_reason(t *testing.T) {
+	fx := newFixture(t)
+	put := func(rs ...source.Release) {
+		t.Helper()
+		_, err := fx.st.PutReleases(ctx, "litellm", "litellm", rs, now)
+		must(t, err)
+	}
+	reason := func() map[int64]string {
+		t.Helper()
+		var list FindingList
+		fx.getJSON(t, "/api/v1/findings", &list)
+		out := map[int64]string{}
+		for _, f := range list.Findings {
+			out[f.ID] = f.NoFixReason
+		}
+		var v VulnDetail
+		fx.getJSON(t, "/api/v1/vulns/GHSA-aaaa-bbbb-cccc", &v)
+		for _, f := range v.Findings {
+			if f.ID == fx.f1.ID && f.NoFixReason != out[f.ID] {
+				t.Errorf("vuln page reason = %q, findings route %q", f.NoFixReason, out[f.ID])
+			}
+		}
+		return out
+	}
+	// A release candidate below the fix, nothing at or above it: the fix's release is not known.
+	put(source.Release{Version: "1.98.4"}, source.Release{Version: "1.99.0rc1", Prerelease: true})
+	if got := reason(); got[fx.f1.ID] != "unknown" || got[fx.f2.ID] != "" || got[fx.f3.ID] != "" {
+		t.Errorf("reasons = %v", got)
+	}
+	put(source.Release{Version: "1.99.1rc1", Prerelease: true})
+	if got := reason()[fx.f1.ID]; got != "prerelease" {
+		t.Errorf("reason with a pre-release above the fix = %q", got)
+	}
+	// Fixed on an older line only; a newer stable release is no evidence of the fix.
+	f := fx.f1
+	f.FixedIn = "1.97.3"
+	_, _, err := fx.st.SaveFinding(ctx, &f)
+	must(t, err)
+	put(source.Release{Version: "1.98.5"})
+	if got := reason()[fx.f1.ID]; got != "older-line" {
+		t.Errorf("older-line reason = %q", got)
+	}
+	// The finding's clean version is a stable release above the running one: patchable, no reason.
+	f.CleanIn = "1.98.5"
+	_, _, err = fx.st.SaveFinding(ctx, &f)
+	must(t, err)
+	var list FindingList
+	fx.getJSON(t, "/api/v1/findings?product=litellm", &list)
+	for _, r := range list.Findings {
+		if r.ID == fx.f1.ID && (r.Action != "now" || r.NoFixReason != "") {
+			t.Errorf("f1 with a clean newer release = %q %q", r.Action, r.NoFixReason)
+		}
+	}
+}

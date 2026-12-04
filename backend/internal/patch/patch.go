@@ -5,6 +5,7 @@ package patch
 
 import (
 	"context"
+	"slices"
 
 	"github.com/trick77/radar/internal/store"
 	"github.com/trick77/radar/internal/vercmp"
@@ -79,13 +80,51 @@ type Product struct {
 	Self string
 	// Stable is Stable of the self component's releases.
 	Stable []string
+	// pre is the self component's pre-releases that are not yanked.
+	pre []string
 	// known is false when no release of the self component is stored at all.
 	known bool
 }
 
 // New is the Product of a self component self with releases rels under sc.
 func New(sc vercmp.Scheme, self string, rels []store.Release) Product {
-	return Product{Scheme: sc, Self: self, Stable: Stable(sc, rels), known: len(rels) > 0}
+	p := Product{Scheme: sc, Self: self, Stable: Stable(sc, rels), known: len(rels) > 0}
+	for _, r := range rels {
+		if !r.Yanked && (r.Prerelease || vercmp.Prerelease(sc, r.Version)) {
+			p.pre = append(p.pre, r.Version)
+		}
+	}
+	return p
+}
+
+// Reasons a now or soon finding has no stable fix (its action is ActionNoFix).
+const (
+	// ReasonPrerelease: the fix is out as a pre-release only (or the fixed version is a pre-release).
+	ReasonPrerelease = "prerelease"
+	// ReasonOlderLine: the fix shipped on an older line only (fixed version at or below the running one), and no
+	// newer release is known to be unaffected.
+	ReasonOlderLine = "older-line"
+	// ReasonUnknown: no fixed version is known, or no release carrying it is stored yet.
+	ReasonUnknown = "unknown"
+)
+
+// Reason is why f, a finding whose action is ActionNoFix, has no stable fix.
+func (p Product) Reason(f store.Finding) string {
+	if f.FixedIn == "" || !vercmp.Valid(p.Scheme, f.FixedIn) {
+		return ReasonUnknown
+	}
+	if p.FixedBelow(f) {
+		return ReasonOlderLine
+	}
+	if vercmp.Prerelease(p.Scheme, f.FixedIn) {
+		return ReasonPrerelease
+	}
+	for _, v := range p.pre {
+		if c, err := vercmp.Compare(p.Scheme, v, f.FixedIn); err == nil && c >= 0 {
+			return ReasonPrerelease
+		}
+	}
+	return ReasonUnknown
 }
 
 // Load reads a product's self component and its releases.
@@ -125,15 +164,26 @@ func (p Product) FixedBelow(f store.Finding) bool {
 	return err == nil && c <= 0
 }
 
-// Release is the lowest stable release of the self component above f's running version (when that parses) and at
-// or above f's fixed version; "" when there is none, f has no fixed version or it does not parse, and when it cannot
-// be decided (f is not of the self component, no self release is stored).
+// Release is the stable release of the self component that fixes f: the lowest one above f's running version (when
+// that parses) and at or above f's fixed version. When the fix shipped on an older line only (FixedBelow), a newer
+// release is no evidence of a fix by itself: then only f's clean version counts, when it is a stable release above
+// the running one. "" when there is none, f has no fixed version or it does not parse, and when it cannot be decided
+// (f is not of the self component, no self release is stored).
 func (p Product) Release(f store.Finding) string {
 	if p.Self == "" || f.Component != p.Self || !p.known {
 		return ""
 	}
 	if f.FixedIn == "" || !vercmp.Valid(p.Scheme, f.FixedIn) {
 		return ""
+	}
+	if p.FixedBelow(f) {
+		if f.CleanIn == "" || !slices.Contains(p.Stable, f.CleanIn) {
+			return ""
+		}
+		if c, err := vercmp.Compare(p.Scheme, f.CleanIn, f.Running); err != nil || c <= 0 {
+			return ""
+		}
+		return f.CleanIn
 	}
 	runningOK := vercmp.Valid(p.Scheme, f.Running)
 	for _, v := range p.Stable {
