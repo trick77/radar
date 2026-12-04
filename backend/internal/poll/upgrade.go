@@ -10,6 +10,7 @@ import (
 
 	"github.com/trick77/ship/kit/logging"
 
+	"github.com/trick77/radar/internal/patch"
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
 	"github.com/trick77/radar/internal/vercmp"
@@ -70,19 +71,6 @@ func schemeOf(t Target) (vercmp.Scheme, bool) {
 		return "", false
 	}
 	return vercmp.ForEcosystem(t.Packages[0].Ecosystem)
-}
-
-// stableVersions is the releases that count as "latest": not pre-release, not yanked, parsable; ascending.
-func stableVersions(sc vercmp.Scheme, rels []store.Release) []string {
-	var vs []string
-	for _, r := range rels {
-		if r.Prerelease || r.Yanked || vercmp.Prerelease(sc, r.Version) {
-			continue
-		}
-		vs = append(vs, r.Version)
-	}
-	sorted, _ := vercmp.Sort(sc, vs)
-	return sorted
 }
 
 // lineGroup is one release line of a sorted version list: its versions, ascending.
@@ -158,7 +146,7 @@ func window(sc vercmp.Scheme, stable, running []string) []string {
 
 // cleanTarget is the version to upgrade to for a fix in fixed: fixed itself when hits(fixed) is 0, else the lowest
 // stable release above fixed with no hit, out of the cleanCap lowest above it; "" when none. stable must be sorted
-// ascending under sc (stableVersions is).
+// ascending under sc (patch.Stable is).
 func cleanTarget(sc vercmp.Scheme, stable []string, fixed string, hits func(string) int) string {
 	if hits(fixed) == 0 {
 		return fixed
@@ -408,7 +396,7 @@ func (p *Poller) checkReleases(ctx context.Context, ps *pass, prod store.Product
 		isRunning[v] = true
 	}
 	start := time.Now()
-	win := window(sc, stableVersions(sc, rels), running)
+	win := window(sc, patch.Stable(sc, rels), running)
 	var rows []store.ReleaseCheck
 	for _, v := range win {
 		if !vercmp.Valid(sc, v) {

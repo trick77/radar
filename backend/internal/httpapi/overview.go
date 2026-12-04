@@ -33,7 +33,11 @@ func (a *api) buildOverview(r *http.Request) (Overview, error) {
 	ov := Overview{GeneratedAt: ts(rd.now), Version: version.String(), Products: []ProductRow{}}
 	for _, f := range open {
 		byProduct[f.ProductID] = append(byProduct[f.ProductID], f)
-		ov.Counts.add(f.Level)
+		action, err := rd.action(f)
+		if err != nil {
+			return Overview{}, err
+		}
+		ov.Counts.add(action)
 	}
 	for _, p := range rd.products {
 		row, err := rd.productRow(p, byProduct[p.ID])

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/trick77/radar/internal/patch"
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
 	"github.com/trick77/radar/internal/vercmp"
@@ -93,8 +94,8 @@ func TestNewestFirst(t *testing.T) {
 	for kind, want := range map[string]vercmp.Scheme{"pypi": vercmp.PEP440, "maven-boot": vercmp.Maven,
 		"jdk": vercmp.JDK, "php": vercmp.Dotted, "wordpress": vercmp.Dotted, "go": vercmp.Dotted,
 		"github": vercmp.Dotted} {
-		if got := schemeFor(kind); got != want {
-			t.Errorf("schemeFor(%s) = %s", kind, got)
+		if got := patch.Scheme(kind); got != want {
+			t.Errorf("patch.Scheme(%s) = %s", kind, got)
 		}
 	}
 }

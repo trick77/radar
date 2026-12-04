@@ -1,0 +1,140 @@
+// Package patch decides whether a finding can be patched today: whether a stable release carries its fix. It is
+// derived from the stored releases on every read and never stored on the finding, so it flips by itself once a
+// stable fix release appears.
+package patch
+
+import (
+	"context"
+
+	"github.com/trick77/radar/internal/store"
+	"github.com/trick77/radar/internal/vercmp"
+	"github.com/trick77/radar/internal/watch"
+)
+
+// ActionNoFix is the action of a now or soon finding without a stable release to patch to.
+const ActionNoFix = "nofix"
+
+// Action is what a finding asks for: its stored level, except a now or soon finding that cannot be patched, which
+// is ActionNoFix. Watch stays watch either way.
+func Action(level string, patchable bool) string {
+	if !patchable && (level == store.LevelNow || level == store.LevelSoon) {
+		return ActionNoFix
+	}
+	return level
+}
+
+// ActionRank orders actions: watch 1, nofix 2, soon 3, now 4, anything else 0.
+func ActionRank(action string) int {
+	switch action {
+	case store.LevelWatch:
+		return 1
+	case ActionNoFix:
+		return 2
+	case store.LevelSoon:
+		return 3
+	case store.LevelNow:
+		return 4
+	default:
+		return 0
+	}
+}
+
+// Scheme is the version scheme of a product kind's releases.
+func Scheme(kind string) vercmp.Scheme {
+	switch watch.Kind(kind) {
+	case watch.KindPyPI:
+		return vercmp.PEP440
+	case watch.KindMavenBoot:
+		return vercmp.Maven
+	case watch.KindJDK:
+		return vercmp.JDK
+	case watch.KindGo:
+		// Go module versions are semver with a "v" prefix, which Dotted reads.
+		return vercmp.Dotted
+	case watch.KindGitHub:
+		// GitHub release tags are stored without their prefix ("v5.0.0.3041" → "5.0.0.3041").
+		return vercmp.Dotted
+	default:
+		return vercmp.Dotted
+	}
+}
+
+// Stable is the releases that count as "latest": not pre-release, not yanked, parsable; ascending.
+func Stable(sc vercmp.Scheme, rels []store.Release) []string {
+	var vs []string
+	for _, r := range rels {
+		if r.Prerelease || r.Yanked || vercmp.Prerelease(sc, r.Version) {
+			continue
+		}
+		vs = append(vs, r.Version)
+	}
+	sorted, _ := vercmp.Sort(sc, vs)
+	return sorted
+}
+
+// Product is what patchability needs of a product: its self component and that component's stable releases.
+type Product struct {
+	Scheme vercmp.Scheme
+	// Self is the self component's name, "" without one.
+	Self string
+	// Stable is Stable of the self component's releases.
+	Stable []string
+	// known is false when no release of the self component is stored at all.
+	known bool
+}
+
+// New is the Product of a self component self with releases rels under sc.
+func New(sc vercmp.Scheme, self string, rels []store.Release) Product {
+	return Product{Scheme: sc, Self: self, Stable: Stable(sc, rels), known: len(rels) > 0}
+}
+
+// Load reads a product's self component and its releases.
+func Load(ctx context.Context, st *store.Store, p store.Product) (Product, error) {
+	sc := Scheme(p.Kind)
+	comps, err := st.Components(ctx, p.ID)
+	if err != nil {
+		return Product{}, err
+	}
+	for _, c := range comps {
+		if c.Role != store.RoleSelf {
+			continue
+		}
+		rels, err := st.Releases(ctx, p.ID, c.Name)
+		if err != nil {
+			return Product{}, err
+		}
+		return New(sc, c.Name, rels), nil
+	}
+	return Product{Scheme: sc}, nil
+}
+
+// Patchable reports whether f can be patched. A finding of another component than the self one (a managed library,
+// whose fixed version is a component version, not a product release) or of a product whose self releases are not
+// known at all is patchable, as nothing tells otherwise. A self finding is patchable when Release finds a version.
+func (p Product) Patchable(f store.Finding) bool {
+	if p.Self == "" || f.Component != p.Self || !p.known {
+		return true
+	}
+	return p.Release(f) != ""
+}
+
+// Release is the lowest stable release of the self component above f's running version (when that parses) and at
+// or above f's fixed version; "" when there is none, f has no fixed version or it does not parse.
+func (p Product) Release(f store.Finding) string {
+	if f.FixedIn == "" || !vercmp.Valid(p.Scheme, f.FixedIn) {
+		return ""
+	}
+	runningOK := vercmp.Valid(p.Scheme, f.Running)
+	for _, v := range p.Stable {
+		if c, err := vercmp.Compare(p.Scheme, v, f.FixedIn); err != nil || c < 0 {
+			continue
+		}
+		if runningOK {
+			if c, err := vercmp.Compare(p.Scheme, v, f.Running); err != nil || c <= 0 {
+				continue
+			}
+		}
+		return v
+	}
+	return ""
+}
