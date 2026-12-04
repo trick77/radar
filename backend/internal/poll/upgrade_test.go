@@ -122,7 +122,8 @@ func TestSameCount(t *testing.T) {
 	}
 }
 
-// WordPress core advisories are fetched per running version: the other checked versions are incomplete.
+// WordPress core advisories are fetched per version, on the first pass for the running ones only: the other
+// checked versions are incomplete until a later pass fetches them.
 func TestWordPressReleaseChecks(t *testing.T) {
 	wp := watch.Product{ID: "wp", Name: "WordPress", Kind: watch.KindWordPress, Running: []string{"7.1.5"}}
 	e := newEnv(t, wp)

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -44,6 +46,11 @@ type fake struct {
 	redhat   map[string]signal.RedHatRating
 	rhErr    error
 	rhCalls  []string
+	// core answers WordPress core per version (running and window, of a self target) when set; coreErr fails a
+	// version, coreAsked lists the versions asked.
+	core      map[string][]source.Advisory
+	coreErr   map[string]error
+	coreAsked []string
 }
 
 func newFake() *fake {
@@ -64,7 +71,7 @@ func (f *fake) add(product, src string, as ...source.Advisory) {
 	f.advs[product][src] = append(f.advs[product][src], as...)
 }
 
-func (f *fake) Advisories(_ context.Context, p store.Product, _ []Target, since time.Time) (map[string][]source.Advisory, error) {
+func (f *fake) Advisories(_ context.Context, p store.Product, comps []Target, since time.Time) (map[string][]source.Advisory, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := map[string][]source.Advisory{}
@@ -88,8 +95,27 @@ func (f *fake) Advisories(_ context.Context, p store.Product, _ []Target, since 
 			errs[src] = err
 		}
 	}
-	if len(errs) > 0 {
-		return out, &SourceErrors{Errs: errs}
+	window := map[string]error{}
+	for _, t := range comps {
+		if f.core == nil || t.Component.Role != store.RoleSelf {
+			continue
+		}
+		out[SrcWPVuln] = slices.Clone(out[SrcWPVuln])
+		for _, v := range slices.Concat(t.Running, t.Window) {
+			f.coreAsked = append(f.coreAsked, v)
+			err := f.coreErr[v]
+			switch {
+			case err != nil && slices.Contains(t.Running, v):
+				errs[SrcWPVuln] = err
+			case err != nil:
+				window[v] = err
+			default:
+				out[SrcWPVuln] = append(out[SrcWPVuln], f.core[v]...)
+			}
+		}
+	}
+	if len(errs) > 0 || len(window) > 0 {
+		return out, &SourceErrors{Errs: errs, Window: window}
 	}
 	return out, nil
 }
@@ -687,5 +713,205 @@ func TestManagedFixIsCheckedNotSearched(t *testing.T) {
 	f := one(t, e.findings(t, store.FindingQuery{}))
 	if f.Component != "tomcat" || f.FixedIn != "10.1.35" || f.FixKnown == nil || *f.FixKnown != 1 || f.CleanIn != "" {
 		t.Errorf("finding = %+v", f)
+	}
+}
+
+var wpCorePkg = source.PackageRef{Ecosystem: "WordPress", Name: "core"}
+
+// wpCoreAdvisory is an advisory as WPVulnerability's core endpoint answers for version v.
+func wpCoreAdvisory(id, v string) source.Advisory {
+	return source.Advisory{Source: "wpvuln", ID: id, Summary: id, Severity: source.SeverityMedium,
+		Affected: []source.Affected{{Package: wpCorePkg, Versions: []string{v}}}}
+}
+
+// wpChecks maps each stored release check of product wp to its completeness and affected ids.
+func (e *env) wpChecks(t *testing.T) (map[string]bool, map[string][]string) {
+	t.Helper()
+	checks, err := e.st.ReleaseChecks(ctx, "wp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	complete, affected := map[string]bool{}, map[string][]string{}
+	for _, c := range checks {
+		complete[c.Version], affected[c.Version] = c.Complete, c.Affected
+	}
+	return complete, affected
+}
+
+// asked returns and clears the core versions the fake was asked.
+func (f *fake) asked() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := f.coreAsked
+	f.coreAsked = nil
+	return out
+}
+
+// newWordPressEnv is a WordPress product running 7.1.5 with releases 7.1.4 to 7.1.6: S affects 7.1.4 and 7.1.5,
+// N only 7.1.4.
+func newWordPressEnv(t *testing.T) *env {
+	t.Helper()
+	wp := watch.Product{ID: "wp", Name: "WordPress", Kind: watch.KindWordPress, Running: []string{"7.1.5"}}
+	e := newEnv(t, wp)
+	e.src.releases["wp/wp"] = []source.Release{{Version: "7.1.4"}, {Version: "7.1.5"}, {Version: "7.1.6"}}
+	e.src.core = map[string][]source.Advisory{
+		"7.1.4": {wpCoreAdvisory("S", "7.1.4"), wpCoreAdvisory("N", "7.1.4")},
+		"7.1.5": {wpCoreAdvisory("S", "7.1.5")},
+	}
+	e.src.coreErr = map[string]error{}
+	return e
+}
+
+// The versions checked around a running WordPress version are fetched from WPVulnerability too, from the pass
+// after the one that checked them first, then at most once a day.
+func TestWordPressWindowFetch(t *testing.T) {
+	e := newWordPressEnv(t)
+	all := map[string]bool{"7.1.4": true, "7.1.5": true, "7.1.6": true}
+	wantAffected := map[string][]string{"7.1.4": {"N", "S"}, "7.1.5": {"S"}, "7.1.6": nil}
+
+	e.run(t, e.p.PassFast)
+	if got := e.src.asked(); !slices.Equal(got, []string{"7.1.5"}) {
+		t.Errorf("first pass asked %v", got)
+	}
+	if complete, _ := e.wpChecks(t); !maps.Equal(complete, map[string]bool{"7.1.4": false, "7.1.5": true, "7.1.6": false}) {
+		t.Errorf("first pass complete = %v", complete)
+	}
+
+	e.run(t, e.p.PassFast)
+	if got := e.src.asked(); !slices.Equal(got, []string{"7.1.5", "7.1.4", "7.1.6"}) {
+		t.Errorf("second pass asked %v", got)
+	}
+	complete, affected := e.wpChecks(t)
+	if !maps.Equal(complete, all) || !maps.EqualFunc(affected, wantAffected, slices.Equal) {
+		t.Errorf("second pass = %v, %v", complete, affected)
+	}
+
+	// Within a day the window is not asked again, and its versions stay in the shared advisory's record.
+	e.run(t, e.p.PassFast)
+	e.run(t, e.p.PassSlow)
+	if got := e.src.asked(); !slices.Equal(got, []string{"7.1.5"}) {
+		t.Errorf("third pass asked %v", got)
+	}
+	complete, affected = e.wpChecks(t)
+	if !maps.Equal(complete, all) || !maps.EqualFunc(affected, wantAffected, slices.Equal) {
+		t.Errorf("third pass = %v, %v", complete, affected)
+	}
+
+	// A day later it is; a failed fetch of the running version keeps that version's ids from its last fetch.
+	e.clk.add(wpRefetch)
+	e.src.coreErr["7.1.5"] = errors.New("down")
+	e.run(t, e.p.PassFast)
+	if got := e.src.asked(); !slices.Equal(got, []string{"7.1.5", "7.1.4", "7.1.6"}) {
+		t.Errorf("pass a day later asked %v", got)
+	}
+	complete, affected = e.wpChecks(t)
+	if !maps.Equal(complete, all) || !maps.EqualFunc(affected, wantAffected, slices.Equal) {
+		t.Errorf("pass a day later = %v, %v", complete, affected)
+	}
+
+	// Advisories failing as a whole leave the record as it was.
+	e.src.plainErr = errors.New("down")
+	e.run(t, e.p.PassFast)
+	if complete, _ := e.wpChecks(t); !maps.Equal(complete, all) {
+		t.Errorf("failed pass complete = %v", complete)
+	}
+}
+
+// A failed fetch of one window version leaves its row incomplete and fails neither the pass nor the source.
+func TestWordPressWindowFetchFails(t *testing.T) {
+	e := newWordPressEnv(t)
+	e.src.coreErr["7.1.6"] = errors.New("timeout")
+	e.run(t, e.p.PassFast)
+	e.run(t, e.p.PassFast)
+	e.run(t, e.p.PassSlow)
+	complete, _ := e.wpChecks(t)
+	if !maps.Equal(complete, map[string]bool{"7.1.4": true, "7.1.5": true, "7.1.6": false}) {
+		t.Errorf("complete = %v", complete)
+	}
+	if st := e.state(t, SrcWPVuln); st.LastOK == nil || st.LastErr != nil {
+		t.Errorf("wpvuln state = %+v", st)
+	}
+	if !e.p.fastOK["wp"] {
+		t.Error("window failure failed the product's fast fetch")
+	}
+	delete(e.src.coreErr, "7.1.6")
+	e.run(t, e.p.PassFast)
+	if got := e.src.asked(); !slices.Equal(got[len(got)-2:], []string{"7.1.5", "7.1.6"}) {
+		t.Errorf("asked %v, want the failed version again", got)
+	}
+}
+
+// The fetch record and the release checks fail with the store; without a self component nothing is planned.
+func TestWordPressWindowStoreErrors(t *testing.T) {
+	e := newWordPressEnv(t)
+	prod := e.product(t, "wp")
+	if got, plan, err := e.p.planWordPress(ctx, e.p.begin(), prod, nil); got != nil || plan != nil || err != nil {
+		t.Errorf("no self: %v, %v, %v", got, plan, err)
+	}
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "closed.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+	closed := New(Options{Store: st, Sources: newFake()})
+	tg := []Target{target("wp", store.RoleSelf, []string{"7.1.5"}, wpCorePkg)}
+	ps := closed.begin()
+	if _, _, err := closed.planWordPress(ctx, ps, prod, tg); err == nil {
+		t.Error("plan without the fetch record succeeded")
+	}
+	if _, err := closed.ingestAdvisories(ctx, ps, prod, tg, time.Time{}); err == nil {
+		t.Error("ingest without the fetch record succeeded")
+	}
+	if err := closed.checkReleases(ctx, ps, prod, tg, nil, newChecker(recordIndex{})); err == nil {
+		t.Error("checkReleases without the fetch record succeeded")
+	}
+	ps.cursor[SrcWPVuln] = "{}"
+	if _, _, err := closed.planWordPress(ctx, ps, prod, tg); err == nil {
+		t.Error("plan without the release checks succeeded")
+	}
+}
+
+// The real Sources asks WPVulnerability for the window versions too and reports their failures apart.
+func TestRealSourcesWindow(t *testing.T) {
+	srv := fixtureServer(t)
+	s := NewSources(nil, realConfig(srv.URL))
+	wp := store.Product{ID: "wp", Kind: "wordpress"}
+	self := target("wp", store.RoleSelf, []string{"7.1.4"}, wpCorePkg)
+	one, err := s.Advisories(ctx, wp, []Target{self}, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.Window = []string{"7.1.3"}
+	two, err := s.Advisories(ctx, wp, []Target{self}, time.Time{})
+	if err != nil || len(two[SrcWPVuln]) != 2*len(one[SrcWPVuln]) {
+		t.Errorf("with window: %d advisories (%d without), %v", len(two[SrcWPVuln]), len(one[SrcWPVuln]), err)
+	}
+
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "down", http.StatusBadGateway)
+	}))
+	defer down.Close()
+	s = NewSources(nil, realConfig(down.URL))
+	self.Running = nil
+	_, err = s.Advisories(ctx, wp, []Target{self}, time.Time{})
+	var se *SourceErrors
+	if !errors.As(err, &se) || len(se.Errs) != 1 || se.Errs[SrcGHSA] == nil || se.Window["7.1.3"] == nil ||
+		!strings.Contains(err.Error(), "; wpvuln 7.1.3: ") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// mergeCore joins the per-version records of one id and leaves other advisories and its input alone.
+func TestMergeCore(t *testing.T) {
+	ranged := source.Advisory{Source: "wpvuln", ID: "R", Affected: []source.Affected{{Package: wpCorePkg,
+		Ranges: []vercmp.Range{{Fixed: "7.1.5"}}}}}
+	in := []source.Advisory{wpCoreAdvisory("S", "7.1.5"), ranged, wpCoreAdvisory("S", "7.1.4"),
+		wpCoreAdvisory("S", "7.1.4")}
+	out := mergeCore(in, wpCorePkg, map[string][]string{"S": {"7.1.3"}})
+	if len(out) != 2 || out[1].ID != "R" || !slices.Equal(out[0].Affected[0].Versions, []string{"7.1.3", "7.1.4", "7.1.5"}) {
+		t.Errorf("merged = %+v", out)
+	}
+	if !slices.Equal(in[0].Affected[0].Versions, []string{"7.1.5"}) {
+		t.Errorf("input changed: %+v", in[0])
 	}
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
+	"github.com/trick77/radar/internal/watch"
 )
 
 // maxRedHat caps the Red Hat lookups of one daily pass.
@@ -60,6 +61,12 @@ func (p *Poller) runningVersions(ctx context.Context, productID string) ([]strin
 
 // ingestAdvisories fetches and stores a product's advisories; ok is false when a source failed.
 func (p *Poller) ingestAdvisories(ctx context.Context, ps *pass, prod store.Product, targets []Target, since time.Time) (ok bool, err error) {
+	var plan *wpPlan
+	if since.IsZero() && prod.Kind == string(watch.KindWordPress) {
+		if targets, plan, err = p.planWordPress(ctx, ps, prod, targets); err != nil {
+			return false, err
+		}
+	}
 	advs, ferr := p.o.Sources.Advisories(ctx, prod, targets, since)
 	var se *SourceErrors
 	switch {
@@ -70,6 +77,9 @@ func (p *Poller) ingestAdvisories(ctx context.Context, ps *pass, prod store.Prod
 		}
 	default:
 		ps.fail(SrcAdvisory, ferr)
+	}
+	if plan != nil {
+		advs = p.recordWordPress(ps, prod, plan, advs, se)
 	}
 	for _, src := range slices.Sorted(maps.Keys(advs)) {
 		if se == nil || se.Errs[src] == nil {
@@ -87,7 +97,7 @@ func (p *Poller) ingestAdvisories(ctx context.Context, ps *pass, prod store.Prod
 			ps.changed = ps.changed || changed
 		}
 	}
-	return ferr == nil, nil
+	return ferr == nil || se != nil && len(se.Errs) == 0, nil
 }
 
 // ingestReleases fetches and stores the releases of every component; a new non-prerelease version after the

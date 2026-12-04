@@ -2,7 +2,12 @@ package poll
 
 import (
 	"context"
+	"encoding/json"
+	"maps"
 	"slices"
+	"time"
+
+	"github.com/trick77/ship/kit/logging"
 
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
@@ -190,9 +195,181 @@ func cleanTarget(sc vercmp.Scheme, stable []string, fixed string, hits func(stri
 	return ""
 }
 
+// wpRefetch is how long a successful WPVulnerability core fetch of a checked version other than a running one
+// stands before the version is asked again; running versions are asked every fast pass.
+const wpRefetch = 24 * time.Hour
+
+// wpFetch is one version's last successful WPVulnerability core fetch: when (unix seconds) and the ids of the
+// advisories it returned.
+type wpFetch struct {
+	At  int64    `json:"at"`
+	IDs []string `json:"ids,omitempty"`
+}
+
+// wpFetches maps product id → version → its last successful core fetch. It is kept as JSON in the cursor of the
+// wpvuln source_state row, so it is stored only by a pass whose wpvuln source succeeded; after a failed one the
+// versions it fetched are asked again.
+type wpFetches map[string]map[string]wpFetch
+
+// wpPlan is one WordPress product's core fetch in a fast pass.
+type wpPlan struct {
+	core    source.PackageRef
+	running []string
+	// window is the versions of the stored release checks other than the running ones, asked those of them due.
+	window, asked []string
+	rec           wpFetches
+}
+
+// wpFetchRecord reads the core fetch record: the one this pass updated, else the stored one; an unreadable cursor
+// counts as empty.
+func (p *Poller) wpFetchRecord(ctx context.Context, ps *pass) (wpFetches, error) {
+	raw := ps.cursor[SrcWPVuln]
+	if raw == "" {
+		st, err := p.o.Store.SourceState(ctx, SrcWPVuln)
+		if err != nil {
+			return nil, err
+		}
+		raw = st.Cursor
+	}
+	rec := wpFetches{}
+	if err := json.Unmarshal([]byte(raw), &rec); err != nil || rec == nil {
+		rec = wpFetches{}
+	}
+	return rec, nil
+}
+
+// planWordPress returns targets with the self component's Window set to the versions checked in the previous pass
+// (other than the running ones) whose last successful core fetch is missing or wpRefetch old. The release checks
+// of the current pass are made after its advisories, hence the previous pass's. targets itself is not changed;
+// plan is nil without a self component with a package.
+func (p *Poller) planWordPress(ctx context.Context, ps *pass, prod store.Product, targets []Target) ([]Target, *wpPlan, error) {
+	i := slices.IndexFunc(targets, func(t Target) bool { return t.Component.Role == store.RoleSelf && len(t.Packages) > 0 })
+	if i < 0 {
+		return targets, nil, nil
+	}
+	self := targets[i]
+	rec, err := p.wpFetchRecord(ctx, ps)
+	if err != nil {
+		return nil, nil, err
+	}
+	checks, err := p.o.Store.ReleaseChecks(ctx, prod.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	plan := &wpPlan{core: self.Packages[0], running: self.Running, rec: rec}
+	for _, c := range checks {
+		if c.Component != self.Component.Name || slices.Contains(self.Running, c.Version) {
+			continue
+		}
+		plan.window = append(plan.window, c.Version)
+		if f, ok := rec[prod.ID][c.Version]; !ok || ps.now.Sub(time.Unix(f.At, 0)) >= wpRefetch {
+			plan.asked = append(plan.asked, c.Version)
+		}
+	}
+	targets = slices.Clone(targets)
+	targets[i].Window = plan.asked
+	return targets, plan, nil
+}
+
+// recordWordPress logs the failed window fetches, records the pass's successful core fetches in ps's wpvuln cursor
+// and merges the core advisories that share an id into one naming all their versions, plus the versions not fetched
+// this pass whose last fetch returned that id: one record per advisory id is stored, so the versions of a skipped
+// fetch would drop out of it. Running versions count as fetched only when the wpvuln source did not fail.
+func (p *Poller) recordWordPress(ps *pass, prod store.Product, plan *wpPlan, advs map[string][]source.Advisory,
+	se *SourceErrors) map[string][]source.Advisory {
+	var failed map[string]error
+	if se != nil {
+		failed = se.Window
+	}
+	for _, v := range slices.Sorted(maps.Keys(failed)) {
+		p.o.Log.Warn("source failed", "source", SrcWPVuln, "product", prod.ID, "version", v, logging.Err(failed[v]))
+	}
+	got, answered := advs[SrcWPVuln]
+	fetched := map[string]bool{}
+	if answered {
+		if se == nil || se.Errs[SrcWPVuln] == nil {
+			for _, v := range plan.running {
+				fetched[v] = true
+			}
+		}
+		for _, v := range plan.asked {
+			fetched[v] = failed[v] == nil
+		}
+	}
+	ids := map[string][]string{}
+	for _, a := range got {
+		for _, v := range coreVersions(a, plan.core) {
+			if fetched[v] {
+				ids[v] = append(ids[v], a.ID)
+			}
+		}
+	}
+	prior := plan.rec[prod.ID]
+	now := map[string]wpFetch{}
+	extra := map[string][]string{}
+	for _, v := range slices.Concat(plan.running, plan.window) {
+		if fetched[v] {
+			slices.Sort(ids[v])
+			now[v] = wpFetch{At: ps.now.Unix(), IDs: slices.Compact(ids[v])}
+			continue
+		}
+		if f, ok := prior[v]; ok {
+			now[v] = f
+			for _, id := range f.IDs {
+				extra[id] = append(extra[id], v)
+			}
+		}
+	}
+	plan.rec[prod.ID] = now
+	b, _ := json.Marshal(plan.rec) // maps of strings and ints always marshal
+	ps.cursor[SrcWPVuln] = string(b)
+	if answered {
+		advs[SrcWPVuln] = mergeCore(got, plan.core, extra)
+	}
+	return advs
+}
+
+// coreVersions is the versions a per-version WPVulnerability core advisory names (one affected entry on core, no
+// ranges); nil for any other advisory.
+func coreVersions(a source.Advisory, core source.PackageRef) []string {
+	if len(a.Affected) != 1 || a.Affected[0].Package != core || len(a.Affected[0].Ranges) > 0 {
+		return nil
+	}
+	return a.Affected[0].Versions
+}
+
+// mergeCore merges the per-version core advisories of one id into the first of them, naming their versions plus
+// extra[id], sorted; other advisories pass unchanged. The input is not modified.
+func mergeCore(advs []source.Advisory, core source.PackageRef, extra map[string][]string) []source.Advisory {
+	out := make([]source.Advisory, 0, len(advs))
+	at := map[string]int{}
+	for _, a := range advs {
+		vs := coreVersions(a, core)
+		if len(vs) == 0 {
+			out = append(out, a)
+			continue
+		}
+		if i, ok := at[a.ID]; ok {
+			out[i].Affected[0].Versions = append(out[i].Affected[0].Versions, vs...)
+			continue
+		}
+		af := a.Affected[0]
+		af.Versions = slices.Concat(vs, extra[a.ID])
+		a.Affected = []source.Affected{af}
+		at[a.ID] = len(out)
+		out = append(out, a)
+	}
+	for _, i := range at {
+		vs := out[i].Affected[0].Versions
+		slices.Sort(vs)
+		out[i].Affected[0].Versions = slices.Compact(vs)
+	}
+	return out
+}
+
 // checkReleases checks the window of prod's self component and stores it as the product's release checks; an
-// unparsable version is not stored. A WordPress version other than a running one is incomplete: WPVulnerability's
-// core data is fetched per running version only.
+// unparsable version is not stored. A WordPress version is complete when it is running or a WPVulnerability core
+// fetch of it succeeded (wpFetches): the core data comes per version.
 func (p *Poller) checkReleases(ctx context.Context, ps *pass, prod store.Product, targets []Target,
 	compVer map[[2]string]string, ck *checker) error {
 	i := slices.IndexFunc(targets, func(t Target) bool { return t.Component.Role == store.RoleSelf })
@@ -204,6 +381,15 @@ func (p *Poller) checkReleases(ctx context.Context, ps *pass, prod store.Product
 	if !ok {
 		return nil
 	}
+	wordpress := prod.Kind == string(watch.KindWordPress)
+	var coreFetched map[string]wpFetch
+	if wordpress {
+		rec, err := p.wpFetchRecord(ctx, ps)
+		if err != nil {
+			return err
+		}
+		coreFetched = rec[prod.ID]
+	}
 	rels, err := p.o.Store.Releases(ctx, prod.ID, t.Component.Name)
 	if err != nil {
 		return err
@@ -213,15 +399,16 @@ func (p *Poller) checkReleases(ctx context.Context, ps *pass, prod store.Product
 	for _, v := range running {
 		isRunning[v] = true
 	}
-	wordpress := prod.Kind == string(watch.KindWordPress)
 	var rows []store.ReleaseCheck
 	for _, v := range window(sc, stableVersions(sc, rels), running) {
 		if !vercmp.Valid(sc, v) {
 			continue
 		}
 		c := ck.version(t, v)
+		_, fetched := coreFetched[v]
 		rows = append(rows, store.ReleaseCheck{ProductID: prod.ID, Component: t.Component.Name, Version: v,
-			Affected: c.affected, Unknown: c.unknown, Complete: !wordpress || isRunning[v], CheckedAt: ps.now})
+			Affected: c.affected, Unknown: c.unknown, Complete: !wordpress || isRunning[v] || fetched,
+			CheckedAt: ps.now})
 	}
 	changed, err := p.o.Store.PutReleaseChecks(ctx, prod.ID, rows)
 	if changed {
