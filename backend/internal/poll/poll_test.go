@@ -3,6 +3,7 @@ package poll
 import (
 	"context"
 	"errors"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -617,16 +618,13 @@ func TestFreshInstallIsQuiet(t *testing.T) {
 	}
 	summaries := map[string]int{}
 	for _, a := range pending {
-		switch {
-		case a.FindingID != 0:
-			t.Errorf("per-finding alert = %+v", a)
-		case strings.HasPrefix(a.Dedup, "baseline:"):
-			summaries[a.ProductID]++
-		case strings.HasPrefix(a.Dedup, "digest:"):
-			t.Errorf("digest alert = %+v", a)
+		if a.FindingID != 0 || !strings.HasPrefix(a.Dedup, "baseline:") {
+			t.Errorf("alert other than a baseline summary = %+v", a)
+			continue
 		}
+		summaries[a.ProductID]++
 	}
-	if summaries["litellm"] != 1 || summaries["java"] != 1 || len(summaries) != 2 {
-		t.Errorf("summary alerts = %v", summaries)
+	if want := map[string]int{"litellm": 1, "java": 1}; !maps.Equal(summaries, want) {
+		t.Errorf("summary alerts = %v, want %v", summaries, want)
 	}
 }

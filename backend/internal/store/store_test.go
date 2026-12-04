@@ -2,14 +2,19 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/trick77/radar/internal/watch"
+	"github.com/trick77/ship/kit/migrate"
+	"github.com/trick77/ship/kit/sqlitex"
 )
 
 func open(t *testing.T) *Store {
@@ -67,6 +72,60 @@ func TestOpen_faults(t *testing.T) {
 func TestMigrations_embedded(t *testing.T) {
 	if _, err := Migrations().Open("0001_init.sql"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Migration 0005 drops the digests still pending from before the digest was removed; sent ones and other alerts stay.
+func TestMigration_dropsPendingDigests(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "radar.db")
+	db, err := sql.Open("sqlite3", sqlitex.DSN(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := fstest.MapFS{}
+	for _, name := range []string{"0001_init.sql", "0002_vulns.sql", "0003_covered_component_baseline.sql",
+		"0004_alert_retry_successor.sql"} {
+		body, err := fs.ReadFile(Migrations(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[name] = &fstest.MapFile{Data: body}
+	}
+	if _, err := migrate.Up(t.Context(), db, before, migrate.Options{Dialect: migrate.SQLite}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO alert (dedup, level, title, body, created_at, sent_at,
+		gave_up_at) VALUES ('digest:2026-W49', 'soon', 't', 'b', 1, NULL, NULL), ('digest:2026-W48', 'soon', 't', 'b',
+		1, 2, NULL), ('digest:2026-W47', 'soon', 't', 'b', 1, NULL, 2), ('baseline:p', 'now', 't', 'b', 1, NULL, NULL)`,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	rows, err := s.DB().QueryContext(t.Context(), `SELECT dedup FROM alert ORDER BY dedup`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var got []string
+	for rows.Next() {
+		var d string
+		if err := rows.Scan(&d); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, d)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"baseline:p", "digest:2026-W47", "digest:2026-W48"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("alerts = %v, want %v", got, want)
 	}
 }
 
