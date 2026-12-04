@@ -582,7 +582,8 @@ func TestPassErrorIsLogged(t *testing.T) {
 func TestReleaseSource(t *testing.T) {
 	for kind, want := range map[watch.Kind]string{
 		watch.KindPyPI: "pypi", watch.KindMavenBoot: "maven", watch.KindJDK: "adoptium", watch.KindPHP: "php.net",
-		watch.KindPackagist: "packagist", watch.KindWordPress: "wordpress.org", watch.KindGo: "goproxy", "other": "releases",
+		watch.KindPackagist: "packagist", watch.KindWordPress: "wordpress.org", watch.KindGo: "goproxy",
+		watch.KindGitHub: "github", "other": "releases",
 	} {
 		if got := releaseSource(string(kind)); got != want {
 			t.Errorf("releaseSource(%s) = %s, want %s", kind, got, want)

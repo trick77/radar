@@ -318,6 +318,7 @@ func TestForEcosystem(t *testing.T) {
 		{"WordPress", Dotted, true},
 		{"WordPress-plugin", Dotted, true},
 		{"Go", Dotted, true},
+		{"GitHub", Dotted, true},
 		{"npm", "", false},
 	}
 	for _, tt := range tests {

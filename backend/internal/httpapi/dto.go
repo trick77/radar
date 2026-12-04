@@ -390,6 +390,9 @@ func schemeFor(kind string) vercmp.Scheme {
 	case watch.KindGo:
 		// Go module versions are semver with a "v" prefix, which Dotted reads.
 		return vercmp.Dotted
+	case watch.KindGitHub:
+		// GitHub release tags are stored without their prefix ("v5.0.0.3041" → "5.0.0.3041").
+		return vercmp.Dotted
 	default:
 		return vercmp.Dotted
 	}

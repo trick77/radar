@@ -138,6 +138,28 @@ func TestMapper_ImageGo(t *testing.T) {
 	}
 }
 
+func TestMapper_ImageGitHub(t *testing.T) {
+	m := NewMapper(watch.Watchlist{Products: []watch.Product{
+		{ID: "sonarr", Name: "Sonarr", Kind: watch.KindGitHub, Repo: "Sonarr/Sonarr", Images: []string{"**/sonarr"}},
+		{ID: "bazarr", Name: "Bazarr", Kind: watch.KindGitHub, Repo: "morpheus65535/bazarr",
+			Images: []string{"**/bazarr"}},
+	}})
+	for _, tc := range []struct {
+		name, image, label string
+		want               Assignment
+	}{
+		{"linuxserver label", "lscr.io/linuxserver/sonarr:latest", "4.0.20.3014-ls7", Assignment{"sonarr", "4.0.20.3014"}},
+		{"linuxserver v label", "lscr.io/linuxserver/bazarr:latest", "v1.6.2-ls375", Assignment{"bazarr", "1.6.2"}},
+		{"any major", "lscr.io/linuxserver/sonarr:5.0.0.3041", "", Assignment{"sonarr", "5.0.0.3041"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := m.Image(tc.image, nil, tc.label); got != tc.want {
+				t.Fatalf("Image(%q, label %q) = %+v, want %+v", tc.image, tc.label, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestMapper_ImageGoMajor(t *testing.T) {
 	gomod := func(id, module string) watch.Product {
 		return watch.Product{ID: id, Name: id, Kind: watch.KindGo, Package: module, Images: []string{"**/traefik"}}

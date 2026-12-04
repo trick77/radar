@@ -30,6 +30,7 @@ const (
 	KindPackagist Kind = "packagist" // needs Package ("vendor/name")
 	KindWordPress Kind = "wordpress" // Plugins optional (wordpress.org slugs)
 	KindGo        Kind = "go"        // needs Package (module path)
+	KindGitHub    Kind = "github"    // needs Repo
 )
 
 // DefaultDistribution is the JDK distribution a jdk product without one gets.
@@ -59,7 +60,7 @@ type Product struct {
 	Images       []string    `yaml:"images,omitempty"` // repository globs, no tag; leading "**/" = any registry+path
 	Icon         string      `yaml:"icon,omitempty"`
 	Note         string      `yaml:"note,omitempty"`
-	EOL          string      `yaml:"eol,omitempty"` // endoflife.date product slug; kind go only
+	EOL          string      `yaml:"eol,omitempty"` // endoflife.date product slug; kinds go and github only
 }
 
 // Watchlist is conf/watchlist.yaml.
@@ -206,7 +207,8 @@ func checkRunning(running []string, fault func(string, ...any)) {
 }
 
 // ImageMajors are the major versions whose images a product takes: a jdk product its major, a go product the major
-// of its module path; nil (every major) for the other kinds and for a jdk product without a major.
+// of its module path; nil (every major) for the other kinds and for a jdk product without a major. A github product
+// takes every major: one repo carries them all.
 func (p Product) ImageMajors() []int {
 	switch p.Kind {
 	case KindJDK:
@@ -321,9 +323,13 @@ func checkKind(p Product, fault func(string, ...any)) {
 		if !goModulePattern.MatchString(p.Package) {
 			fault("kind go needs package as a module path, got %q", p.Package)
 		}
-		if p.EOL != "" && !eolPattern.MatchString(p.EOL) {
-			fault("eol: want an endoflife.date product slug, got %q", p.EOL)
+		checkEOL(p.EOL, fault)
+	case KindGitHub:
+		allowed = map[string]bool{"eol": true}
+		if p.Repo == "" {
+			fault("kind github needs repo")
 		}
+		checkEOL(p.EOL, fault)
 	case KindJDK:
 		allowed = map[string]bool{"major": true, "distribution": true}
 		if p.Major <= 0 {
@@ -356,6 +362,13 @@ func checkKind(p Product, fault func(string, ...any)) {
 		if set[field] && !allowed[field] {
 			fault("%s does not belong to kind %s", field, p.Kind)
 		}
+	}
+}
+
+// checkEOL checks an endoflife.date slug; "" is fine.
+func checkEOL(slug string, fault func(string, ...any)) {
+	if slug != "" && !eolPattern.MatchString(slug) {
+		fault("eol: want an endoflife.date product slug, got %q", slug)
 	}
 }
 

@@ -26,7 +26,7 @@ func TestLoad_example(t *testing.T) {
 	for _, p := range w.Products {
 		ids = append(ids, p.ID)
 	}
-	if want := []string{"litellm", "spring-boot", "java", "php", "moodle", "wordpress", "traefik"}; !reflect.DeepEqual(ids, want) {
+	if want := []string{"litellm", "spring-boot", "java", "php", "moodle", "wordpress", "traefik", "sonarr"}; !reflect.DeepEqual(ids, want) {
 		t.Fatalf("ids = %v, want %v", ids, want)
 	}
 	if p := w.Products[0]; p.Kind != KindPyPI || p.Package != "litellm" || p.Repo != "BerriAI/litellm" || p.Note != "proxy" ||
@@ -49,6 +49,10 @@ func TestLoad_example(t *testing.T) {
 		p.EOL != "traefik" {
 		t.Errorf("traefik = %+v", p)
 	}
+	if p := w.Products[7]; p.Kind != KindGitHub || p.Repo != "Sonarr/Sonarr" || p.Package != "" ||
+		!reflect.DeepEqual(p.Images, []string{"**/sonarr"}) {
+		t.Errorf("sonarr = %+v", p)
+	}
 }
 
 func TestLoad_keepsGivenValues(t *testing.T) {
@@ -67,6 +71,10 @@ func TestLoad_keepsGivenValues(t *testing.T) {
 	if g := w.Products[2]; g.Kind != KindGo || g.Package != "github.com/traefik/traefik/v3" || g.EOL != "traefik" ||
 		!reflect.DeepEqual(g.Images, []string{"**/traefik"}) {
 		t.Errorf("go = %+v", g)
+	}
+	if g := w.Products[3]; g.Kind != KindGitHub || g.Repo != "nginx/nginx" || g.EOL != "nginx" ||
+		!reflect.DeepEqual(g.Images, []string{"**/nginx"}) {
+		t.Errorf("github = %+v", g)
 	}
 	if w.Intervals["osv"] != "30m" || w.Intervals["github"] != "1h" {
 		t.Errorf("intervals = %v", w.Intervals)
@@ -143,6 +151,19 @@ func TestValidate_faults(t *testing.T) {
 			"plugins does not belong to kind go"},
 		{"go with a bad eol", ok(func(p *Product) { p.Kind, p.Package, p.EOL = KindGo, "github.com/a/b", "Traefik!" }),
 			`eol: want an endoflife.date product slug, got "Traefik!"`},
+		{"github without repo", ok(func(p *Product) { p.Kind = KindGitHub }), "kind github needs repo"},
+		{"github with package", ok(func(p *Product) { p.Kind, p.Repo, p.Package = KindGitHub, "a/b", "x" }),
+			"package does not belong to kind github"},
+		{"github with major", ok(func(p *Product) { p.Kind, p.Repo, p.Major = KindGitHub, "a/b", 4 }),
+			"major does not belong to kind github"},
+		{"github with plugins", ok(func(p *Product) { p.Kind, p.Repo, p.Plugins = KindGitHub, "a/b", []string{"y"} }),
+			"plugins does not belong to kind github"},
+		{"github with a bad eol", ok(func(p *Product) { p.Kind, p.Repo, p.EOL = KindGitHub, "a/b", "Nginx!" }),
+			`eol: want an endoflife.date product slug, got "Nginx!"`},
+		{"image in two github products", Watchlist{Products: []Product{
+			{ID: "a", Name: "A", Kind: KindGitHub, Repo: "Sonarr/Sonarr", Images: []string{"**/sonarr"}},
+			{ID: "b", Name: "B", Kind: KindGitHub, Repo: "Sonarr/Sonarr", Images: []string{"**/sonarr"}},
+		}}, `product b: image pattern "**/sonarr" is also listed by product a`},
 		{"pypi with eol", ok(func(p *Product) { p.Kind, p.Package, p.EOL = KindPyPI, "x", "x" }),
 			"eol does not belong to kind pypi"},
 		{"jdk without major", ok(func(p *Product) { p.Kind = KindJDK }), "kind jdk needs a positive major"},
@@ -250,6 +271,8 @@ func TestValidate_acceptsEveryKind(t *testing.T) {
 		{ID: "traefik2", Name: "Traefik 2", Kind: KindGo, Package: "github.com/traefik/traefik/v2",
 			Images: []string{"**/traefik"}},
 		{ID: "tailscale", Name: "Tailscale", Kind: KindGo, Package: "tailscale.com"},
+		{ID: "sonarr", Name: "Sonarr", Kind: KindGitHub, Repo: "Sonarr/Sonarr", Images: []string{"**/sonarr"}},
+		{ID: "nginx", Name: "nginx", Kind: KindGitHub, Repo: "nginx/nginx", EOL: "nginx"},
 	}, Intervals: map[string]string{"osv": "1m"}}
 	if err := w.Validate(); err != nil {
 		t.Fatal(err)
@@ -272,6 +295,9 @@ func TestGoModuleMajors(t *testing.T) {
 	}
 	if got := (Product{Kind: KindPHP, Major: 8}).ImageMajors(); got != nil {
 		t.Errorf("php majors = %v, want nil", got)
+	}
+	if got := (Product{Kind: KindGitHub, Repo: "Sonarr/Sonarr"}).ImageMajors(); got != nil {
+		t.Errorf("github majors = %v, want nil", got)
 	}
 }
 

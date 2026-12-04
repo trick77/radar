@@ -39,6 +39,8 @@ func components(p watch.Product) []wantComponent {
 		return self("Packagist", p.Package)
 	case watch.KindGo:
 		return self("Go", p.Package)
+	case watch.KindGitHub:
+		return self("GitHub", strings.ToLower(p.Repo))
 	case watch.KindJDK:
 		return self("JDK", fmt.Sprintf("%s-%d", p.Distribution, p.Major))
 	case watch.KindPHP:
