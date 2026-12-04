@@ -39,7 +39,7 @@ afterEach(() => {
 });
 
 const hint =
-  "A muted finding stays visible on the dashboard and alerts again if it becomes more urgent.";
+  "A muted finding stays visible on the dashboard and alerts again if it becomes more urgent or exploited.";
 
 test("mutes with a note and shows the new state in place", async () => {
   getMuteMock.mockResolvedValue(state());

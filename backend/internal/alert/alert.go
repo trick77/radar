@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/trick77/ship/kit/logging"
@@ -271,9 +272,6 @@ func (p *planner) finding(ctx context.Context, prod store.Product, f store.Findi
 	if f.Level != store.LevelNow && f.Level != store.LevelSoon {
 		return nil
 	}
-	if muted && store.LevelRank(f.Level) <= store.LevelRank(m.Level) {
-		return nil
-	}
 	rows, err := p.st.AlertsFor(ctx, f.ID)
 	if err != nil {
 		return err
@@ -292,7 +290,19 @@ func (p *planner) finding(ctx context.Context, prod store.Product, f store.Findi
 	}
 	slices.SortStableFunc(fresh, func(x, y string) int { return triggerRank(x) - triggerRank(y) })
 	if muted {
-		return p.escalation(ctx, prod, f, m, fresh)
+		if store.LevelRank(f.Level) > store.LevelRank(m.Level) {
+			return p.escalation(ctx, prod, f, m, fresh, nil)
+		}
+		var strong []string
+		for _, t := range fresh {
+			if strongTriggers[t] {
+				strong = append(strong, t)
+			}
+		}
+		if len(strong) == 0 {
+			return nil
+		}
+		return p.escalation(ctx, prod, f, m, fresh, strong)
 	}
 	if len(fresh) == 0 {
 		return nil
@@ -332,12 +342,17 @@ func (p *planner) finding(ctx context.Context, prod store.Product, f store.Findi
 	return nil
 }
 
-// escalation pushes a muted finding whose level rose above its mute, then unmutes it: one push in any case, also
-// when every current trigger was told before (dedup "f<id>:escalated:<level>:<unix of the mute>"), its body
-// starting with "Escalated"; the fresh triggers are covered by it.
+// escalation pushes a muted finding, then unmutes it, the fresh triggers covered by the push. strong nil = its level
+// rose above its mute: one push in any case, also when every current trigger was told before (dedup
+// "f<id>:escalated:<level>:<unix of the mute>"), its body starting with "Escalated". strong set = the fresh strong
+// triggers of a finding at or below its mute level: the push is the dedup row of the first of them, its body starting
+// with "Now exploited".
 func (p *planner) escalation(ctx context.Context, prod store.Product, f store.Finding, m store.Mute,
-	fresh []string) error {
+	fresh, strong []string) error {
 	in := findingInput{finding: f, product: prod, escalated: fresh}
+	if len(strong) > 0 {
+		in.escalated = strong
+	}
 	if len(in.escalated) == 0 {
 		in.escalated = f.Triggers
 	}
@@ -351,24 +366,57 @@ func (p *planner) escalation(ctx context.Context, prod store.Product, f store.Fi
 	if in.signal, err = p.st.Signal(ctx, f.VulnID); err != nil {
 		return err
 	}
-	title, body := findingMessage(in, findingLinks(p.a.o.PublicURL, p.a.o.Secret, f))
-	dedup := fmt.Sprintf("f%d:escalated:%s:%d", f.ID, f.Level, m.MutedAt.Unix())
+	l := findingLinks(p.a.o.PublicURL, p.a.o.Secret, f)
+	var title, body, dedup, cover, text string
+	if len(strong) > 0 {
+		title, body = exploitedMessage(in, l)
+		dedup = findingDedup(f.ID, strong[0])
+		cover = fmt.Sprintf(coveredByPush, strong[0])
+		text = fmt.Sprintf("%s on %s %s gained %s: unmuted", f.VulnID, f.Component, f.Version,
+			strings.Join(strong, ", "))
+	} else {
+		title, body = findingMessage(in, l)
+		dedup = fmt.Sprintf("f%d:escalated:%s:%d", f.ID, f.Level, m.MutedAt.Unix())
+		cover = fmt.Sprintf(coveredByPush, "the escalation")
+		text = fmt.Sprintf("%s on %s %s escalated from %s to %s: unmuted", f.VulnID, f.Component, f.Version,
+			m.Level, f.Level)
+	}
 	if err := p.queue(ctx, &store.Alert{FindingID: f.ID, ProductID: f.ProductID, Dedup: dedup, Level: f.Level,
 		Title: title, Body: body, CreatedAt: p.now}); err != nil {
 		return err
 	}
 	for _, t := range fresh {
-		if err := p.covered(ctx, f, t, fmt.Sprintf(coveredByPush, "the escalation")); err != nil {
+		if len(strong) > 0 && t == strong[0] {
+			continue
+		}
+		if err := p.covered(ctx, f, t, cover); err != nil {
 			return err
 		}
 	}
 	if err := p.st.ClearMute(ctx, f.ID); err != nil {
 		return err
 	}
-	text := fmt.Sprintf("%s on %s %s escalated from %s to %s: unmuted", f.VulnID, f.Component, f.Version,
-		m.Level, f.Level)
 	return p.st.AddActivity(ctx, store.Activity{At: p.now, Kind: "unmuted", ProductID: f.ProductID,
 		VulnID: f.VulnID, Text: text})
+}
+
+// exploitedMessage is findingMessage with its head line "Now exploited: …" in place of "Escalated: …", within
+// maxText: the longer head is taken from the summary line, then from the title.
+func exploitedMessage(in findingInput, l links) (title, body string) {
+	const escalated, exploited = "Escalated: ", "Now exploited: "
+	title, body = findingMessage(in, l)
+	body = exploited + strings.TrimPrefix(body, escalated)
+	over := runes(title) + runes(body) - maxText
+	if over <= 0 {
+		return title, body
+	}
+	lines := strings.Split(body, "\n")
+	// The line after the head is the summary unless the summary was left out: the fixed lines start with "Why: ".
+	if len(lines) > 1 && !strings.HasPrefix(lines[1], "Why: ") && runes(lines[1]) > over+1 {
+		lines[1] = clip(lines[1], runes(lines[1])-over)
+		return title, strings.Join(lines, "\n")
+	}
+	return clip(title, runes(title)-over), body
 }
 
 // queue queues a push; without a channel it is stored as covered instead, so a channel configured later does not
