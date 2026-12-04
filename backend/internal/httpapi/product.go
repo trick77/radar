@@ -53,6 +53,9 @@ func (a *api) buildProduct(r *http.Request, rd *reader, p store.Product) (Produc
 	if d.Lines, err = rd.lineRows(p); err != nil {
 		return ProductDetail{}, err
 	}
+	if d.Versions, err = rd.versionRows(p); err != nil {
+		return ProductDetail{}, err
+	}
 	if d.Findings, err = rd.findingRows(open); err != nil {
 		return ProductDetail{}, err
 	}

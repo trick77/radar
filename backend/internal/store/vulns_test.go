@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 
@@ -319,6 +320,54 @@ func TestSignal_roundTrip(t *testing.T) {
 	}
 	if _, ok, err := s.LLMOutput(ctx, id, "needs"); ok || err != nil {
 		t.Errorf("missing llm output = %v, %v", ok, err)
+	}
+}
+
+func TestVulnsByID(t *testing.T) {
+	s := open(t)
+	ctx := t.Context()
+	a, _ := upsert(t, s, source.Advisory{Source: "osv", ID: "GHSA-aaaa-bbbb-cccc", Aliases: []string{"CVE-2026-7"},
+		Summary: "first", Severity: source.SeverityHigh, CWEs: []string{"CWE-79"}, Published: t0}, t0)
+	b, _ := upsert(t, s, source.Advisory{Source: "osv", ID: "PYSEC-2026-9", Summary: "second"}, t0)
+
+	got, err := s.VulnsByID(ctx, []string{a, "GHSA-AAAA-BBBB-CCCC", "GONE-1", b, a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]Vuln{a: vuln(t, s, a), b: vuln(t, s, b)}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("VulnsByID = %+v, want %+v (alias and missing id absent)", got, want)
+	}
+	if got[a].Summary != "first" || got[a].Severity != source.SeverityHigh || len(got[a].CWEs) != 1 {
+		t.Errorf("vuln %s = %+v", a, got[a])
+	}
+
+	if got, err := s.VulnsByID(ctx, nil); err != nil || got == nil || len(got) != 0 {
+		t.Errorf("VulnsByID(nil) = %#v, %v", got, err)
+	}
+
+	// More ids than one query binds: the found ones sit in both chunks.
+	ids := make([]string, 0, 1201)
+	for i := range 1200 {
+		ids = append(ids, "MISSING-"+strconv.Itoa(i))
+	}
+	ids = append(ids[:600], append([]string{a}, ids[600:]...)...)
+	ids = append(ids, b)
+	if got, err := s.VulnsByID(ctx, ids); err != nil || len(got) != 2 || got[a].ID != a || got[b].ID != b {
+		t.Errorf("VulnsByID(1202 ids) = %d vulns, %v", len(got), err)
+	}
+
+	// An undecodable row fails the read.
+	if _, err := s.DB().ExecContext(ctx, `UPDATE vuln SET cwes = '{' WHERE id = ?`, b); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.VulnsByID(ctx, []string{b}); err == nil {
+		t.Error("VulnsByID with a broken row succeeded")
+	}
+
+	_ = s.Close()
+	if _, err := s.VulnsByID(ctx, []string{a}); err == nil {
+		t.Error("VulnsByID on a closed store succeeded")
 	}
 }
 

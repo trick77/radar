@@ -78,6 +78,8 @@ type FindingRow struct {
 	Running     string   `json:"running"`
 	Verdict     string   `json:"verdict"`
 	FixedIn     string   `json:"fixedIn"`
+	CleanIn     string   `json:"cleanIn"`
+	FixKnown    *int     `json:"fixKnown"`
 	Level       string   `json:"level"`
 	Triggers    []string `json:"triggers"`
 	Signals     Signals  `json:"signals"`
@@ -98,7 +100,25 @@ type RunningRow struct {
 	LatestInLine string  `json:"latestInLine"`
 	Latest       string  `json:"latest"`
 	Behind       bool    `json:"behind"`
+	// LatestInLineCheck and LatestCheck are the checks of LatestInLine and Latest; nil when the version was not
+	// checked.
+	LatestInLineCheck *TargetCheck `json:"latestInLineCheck"`
+	LatestCheck       *TargetCheck `json:"latestCheck"`
 }
+
+// TargetCheck is how many stored advisories affect an upgrade target and how many might.
+type TargetCheck struct {
+	Affected int `json:"affected"`
+	Unknown  int `json:"unknown"`
+	// Complete is false when the advisory sources are known not to cover the version.
+	Complete bool `json:"complete"`
+}
+
+// Check scopes of a product: self when the checks cover the product itself but not its managed libraries.
+const (
+	scopeSelf = "self"
+	scopeFull = "full"
+)
 
 // NewestFinding is a product's most urgent recent finding.
 type NewestFinding struct {
@@ -122,6 +142,10 @@ type ProductRow struct {
 	Level     string         `json:"level"`
 	Newest    *NewestFinding `json:"newest"`
 	Baselined bool           `json:"baselined"`
+	// LatestCheck is the check of Latest; nil when it was not checked.
+	LatestCheck *TargetCheck `json:"latestCheck"`
+	// CheckScope is scopeSelf or scopeFull.
+	CheckScope string `json:"checkScope"`
 }
 
 // TrendPoint is the open findings of one ISO week, Week being its Monday.
@@ -191,11 +215,36 @@ type LineRow struct {
 	Running bool    `json:"running"`
 }
 
+// VulnRef is a vuln a checked version is affected by or might be.
+type VulnRef struct {
+	ID       string `json:"id"`
+	Summary  string `json:"summary"`
+	Severity string `json:"severity"`
+	// InRunning is true when a running version's check lists the vuln too.
+	InRunning bool `json:"inRunning"`
+}
+
+// VersionRow is a checked or running version of the product's self component.
+type VersionRow struct {
+	Version      string    `json:"version"`
+	Line         string    `json:"line"`
+	Published    *string   `json:"published"`
+	Running      bool      `json:"running"`
+	Hosts        int       `json:"hosts"`
+	Latest       bool      `json:"latest"`
+	LatestInLine bool      `json:"latestInLine"`
+	Checked      bool      `json:"checked"`
+	Complete     bool      `json:"complete"`
+	Affected     []VulnRef `json:"affected"`
+	Unknown      []VulnRef `json:"unknown"`
+}
+
 // ProductDetail is a product's page.
 type ProductDetail struct {
 	Product    ProductRow     `json:"product"`
 	Components []ComponentRow `json:"components"`
 	Lines      []LineRow      `json:"lines"`
+	Versions   []VersionRow   `json:"versions"`
 	Findings   []FindingRow   `json:"findings"`
 	Resolved   []FindingRow   `json:"resolved"`
 	Trend      []TrendPoint   `json:"trend"`
@@ -460,10 +509,33 @@ type productFacts struct {
 	running []store.RunningVersion
 	// stable is the self component's releases that count as "latest": not pre-release, not yanked, parsable;
 	// ascending.
-	stable    []string
+	stable []string
+	// published is when each release of the self component came out, pre-releases and yanked ones included.
 	published map[string]time.Time
 	cycles    []store.Cycle
 	comps     []store.Component
+	// checks is the self component's release checks by version; a version without one was not checked.
+	checks map[string]store.ReleaseCheck
+}
+
+// check is the TargetCheck of version v, nil when v is "" or was not checked.
+func (pf *productFacts) check(v string) *TargetCheck {
+	c, ok := pf.checks[v]
+	if v == "" || !ok {
+		return nil
+	}
+	return &TargetCheck{Affected: len(c.Affected), Unknown: len(c.Unknown), Complete: c.Complete}
+}
+
+// checkScope is scopeSelf when a component is a managed library (the checks cover the self component only), else
+// scopeFull.
+func (pf *productFacts) checkScope() string {
+	for _, c := range pf.comps {
+		if c.Role == store.RoleManaged {
+			return scopeSelf
+		}
+	}
+	return scopeFull
 }
 
 // cycle is the stored cycle of line.
@@ -576,8 +648,8 @@ func (r *reader) findingRow(f store.Finding) (FindingRow, error) {
 	return FindingRow{
 		ID: f.ID, VulnID: f.VulnID, Summary: vi.vuln.Summary, ProductID: f.ProductID,
 		ProductName: r.byID[f.ProductID].Name, Component: f.Component, Version: f.Version, Running: f.Running,
-		Verdict: f.Verdict, FixedIn: f.FixedIn, Level: f.Level, Triggers: list(f.Triggers), Signals: vi.signals,
-		Needs: vi.needs, FirstSeen: ts(f.FirstSeen), ResolvedAt: tsPtr(f.ResolvedAt), Muted: muted,
+		Verdict: f.Verdict, FixedIn: f.FixedIn, CleanIn: f.CleanIn, FixKnown: f.FixKnown, Level: f.Level,
+		Triggers: list(f.Triggers), Signals: vi.signals, Needs: vi.needs, FirstSeen: ts(f.FirstSeen), ResolvedAt: tsPtr(f.ResolvedAt), Muted: muted,
 	}, nil
 }
 
@@ -613,7 +685,8 @@ func (r *reader) productFacts(p store.Product) (*productFacts, error) {
 	if pf, ok := r.facts[p.ID]; ok {
 		return pf, nil
 	}
-	pf := &productFacts{scheme: schemeFor(p.Kind), published: map[string]time.Time{}}
+	pf := &productFacts{scheme: schemeFor(p.Kind), published: map[string]time.Time{},
+		checks: map[string]store.ReleaseCheck{}}
 	var err error
 	if pf.comps, err = r.st.Components(r.ctx, p.ID); err != nil {
 		return nil, err
@@ -651,13 +724,22 @@ func (r *reader) productFacts(p store.Product) (*productFacts, error) {
 		}
 		var vs []string
 		for _, rel := range rels {
+			pf.published[rel.Version] = rel.Published
 			if rel.Prerelease || rel.Yanked || vercmp.Prerelease(pf.scheme, rel.Version) {
 				continue
 			}
 			vs = append(vs, rel.Version)
-			pf.published[rel.Version] = rel.Published
 		}
 		pf.stable, _ = vercmp.Sort(pf.scheme, vs)
+		checks, err := r.st.ReleaseChecks(r.ctx, p.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, ch := range checks {
+			if ch.Component == c.Name {
+				pf.checks[ch.Version] = ch
+			}
+		}
 		break
 	}
 	r.facts[p.ID] = pf
@@ -672,7 +754,8 @@ func (r *reader) productRow(p store.Product, open []store.Finding) (ProductRow, 
 	}
 	latest := pf.latest("")
 	row := ProductRow{ID: p.ID, Name: p.Name, Kind: p.Kind, Icon: p.Icon, Note: p.Note, Running: []RunningRow{},
-		Latest: latest, LatestAt: tsOrNull(pf.published[latest]), Level: levelClear, Baselined: p.BaselineAt != nil}
+		Latest: latest, LatestAt: tsOrNull(pf.published[latest]), Level: levelClear, Baselined: p.BaselineAt != nil,
+		LatestCheck: pf.check(latest), CheckScope: pf.checkScope()}
 	for _, rv := range pf.running {
 		line := lineOf(pf.scheme, rv.Version)
 		c, ok := pf.cycle(line)
@@ -697,7 +780,8 @@ func (r *reader) productRow(p store.Product, open []store.Finding) (ProductRow, 
 			behind = err == nil && n < 0
 		}
 		row.Running = append(row.Running, RunningRow{Version: rv.Version, Line: line, Hosts: rv.Hosts,
-			Since: ts(rv.Since), Support: state, EOL: eol, LatestInLine: inLine, Latest: latest, Behind: behind})
+			Since: ts(rv.Since), Support: state, EOL: eol, LatestInLine: inLine, Latest: latest, Behind: behind,
+			LatestInLineCheck: pf.check(inLine), LatestCheck: pf.check(latest)})
 	}
 	for _, f := range open {
 		row.Counts.add(f.Level)
@@ -794,6 +878,64 @@ func (r *reader) lineRows(p store.Product) ([]LineRow, error) {
 			latest = c.Latest
 		}
 		out = append(out, LineRow{Line: l, Latest: latest, EOL: eol, Support: state, LTS: c.LTS, Running: inUse[l]})
+	}
+	return out, nil
+}
+
+// versionRows builds one row per checked version of the self component and one unchecked row per running version
+// without a check, newest first, the unparsable ones last. A vuln id that no longer names a vuln of its own (it was
+// merged into another) is left out.
+func (r *reader) versionRows(p store.Product) ([]VersionRow, error) {
+	pf, err := r.productFacts(p)
+	if err != nil {
+		return nil, err
+	}
+	hosts := map[string]int{}
+	inRunning := map[string]bool{}
+	versions := make([]string, 0, len(pf.checks)+len(pf.running))
+	for v := range pf.checks {
+		versions = append(versions, v)
+	}
+	for _, rv := range pf.running {
+		hosts[rv.Version] = rv.Hosts
+		c, ok := pf.checks[rv.Version]
+		if !ok {
+			versions = append(versions, rv.Version)
+		}
+		for _, id := range slices.Concat(c.Affected, c.Unknown) {
+			inRunning[id] = true
+		}
+	}
+	var ids []string
+	for _, c := range pf.checks {
+		ids = append(ids, c.Affected...)
+		ids = append(ids, c.Unknown...)
+	}
+	slices.Sort(ids)
+	vulns, err := r.st.VulnsByID(r.ctx, slices.Compact(ids))
+	if err != nil {
+		return nil, err
+	}
+	refs := func(ids []string) []VulnRef {
+		out := []VulnRef{}
+		for _, id := range ids {
+			if v, ok := vulns[id]; ok {
+				out = append(out, VulnRef{ID: id, Summary: v.Summary, Severity: v.Severity.String(),
+					InRunning: inRunning[id]})
+			}
+		}
+		return out
+	}
+	latest := pf.latest("")
+	out := make([]VersionRow, 0, len(versions))
+	for _, v := range newestFirst(pf.scheme, versions) {
+		line := lineOf(pf.scheme, v)
+		_, running := hosts[v]
+		c, checked := pf.checks[v]
+		row := VersionRow{Version: v, Line: line, Running: running, Hosts: hosts[v], Latest: v == latest,
+			LatestInLine: line != "" && v == pf.latest(line), Checked: checked, Complete: c.Complete,
+			Published: tsOrNull(pf.published[v]), Affected: refs(c.Affected), Unknown: refs(c.Unknown)}
+		out = append(out, row)
 	}
 	return out, nil
 }
