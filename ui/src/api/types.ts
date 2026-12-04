@@ -7,6 +7,11 @@ export type Level = "now" | "soon" | "watch";
 // finding without a stable release that fixes it.
 export type Action = Level | "nofix";
 
+// NofixReason is why there is no stable release to patch to: the fix is out
+// only as a prerelease, exists only on an older release line, or no release
+// with the fix is known.
+export type NofixReason = "prerelease" | "older-line" | "unknown";
+
 export type Severity = "none" | "low" | "medium" | "high" | "critical";
 
 // Counts is open findings per action: a finding without a stable fix counts
@@ -48,6 +53,9 @@ export type FindingRow = {
   // level is the stored level; action is what to do about it now.
   level: Level;
   action?: Action;
+  // nofixReason says why a nofix finding has nothing to patch to; set only
+  // when action is nofix.
+  nofixReason?: NofixReason;
   triggers: string[];
   signals: Signals;
   needs: string;

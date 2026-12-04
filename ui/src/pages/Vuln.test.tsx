@@ -6,10 +6,10 @@ import { bazarrFinding, finding, hoursAgo } from "../test/fixtures";
 import {
   byPackage,
   fixFor,
-  prereleaseFix,
   runningFor,
   verdictText,
   VulnPage,
+  waitingFix,
 } from "./Vuln";
 
 vi.mock("../api/client", () => ({
@@ -244,13 +244,67 @@ test("a fix only in a prerelease: no fix yet, no upgrade to it", async () => {
   expect(tile).toHaveTextContent("only in prerelease 1.6.3-beta.11");
 });
 
-test("prereleaseFix needs every finding behind the fix to wait", () => {
+test("a fix only on an older line says so, not no stable fix", async () => {
+  const v = java();
+  v.level = "nofix";
+  v.findings = [
+    bazarrFinding({
+      vulnId: "CVE-2026-114938",
+      running: "1.6.2",
+      fixedIn: "1.5.9",
+      nofixReason: "older-line",
+    }),
+  ];
+  getVulnMock.mockResolvedValue(v);
+  render(<VulnPage id="CVE-2026-114938" />);
+  await screen.findByText("No fix yet", { selector: ".pills .do" });
+  expect(document.querySelector(".verdict-go")).toHaveTextContent(
+    "no fix for this line · 1.5.9",
+  );
+  expect(screen.queryByText(/stable/)).toBeNull();
+  const tile = screen.getByText("Fix").closest(".sig-tile")!;
+  expect(tile.querySelector(".v")).toHaveTextContent("no fix for this line");
+  expect(tile).toHaveTextContent("fixed only in 1.5.9, an older line");
+});
+
+test("a fix with no known release says no fix yet", async () => {
+  const v = java();
+  v.level = "nofix";
+  // An older hub sends no reason: read as unknown.
+  v.findings = [
+    bazarrFinding({
+      vulnId: "CVE-2026-114938",
+      fixedIn: "1.7.0",
+      nofixReason: undefined,
+    }),
+  ];
+  getVulnMock.mockResolvedValue(v);
+  render(<VulnPage id="CVE-2026-114938" />);
+  await screen.findByText("No fix yet", { selector: ".pills .do" });
+  expect(document.querySelector(".verdict-go")).toHaveTextContent(
+    "no fix yet · 1.7.0",
+  );
+  const tile = screen.getByText("Fix").closest(".sig-tile")!;
+  expect(tile.querySelector(".v")).toHaveTextContent(/^no fix yet$/);
+  expect(tile).toHaveTextContent("no release with the fix known");
+});
+
+test("waitingFix needs every finding behind the fix to wait", () => {
   const nofix = bazarrFinding();
   const stable = bazarrFinding({ id: 9, productId: "x", action: "now" });
   const fix = fixFor([nofix, stable]);
-  expect(prereleaseFix([nofix], fixFor([nofix]))).toBe(nofix);
-  expect(prereleaseFix([nofix, stable], fix)).toBeNull();
-  expect(prereleaseFix([], fixFor([]))).toBeNull();
+  expect(waitingFix([nofix], fixFor([nofix]))).toEqual(nofix);
+  expect(waitingFix([nofix, stable], fix)).toBeNull();
+  expect(waitingFix([], fixFor([]))).toBeNull();
+  // Findings that wait for different reasons read as unknown.
+  const older = bazarrFinding({
+    id: 10,
+    productId: "y",
+    nofixReason: "older-line",
+  });
+  expect(waitingFix([nofix, older], fixFor([nofix, older]))?.nofixReason).toBe(
+    "unknown",
+  );
   expect(verdictText("nofix", ["critical"], 1)).toBe(
     "No fix yet: critical severity",
   );

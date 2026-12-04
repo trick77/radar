@@ -103,6 +103,7 @@ export function bazarrFinding(over: Partial<FindingRow> = {}): FindingRow {
     fixedIn: "1.6.3-beta.11",
     level: "now",
     action: "nofix",
+    nofixReason: "prerelease",
     ...over,
   });
 }

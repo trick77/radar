@@ -16,7 +16,7 @@ import {
 import { iconFor, ProductIcon } from "./ProductIcon";
 import { SignalChips } from "./SignalChips";
 import { gridStep, TrendChart } from "./TrendChart";
-import { knownText, UpgradeCell } from "./Upgrade";
+import { knownText, noFixWords, UpgradeCell } from "./Upgrade";
 
 test("LevelBadge says the action in words", () => {
   render(
@@ -115,7 +115,16 @@ test("TrendChart draws stacked bars and says when history is short", () => {
   expect(container.querySelectorAll("rect")).toHaveLength(2);
   expect(screen.getByText("History builds up from today")).toBeInTheDocument();
   expect(screen.getByText("30 Nov")).toBeInTheDocument();
-  expect(screen.getByText("patch now")).toBeInTheDocument();
+  // The series are stored levels, not actions: never "patch now".
+  const legend = container.querySelector(".legend")!;
+  expect(legend).toHaveTextContent("urgenthighlow");
+  expect(legend).not.toHaveTextContent(/patch/i);
+  expect(container.querySelector("title")).toHaveTextContent(
+    "Week of 2026-11-30: 1 urgent, 2 high, 0 low",
+  );
+  expect(screen.getByRole("img")).toHaveAccessibleName(
+    "Open findings per week; week of 2026-11-30: 1 urgent, 2 high, 0 low",
+  );
 
   rerender(
     <TrendChart
@@ -272,6 +281,37 @@ test("UpgradeCell names a prerelease fix as no stable fix yet", () => {
     <UpgradeCell f={bazarrFinding({ action: undefined })} />,
   ).container;
   expect(old).toHaveTextContent(/^→ 1\.6\.3-beta\.11$/);
+});
+
+test("UpgradeCell names why there is no fix to patch to", () => {
+  const cell = (over: Parameters<typeof bazarrFinding>[0]) =>
+    render(<UpgradeCell f={bazarrFinding(over)} />).container;
+  expect(
+    cell({ nofixReason: "older-line", fixedIn: "1.5.9" }),
+  ).toHaveTextContent(/^no fix for this line · 1\.5\.9$/);
+  expect(cell({ nofixReason: "unknown", fixedIn: "" })).toHaveTextContent(
+    /^no fix yet$/,
+  );
+  expect(cell({ nofixReason: "unknown", fixedIn: "1.7.0" })).toHaveTextContent(
+    /^no fix yet · 1\.7\.0$/,
+  );
+  // An older hub sends no reason: unknown.
+  expect(cell({ nofixReason: undefined })).toHaveTextContent(
+    /^no fix yet · 1\.6\.3-beta\.11$/,
+  );
+
+  expect(noFixWords("prerelease", "2.0-rc1")).toEqual({
+    text: "no stable fix yet",
+    sub: "only in prerelease 2.0-rc1",
+  });
+  expect(noFixWords("older-line", "1.5.9")).toEqual({
+    text: "no fix for this line",
+    sub: "fixed only in 1.5.9, an older line",
+  });
+  expect(noFixWords(undefined, "")).toEqual({
+    text: "no fix yet",
+    sub: "no release with the fix known",
+  });
 });
 
 test("LevelBadge says no fix yet on its own colour", () => {

@@ -24,7 +24,12 @@ import { formatDate } from "../components/RelTime";
 import { SeverityChip } from "../components/SignalChips";
 import { SignalTile, type Tone } from "../components/SignalTile";
 import { Timeline } from "../components/Timeline";
-import { type Upgrade, UpgradeCell, upgradeFor } from "../components/Upgrade";
+import {
+  noFixWords,
+  type Upgrade,
+  UpgradeCell,
+  upgradeFor,
+} from "../components/Upgrade";
 import {
   drawable,
   inRange,
@@ -92,10 +97,12 @@ export function upgradeOf(findings: FindingRow[], fix: Fix): Upgrade {
   return upgradeFor(fix.version, cleans.length === 1 ? cleans[0] : "", known);
 }
 
-// prereleaseFix is a finding behind the fix agreed on when that fix is only a
-// prerelease: every finding it covers waits for a stable release. Null when
-// there is a stable fix to name, or no single fix.
-export function prereleaseFix(
+// waitingFix is a finding behind the fix agreed on when that fix is no
+// upgrade target: every finding it covers has no stable release to patch to
+// (a prerelease, an older line, none known). Its nofixReason is the one they
+// share, unknown when they differ. Null when there is a stable fix to name, or
+// no single fix.
+export function waitingFix(
   findings: FindingRow[],
   fix: Fix,
 ): FindingRow | null {
@@ -104,16 +111,20 @@ export function prereleaseFix(
   const rows = (open.length > 0 ? open : findings).filter(
     (f) => f.fixedIn === fix.version,
   );
-  return rows.length > 0 && rows.every((f) => findingAction(f) === "nofix")
-    ? rows[0]
-    : null;
+  if (rows.length === 0 || rows.some((f) => findingAction(f) !== "nofix"))
+    return null;
+  const reasons = new Set(rows.map((f) => f.nofixReason ?? "unknown"));
+  return {
+    ...rows[0],
+    nofixReason: reasons.size === 1 ? rows[0].nofixReason : "unknown",
+  };
 }
 
 // fixTile is the Fix tile's value, caption and tone.
 function fixTile(
   fix: Fix,
   up: Upgrade,
-  pre: boolean,
+  waiting: FindingRow | null,
 ): [string, ReactNode, Tone] {
   if (fix.perVersion > 0)
     return [
@@ -122,8 +133,10 @@ function fixTile(
       "ok",
     ];
   if (!fix.version) return ["no fix yet", "no fixed release known", ""];
-  if (pre)
-    return ["no stable fix yet", `only in prerelease ${fix.version}`, ""];
+  if (waiting) {
+    const w = noFixWords(waiting.nofixReason, fix.version);
+    return [w.text, w.sub, ""];
+  }
   if (!up.note) return [fix.version, "fixed release for you", "ok"];
   if (up.target !== fix.version)
     return [up.target, <span className="warn-t">{up.note}</span>, "ok"];
@@ -148,7 +161,7 @@ function Signals({ v }: { v: VulnDetail }) {
   const [fixValue, fixCaption, fixTone] = fixTile(
     fix,
     upgradeOf(v.findings, fix),
-    prereleaseFix(v.findings, fix) !== null,
+    waitingFix(v.findings, fix),
   );
   const score = s.cvss === null ? "" : `${s.cvss.toFixed(1)} `;
   return (
@@ -200,7 +213,7 @@ function Verdict({ v }: { v: VulnDetail }) {
   const open = v.findings.filter((f) => f.resolvedAt === null);
   const fix = fixFor(v.findings);
   const up = upgradeOf(v.findings, fix);
-  const pre = prereleaseFix(v.findings, fix);
+  const pre = waitingFix(v.findings, fix);
   const tone = open.length === 0 ? "clear" : v.level;
   return (
     <div className={`verdict verdict-${tone}`}>
@@ -215,7 +228,7 @@ function Verdict({ v }: { v: VulnDetail }) {
         </span>
       )}
       {open.length > 0 && pre && (
-        // A prerelease is no upgrade target: said like the fix cell.
+        // A fix that is no upgrade target: said like the fix cell.
         <span className="verdict-go">
           <UpgradeCell f={pre} />
         </span>

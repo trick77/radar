@@ -1,8 +1,21 @@
-// Open findings per week as stacked bars: watch at the bottom, patch now on top.
+// Open findings per week as stacked bars: low at the bottom, urgent on top.
 import { useEffect, useRef, useState, type RefObject } from "react";
 
 import type { Level, TrendPoint } from "../api/types";
-import { levelLabel } from "./LevelBadge";
+
+// trendLabel names a series. The chart counts findings by their stored level
+// (severity, KEV, EPSS), not by what to do: a critical without a stable fix
+// is urgent here, yet not "patch now".
+export const trendLabel: Record<Level, string> = {
+  now: "urgent",
+  soon: "high",
+  watch: "low",
+};
+
+// weekText is one week's counts in words.
+function weekText(p: TrendPoint): string {
+  return `${p.now} ${trendLabel.now}, ${p.soon} ${trendLabel.soon}, ${p.watch} ${trendLabel.watch}`;
+}
 
 // defaultWidth is the drawing width until the element has been measured.
 const defaultWidth = 1000;
@@ -83,7 +96,7 @@ export function TrendChart({ points }: { points: TrendPoint[] }) {
         role="img"
         aria-label={
           last
-            ? `Open findings per week; week of ${last.week}: ${last.now} patch now, ${last.soon} patch soon, ${last.watch} watch`
+            ? `Open findings per week; week of ${last.week}: ${weekText(last)}`
             : "Open findings per week: no data yet"
         }
       >
@@ -103,7 +116,7 @@ export function TrendChart({ points }: { points: TrendPoint[] }) {
           let y0 = T + ph;
           return (
             <g key={p.week}>
-              <title>{`Week of ${p.week}: ${p.now} patch now, ${p.soon} patch soon, ${p.watch} watch`}</title>
+              <title>{`Week of ${p.week}: ${weekText(p)}`}</title>
               {stack.map((lv) => {
                 const h = (p[lv] / max) * ph;
                 if (h <= 0) return null;
@@ -140,7 +153,7 @@ export function TrendChart({ points }: { points: TrendPoint[] }) {
           .map((lv) => (
             <span key={lv}>
               <span className={`sw sw-${lv}`} aria-hidden="true" />
-              {levelLabel[lv].toLowerCase()}
+              {trendLabel[lv]}
             </span>
           ))}
         {n < 2 && <span>History builds up from today</span>}
