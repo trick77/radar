@@ -42,7 +42,7 @@ type Container struct {
 
 // Package is one installed package the agent found.
 type Package struct {
-	Ecosystem string `json:"ecosystem"` // advisory ecosystem as in component_package, e.g. "PyPI"
+	Ecosystem string `json:"ecosystem"` // advisory ecosystem as in component_package, e.g. "PyPI" or "Go"
 	Name      string `json:"name"`
 	Version   string `json:"version"`
 }

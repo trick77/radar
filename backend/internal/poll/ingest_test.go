@@ -479,11 +479,16 @@ func TestRealSources(t *testing.T) {
 	wpCore := source.PackageRef{Ecosystem: "WordPress", Name: "core"}
 	elementor := source.PackageRef{Ecosystem: "WordPress-plugin", Name: "elementor"}
 	moodle := source.PackageRef{Ecosystem: "Packagist", Name: "moodle/moodle"}
+	traefikPkg := source.PackageRef{Ecosystem: "Go", Name: "github.com/traefik/traefik/v3"}
 	for name, c := range map[string]call{
 		"pypi": {store.Product{ID: "litellm", Kind: "pypi", Repo: "BerriAI/litellm"},
 			[]Target{target("litellm", store.RoleSelf, nil, litellmPkg)}, time.Time{}, []string{SrcOSV, SrcGHSA}},
 		"jdk": {store.Product{ID: "java", Kind: "jdk"},
 			[]Target{target("java", store.RoleSelf, nil, corretto)}, time.Time{}, []string{SrcOpenJDK}},
+		"go": {store.Product{ID: "traefik", Kind: "go", Repo: "traefik/traefik"},
+			[]Target{target("traefik", store.RoleSelf, nil, traefikPkg)}, time.Time{}, []string{SrcGHSA}},
+		"go without repo": {store.Product{ID: "traefik", Kind: "go"},
+			[]Target{target("traefik", store.RoleSelf, nil, traefikPkg)}, time.Time{}, nil},
 		"php": {store.Product{ID: "php", Kind: "php"},
 			[]Target{target("php", store.RoleSelf, nil, php)}, time.Time{}, []string{SrcGHSA}},
 		"php nvd": {store.Product{ID: "php", Kind: "php"},

@@ -40,7 +40,8 @@ type Component struct {
 }
 
 // ComponentPackage is one name a component is known by in an advisory ecosystem: ("Maven",
-// "org.springframework:spring-core"), ("PyPI", "litellm"), ("JDK", "temurin-25").
+// "org.springframework:spring-core"), ("PyPI", "litellm"), ("JDK", "temurin-25"), ("Go",
+// "github.com/traefik/traefik/v3").
 //
 // Table: component_package
 type ComponentPackage struct {

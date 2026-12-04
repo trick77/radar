@@ -27,6 +27,7 @@ const (
 	KindPHP       Kind = "php"
 	KindPackagist Kind = "packagist" // needs Package ("vendor/name")
 	KindWordPress Kind = "wordpress" // Plugins optional (wordpress.org slugs)
+	KindGo        Kind = "go"        // needs Package (module path)
 )
 
 // DefaultDistribution is the JDK distribution a jdk product without one gets.
@@ -69,6 +70,9 @@ var (
 	idPattern        = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 	repoPattern      = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 	packagistPattern = regexp.MustCompile(`^[^/\s]+/[^/\s]+$`)
+	// goModulePattern is a Go module path: a host with a dot, then at least one more segment, e.g.
+	// "github.com/traefik/traefik/v3".
+	goModulePattern = regexp.MustCompile(`^[A-Za-z0-9_~-]+(?:\.[A-Za-z0-9_~-]+)+(?:/[A-Za-z0-9._~-]+)+$`)
 )
 
 // Load reads and checks path, then fills the defaults. Unknown keys are an error, so a typo cannot silently drop a
@@ -244,6 +248,11 @@ func checkKind(p Product, fault func(string, ...any)) {
 		allowed = map[string]bool{"package": true}
 		if !packagistPattern.MatchString(p.Package) {
 			fault("kind packagist needs package as vendor/name, got %q", p.Package)
+		}
+	case KindGo:
+		allowed = map[string]bool{"package": true}
+		if !goModulePattern.MatchString(p.Package) {
+			fault("kind go needs package as a module path, got %q", p.Package)
 		}
 	case KindJDK:
 		allowed = map[string]bool{"major": true, "distribution": true}

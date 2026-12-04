@@ -91,7 +91,7 @@ func TestNewestFirst(t *testing.T) {
 		t.Errorf("newestFirst = %v, want %v", got, want)
 	}
 	for kind, want := range map[string]vercmp.Scheme{"pypi": vercmp.PEP440, "maven-boot": vercmp.Maven,
-		"jdk": vercmp.JDK, "php": vercmp.Dotted, "wordpress": vercmp.Dotted} {
+		"jdk": vercmp.JDK, "php": vercmp.Dotted, "wordpress": vercmp.Dotted, "go": vercmp.Dotted} {
 		if got := schemeFor(kind); got != want {
 			t.Errorf("schemeFor(%s) = %s", kind, got)
 		}

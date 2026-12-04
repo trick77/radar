@@ -7,6 +7,7 @@
 #   php         the PHP interpreter itself.
 #   packagist   a PHP application or library from Packagist (Composer); needs package.
 #   wordpress   WordPress core, plus the wordpress.org plugins listed under plugins.
+#   go          a Go program; needs package (its module path, with the major suffix).
 #
 # running lists the versions actually in use, not the latest release: findings and alerts are matched against them.
 products:
@@ -14,9 +15,10 @@ products:
   - id: litellm
     # name: what the UI shows. Every kind.
     name: LiteLLM
-    # kind: how vulnerabilities and releases are looked up: pypi, maven-boot, jdk, php, packagist or wordpress.
+    # kind: how vulnerabilities and releases are looked up: pypi, maven-boot, jdk, php, packagist, wordpress or go.
     kind: pypi
-    # package: the PyPI project (pypi) or Composer vendor/name (packagist). Only those two kinds, both need it.
+    # package: the PyPI project (pypi), Composer vendor/name (packagist) or Go module path (go). Only those three
+    # kinds, all need it.
     package: litellm
     # repo: GitHub owner/name for release notes. Optional, every kind.
     repo: BerriAI/litellm
@@ -60,6 +62,13 @@ products:
     running: ["7.1.5"]
     # plugins: wordpress.org plugin slugs. wordpress only, optional.
     plugins: ["elementor"]
+
+  - id: traefik
+    name: Traefik
+    kind: go
+    package: github.com/traefik/traefik/v3
+    repo: traefik/traefik
+    images: ["**/traefik"]
 
 # intervals: poll interval per source as a Go duration, at least 1m. Optional.
 # intervals:

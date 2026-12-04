@@ -15,6 +15,11 @@ products:
     distribution: zulu
     icon: java
     images: ["**/eclipse-temurin", "docker.io/library/openjdk"]
+  - id: traefik
+    name: Traefik
+    kind: go
+    package: github.com/traefik/traefik/v3
+    images: ["**/traefik"]
 intervals:
   osv: 30m
   github: 1h

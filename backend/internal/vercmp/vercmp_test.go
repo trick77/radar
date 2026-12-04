@@ -317,12 +317,46 @@ func TestForEcosystem(t *testing.T) {
 		{"PHP", Dotted, true},
 		{"WordPress", Dotted, true},
 		{"WordPress-plugin", Dotted, true},
+		{"Go", Dotted, true},
 		{"npm", "", false},
 	}
 	for _, tt := range tests {
 		got, ok := ForEcosystem(tt.name)
 		if got != tt.want || ok != tt.ok {
 			t.Errorf("ForEcosystem(%q) = %q, %v; want %q, %v", tt.name, got, ok, tt.want, tt.ok)
+		}
+	}
+}
+
+func TestGoModuleVersions(t *testing.T) {
+	s, _ := ForEcosystem("Go")
+	for _, v := range []string{"v3.8.0", "3.8.0", "v3.8.0-rc.1"} {
+		if !Valid(s, v) {
+			t.Errorf("Valid(%q) = false", v)
+		}
+		if l, err := Line(s, v); err != nil || l != "3.8" {
+			t.Errorf("Line(%q) = %q, %v; want 3.8", v, l, err)
+		}
+	}
+	if c, err := Compare(s, "v3.8.0", "3.8.0"); err != nil || c != 0 {
+		t.Errorf("Compare(v3.8.0, 3.8.0) = %d, %v; want 0", c, err)
+	}
+	if c, err := Compare(s, "v3.8.0-rc.1", "3.8.0"); err != nil || c != -1 {
+		t.Errorf("Compare(v3.8.0-rc.1, 3.8.0) = %d, %v; want -1", c, err)
+	}
+	if c, err := Compare(s, "v3.8.0", "v3.7.9"); err != nil || c != 1 {
+		t.Errorf("Compare(v3.8.0, v3.7.9) = %d, %v; want 1", c, err)
+	}
+	if !Prerelease(s, "v3.8.0-rc.1") || Prerelease(s, "v3.8.0") {
+		t.Error("only v3.8.0-rc.1 is a pre-release")
+	}
+}
+
+func TestGoPseudoAndIncompatibleVersionsAreNotValid(t *testing.T) {
+	s, _ := ForEcosystem("Go")
+	for _, v := range []string{"v0.0.0-20240101120000-abcdef123456", "v2.0.0+incompatible"} {
+		if Valid(s, v) {
+			t.Errorf("Valid(%q) = true", v)
 		}
 	}
 }

@@ -37,6 +37,8 @@ func components(p watch.Product) []wantComponent {
 		return self("PyPI", p.Package)
 	case watch.KindPackagist:
 		return self("Packagist", p.Package)
+	case watch.KindGo:
+		return self("Go", p.Package)
 	case watch.KindJDK:
 		return self("JDK", fmt.Sprintf("%s-%d", p.Distribution, p.Major))
 	case watch.KindPHP:

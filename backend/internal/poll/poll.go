@@ -50,6 +50,8 @@ func releaseSource(kind string) string {
 		return "packagist"
 	case watch.KindWordPress:
 		return "wordpress.org"
+	case watch.KindGo:
+		return "goproxy"
 	}
 	return "releases"
 }
