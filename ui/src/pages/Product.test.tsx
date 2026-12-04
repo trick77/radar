@@ -98,6 +98,7 @@ function detail(over: Partial<ProductDetail> = {}): ProductDetail {
       }),
     ],
     versions: [],
+    versionVulns: {},
     trend: [{ week: "2026-11-30", now: 1, soon: 0, watch: 2 }],
     ...over,
   };

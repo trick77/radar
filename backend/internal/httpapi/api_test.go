@@ -198,20 +198,46 @@ func TestProduct(t *testing.T) {
 	if f := boot.Findings[0]; f.CleanIn != "6.2.3" || f.FixKnown == nil || *f.FixKnown != 1 {
 		t.Errorf("boot finding clean in %q, fix known %v", f.CleanIn, f.FixKnown)
 	}
-	vulnB := VulnRef{ID: "GHSA-XXXX-YYYY-ZZZZ", Summary: "Path traversal in spring-core", Severity: "high",
-		InRunning: true}
+	vulnB := VulnRef{ID: "GHSA-XXXX-YYYY-ZZZZ", Summary: "Path traversal in spring-core", Severity: "high"}
 	vulnC := VulnRef{ID: "PYSEC-2026-1", Summary: "Header leak", Severity: "medium"}
 	published := func(s string) *string { return &s }
 	wantVersions := []VersionRow{
 		{Version: "3.5.0", Line: "3.5", Published: published("2026-05-20T00:00:00Z"), Latest: true,
-			LatestInLine: true, Checked: true, Complete: true, Affected: []VulnRef{}, Unknown: []VulnRef{}},
+			LatestInLine: true, Checked: true, Complete: true, Affected: []string{}, Unknown: []string{}},
 		{Version: "3.4.2", Line: "3.4", Published: published("2026-02-10T00:00:00Z"), LatestInLine: true,
-			Checked: true, Complete: true, Affected: []VulnRef{vulnB}, Unknown: []VulnRef{vulnC}},
+			Checked: true, Complete: true, Affected: []string{vulnB.ID}, Unknown: []string{vulnC.ID}},
 		{Version: "3.4.1", Line: "3.4", Published: published("2026-01-10T00:00:00Z"), Running: true, Hosts: 1,
-			Checked: true, Affected: []VulnRef{vulnB}, Unknown: []VulnRef{}},
+			Checked: true, Affected: []string{vulnB.ID}, Unknown: []string{}},
 	}
 	if !reflect.DeepEqual(boot.Versions, wantVersions) {
 		t.Errorf("boot versions = %+v, want %+v", boot.Versions, wantVersions)
+	}
+	if want := map[string]VulnRef{vulnB.ID: vulnB, vulnC.ID: vulnC}; !reflect.DeepEqual(boot.VersionVulns, want) {
+		t.Errorf("boot version vulns = %+v, want %+v", boot.VersionVulns, want)
+	}
+
+	// The vuln all three rows list is sent once; GHSA-aaaa-bbbb-cccc was merged into CVE-2026-1111 and is in no
+	// row and not in the vulns.
+	_, err := fx.st.PutReleaseChecks(ctx, "boot", []store.ReleaseCheck{
+		{Component: "spring-boot", Version: "3.5.0", Affected: []string{vulnB.ID},
+			Unknown: []string{"GHSA-aaaa-bbbb-cccc"}, Complete: true, CheckedAt: now},
+		{Component: "spring-boot", Version: "3.4.2", Affected: []string{vulnB.ID}, Complete: true, CheckedAt: now},
+		{Component: "spring-boot", Version: "3.4.1", Affected: []string{vulnB.ID}, CheckedAt: now},
+	})
+	must(t, err)
+	var shared struct {
+		Versions     []VersionRow       `json:"versions"`
+		VersionVulns map[string]VulnRef `json:"versionVulns"`
+	}
+	fx.getJSON(t, "/api/v1/products/boot", &shared)
+	for _, v := range shared.Versions {
+		if !reflect.DeepEqual(v.Affected, []string{vulnB.ID}) || len(v.Unknown) != 0 {
+			t.Errorf("boot shared version = %+v", v)
+		}
+	}
+	if want := map[string]VulnRef{vulnB.ID: vulnB}; len(shared.Versions) != 3 ||
+		!reflect.DeepEqual(shared.VersionVulns, want) {
+		t.Errorf("boot shared versions = %+v, vulns %+v", shared.Versions, shared.VersionVulns)
 	}
 
 	var php ProductDetail
@@ -264,6 +290,9 @@ func TestProduct(t *testing.T) {
 	}
 	if !reflect.DeepEqual(versions, []string{"8.3.30", "8.1.2"}) {
 		t.Errorf("php versions = %v", versions)
+	}
+	if !strings.Contains(body, `"versionVulns":{}`) {
+		t.Errorf("php version vulns are not an empty object")
 	}
 	if f := raw.Resolved[0]; f["fixKnown"] != nil || !strings.Contains(body, `"fixKnown":null`) ||
 		f["cleanIn"] != "" {

@@ -220,23 +220,22 @@ type VulnRef struct {
 	ID       string `json:"id"`
 	Summary  string `json:"summary"`
 	Severity string `json:"severity"`
-	// InRunning is true when a running version's check lists the vuln too.
-	InRunning bool `json:"inRunning"`
 }
 
 // VersionRow is a checked or running version of the product's self component.
 type VersionRow struct {
-	Version      string    `json:"version"`
-	Line         string    `json:"line"`
-	Published    *string   `json:"published"`
-	Running      bool      `json:"running"`
-	Hosts        int       `json:"hosts"`
-	Latest       bool      `json:"latest"`
-	LatestInLine bool      `json:"latestInLine"`
-	Checked      bool      `json:"checked"`
-	Complete     bool      `json:"complete"`
-	Affected     []VulnRef `json:"affected"`
-	Unknown      []VulnRef `json:"unknown"`
+	Version      string  `json:"version"`
+	Line         string  `json:"line"`
+	Published    *string `json:"published"`
+	Running      bool    `json:"running"`
+	Hosts        int     `json:"hosts"`
+	Latest       bool    `json:"latest"`
+	LatestInLine bool    `json:"latestInLine"`
+	Checked      bool    `json:"checked"`
+	Complete     bool    `json:"complete"`
+	// Affected and Unknown are vuln ids, sorted; ProductDetail.VersionVulns holds each one's details.
+	Affected []string `json:"affected"`
+	Unknown  []string `json:"unknown"`
 }
 
 // ProductDetail is a product's page.
@@ -245,9 +244,11 @@ type ProductDetail struct {
 	Components []ComponentRow `json:"components"`
 	Lines      []LineRow      `json:"lines"`
 	Versions   []VersionRow   `json:"versions"`
-	Findings   []FindingRow   `json:"findings"`
-	Resolved   []FindingRow   `json:"resolved"`
-	Trend      []TrendPoint   `json:"trend"`
+	// VersionVulns holds every vuln id the version rows list, once.
+	VersionVulns map[string]VulnRef `json:"versionVulns"`
+	Findings     []FindingRow       `json:"findings"`
+	Resolved     []FindingRow       `json:"resolved"`
+	Trend        []TrendPoint       `json:"trend"`
 }
 
 // RangeRow is an affected version range.
@@ -883,27 +884,23 @@ func (r *reader) lineRows(p store.Product) ([]LineRow, error) {
 }
 
 // versionRows builds one row per checked version of the self component and one unchecked row per running version
-// without a check, newest first, the unparsable ones last. A vuln id that no longer names a vuln of its own (it was
-// merged into another) is left out.
-func (r *reader) versionRows(p store.Product) ([]VersionRow, error) {
+// without a check, newest first, the unparsable ones last, and the vulns those rows list, by id, so a vuln that
+// many versions share is sent once. A vuln id that no longer names a vuln of its own (it was merged into another)
+// is left out of both.
+func (r *reader) versionRows(p store.Product) ([]VersionRow, map[string]VulnRef, error) {
 	pf, err := r.productFacts(p)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	hosts := map[string]int{}
-	inRunning := map[string]bool{}
 	versions := make([]string, 0, len(pf.checks)+len(pf.running))
 	for v := range pf.checks {
 		versions = append(versions, v)
 	}
 	for _, rv := range pf.running {
 		hosts[rv.Version] = rv.Hosts
-		c, ok := pf.checks[rv.Version]
-		if !ok {
+		if _, ok := pf.checks[rv.Version]; !ok {
 			versions = append(versions, rv.Version)
-		}
-		for _, id := range slices.Concat(c.Affected, c.Unknown) {
-			inRunning[id] = true
 		}
 	}
 	var ids []string
@@ -914,16 +911,18 @@ func (r *reader) versionRows(p store.Product) ([]VersionRow, error) {
 	slices.Sort(ids)
 	vulns, err := r.st.VulnsByID(r.ctx, slices.Compact(ids))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	refs := func(ids []string) []VulnRef {
-		out := []VulnRef{}
+	refs := map[string]VulnRef{}
+	known := func(ids []string) []string {
+		out := []string{}
 		for _, id := range ids {
 			if v, ok := vulns[id]; ok {
-				out = append(out, VulnRef{ID: id, Summary: v.Summary, Severity: v.Severity.String(),
-					InRunning: inRunning[id]})
+				out = append(out, id)
+				refs[id] = VulnRef{ID: id, Summary: v.Summary, Severity: v.Severity.String()}
 			}
 		}
+		slices.Sort(out)
 		return out
 	}
 	latest := pf.latest("")
@@ -934,10 +933,10 @@ func (r *reader) versionRows(p store.Product) ([]VersionRow, error) {
 		c, checked := pf.checks[v]
 		row := VersionRow{Version: v, Line: line, Running: running, Hosts: hosts[v], Latest: v == latest,
 			LatestInLine: line != "" && v == pf.latest(line), Checked: checked, Complete: c.Complete,
-			Published: tsOrNull(pf.published[v]), Affected: refs(c.Affected), Unknown: refs(c.Unknown)}
+			Published: tsOrNull(pf.published[v]), Affected: known(c.Affected), Unknown: known(c.Unknown)}
 		out = append(out, row)
 	}
-	return out, nil
+	return out, refs, nil
 }
 
 // trend reads the snapshots of one product, or of all with productID "", as a trend.

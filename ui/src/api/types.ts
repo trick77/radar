@@ -146,13 +146,11 @@ export type LineRow = {
   running: boolean;
 };
 
-// VulnRef is a vuln a checked version is affected by or might be; inRunning is
-// true when a running version's check lists it too.
+// VulnRef is a vuln a checked version is affected by or might be.
 export type VulnRef = {
   id: string;
   summary: string;
   severity: string;
-  inRunning: boolean;
 };
 
 // VersionRow is a checked or running version of the product's self component.
@@ -166,8 +164,9 @@ export type VersionRow = {
   latestInLine: boolean;
   checked: boolean;
   complete: boolean;
-  affected: VulnRef[];
-  unknown: VulnRef[];
+  // affected and unknown are vuln ids, sorted; versionVulns holds their details.
+  affected: string[];
+  unknown: string[];
 };
 
 export type ProductDetail = {
@@ -175,6 +174,8 @@ export type ProductDetail = {
   components: ComponentRow[];
   lines: LineRow[];
   versions: VersionRow[];
+  // versionVulns holds every vuln id the version rows list, once.
+  versionVulns: Record<string, VulnRef>;
   findings: FindingRow[];
   resolved: FindingRow[];
   trend: TrendPoint[];
