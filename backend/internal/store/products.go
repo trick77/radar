@@ -252,8 +252,8 @@ func syncRunning(ctx context.Context, tx *sql.Tx, productID string, versions []s
 
 // Products lists every product in watchlist order.
 func (s *Store) Products(ctx context.Context) ([]Product, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, kind, eol, cpes, repo, icon, note, position, first_seen,
-		baseline_at FROM product ORDER BY position`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, kind, eol, cpes, nvd_cpes, repo, icon, note, position,
+		first_seen, baseline_at FROM product ORDER BY position`)
 	if err != nil {
 		return nil, err
 	}
@@ -263,15 +263,19 @@ func (s *Store) Products(ctx context.Context) ([]Product, error) {
 		var (
 			p         Product
 			cpes      string
+			nvdCPEs   string
 			firstSeen int64
 			baseline  sql.NullInt64
 		)
-		if err := rows.Scan(&p.ID, &p.Name, &p.Kind, &p.EOL, &cpes, &p.Repo, &p.Icon, &p.Note, &p.Position, &firstSeen,
-			&baseline); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Kind, &p.EOL, &cpes, &nvdCPEs, &p.Repo, &p.Icon, &p.Note, &p.Position,
+			&firstSeen, &baseline); err != nil {
 			return nil, err
 		}
 		if f := strings.Fields(cpes); len(f) > 0 {
 			p.CPEs = f
+		}
+		if f := strings.Fields(nvdCPEs); len(f) > 0 {
+			p.NVDCPEs = f
 		}
 		p.FirstSeen = time.Unix(firstSeen, 0).UTC()
 		if baseline.Valid {
@@ -281,6 +285,15 @@ func (s *Store) Products(ctx context.Context) ([]Product, error) {
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+// SetNVDCPEs records the CPE set NVD returned every CVE of for a product (stored sorted; nil clears it). An unknown
+// product is not an error: it left the watchlist meanwhile.
+func (s *Store) SetNVDCPEs(ctx context.Context, productID string, cpes []string) error {
+	sorted := slices.Sorted(slices.Values(cpes))
+	_, err := s.db.ExecContext(ctx, `UPDATE product SET nvd_cpes = ? WHERE id = ?`, strings.Join(sorted, " "),
+		productID)
+	return err
 }
 
 // Components lists a product's components by name.

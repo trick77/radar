@@ -111,7 +111,8 @@ func NewMapper(wl watch.Watchlist) *Mapper {
 // matches a product, and then has no tag. The first product in watchlist order with a matching pattern wins; a jdk or
 // go product matches only when the image's major (the tag's leading number, else the label's, else that of the
 // product's version variable) is one of its own or unknown. env holds the image variables the agent reported; a
-// product with a version_env reads its version there when tag and label give none.
+// product with a version_env takes its version from that variable first, then from tag and label; a variable whose
+// major is not one of the product's gives no version.
 func (m *Mapper) Image(image string, repoDigests []string, label string, env map[string]string) Assignment {
 	a, _ := m.ImageDigest(image, repoDigests, label, env)
 	return a
@@ -141,41 +142,75 @@ func (m *Mapper) ImageDigest(image string, repoDigests []string, label string, e
 func (m *Mapper) assign(ref Ref, label string, env map[string]string) Assignment {
 	repo := strings.Split(ref.Repository(), "/")
 	refMajor, refHasMajor := leadingMajor(ref.Tag, label)
+	// The variable the operator named decides first: a product whose variable gives a version of one of its majors
+	// takes the image whatever its tag or label say, wherever it stands in the watchlist.
 	for _, p := range m.products {
-		major, hasMajor := refMajor, refHasMajor
-		if !hasMajor && p.versionEnv != "" {
-			major, hasMajor = leadingMajor(env[p.versionEnv], "")
+		if envV, _, _ := p.envVersion(env); envV != "" && p.matches(repo) {
+			return Assignment{ProductID: p.id, Version: envV, Source: SourceEnv}
 		}
-		if p.majors != nil && hasMajor && !slices.Contains(p.majors, major) {
+	}
+	for _, p := range m.products {
+		envV, envMajor, envHasMajor := p.envVersion(env)
+		switch {
+		case envV != "":
+			// Its pattern did not match above.
+			continue
+		case refHasMajor && !p.fits(refMajor):
+			continue
+		case !refHasMajor && envHasMajor && !p.fits(envMajor):
+			// A variable of another major gives no version, but still names the image's major.
 			continue
 		}
-		for _, pat := range p.patterns {
-			if !matchSegments(pat, repo) {
-				continue
-			}
-			a := Assignment{ProductID: p.id}
-			if p.hasSch {
-				a.Version, a.Source = p.imageVersion(ref.Tag, label, env)
-			}
-			return a
+		if !p.matches(repo) {
+			continue
 		}
+		a := Assignment{ProductID: p.id}
+		if p.hasSch {
+			a.Version, a.Source = p.imageVersion(ref.Tag, label)
+		}
+		return a
 	}
 	return Assignment{}
 }
 
-// imageVersion is an image's version and where it came from: the tag, else the label (as Version), else the
-// product's version variable under the same rule; "", "" when none gives one.
-func (p product) imageVersion(tag, label string, env map[string]string) (version, source string) {
+// matches reports whether one of the product's patterns matches the repository segments.
+func (p product) matches(repo []string) bool {
+	for _, pat := range p.patterns {
+		if matchSegments(pat, repo) {
+			return true
+		}
+	}
+	return false
+}
+
+// fits reports whether major is one the product's images may have (any for a product without majors).
+func (p product) fits(major int) bool { return p.majors == nil || slices.Contains(p.majors, major) }
+
+// envVersion reads the product's version variable from env under the scheme's rule (as versionFrom): the version,
+// "" when the product names no variable, the image does not report it, its value gives no version, or that version's
+// major is not one of the product's. major is the value's leading major, hasMajor false when there is none.
+func (p product) envVersion(env map[string]string) (version string, major int, hasMajor bool) {
+	if p.versionEnv == "" || env[p.versionEnv] == "" {
+		return "", 0, false
+	}
+	raw := env[p.versionEnv]
+	major, hasMajor = leadingMajor(raw, "")
+	version = versionFrom(p.scheme, raw)
+	if version != "" && hasMajor && !p.fits(major) {
+		version = ""
+	}
+	return version, major, hasMajor
+}
+
+// imageVersion is an image's version from its tag, else its label (as Version), and where it came from; "", "" when
+// neither gives one. The product's version variable comes before both (assign): the operator named it, and a date tag
+// or a base image's inherited label would otherwise win.
+func (p product) imageVersion(tag, label string) (version, source string) {
 	if v := versionFrom(p.scheme, tag); v != "" {
 		return v, SourceTag
 	}
 	if v := versionFrom(p.scheme, label); v != "" {
 		return v, SourceLabel
-	}
-	if p.versionEnv != "" {
-		if v := versionFrom(p.scheme, env[p.versionEnv]); v != "" {
-			return v, SourceEnv
-		}
 	}
 	return "", ""
 }

@@ -42,6 +42,8 @@ type Sources struct {
 	GitHubURL    string // https://api.github.com
 	// GitHubToken authenticates the GitHub requests; "" = unauthenticated.
 	GitHubToken string
+	// GitHubCache keeps the releases of each repo between calls (ETag); nil = every call reads every page.
+	GitHubCache *GitHubCache
 }
 
 // base returns u without a trailing slash, or def when u is empty.

@@ -20,6 +20,9 @@ type Product struct {
 	// CPEs are the NVD vendor:product pairs the watchlist names (kind github), nil when none are given; stored
 	// space-separated.
 	CPEs []string
+	// NVDCPEs is the CPE set NVD last returned every CVE of (sorted), nil before the first full fetch; a set differing
+	// from CPEs is fetched in full again. Stored space-separated; the watchlist sync leaves it alone.
+	NVDCPEs []string
 	// Repo is the GitHub owner/name, empty when none is given.
 	Repo string
 	Icon string

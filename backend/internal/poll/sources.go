@@ -248,7 +248,8 @@ func NewSources(c *source.Client, cfg SourceConfig) Sources {
 		wpvuln:  wpvuln.Client{HTTP: c, BaseURL: cfg.WPVulnURL},
 		rel: release.Sources{Client: c, PyPIURL: cfg.PyPIURL, MavenURL: cfg.MavenURL, PHPURL: cfg.PHPURL,
 			PackagistURL: cfg.PackagistURL, WordPressURL: cfg.WordPressURL, AdoptiumURL: cfg.AdoptiumURL,
-			EOLURL: cfg.EOLURL, GoProxyURL: cfg.GoProxyURL, GitHubURL: cfg.GitHubURL, GitHubToken: cfg.GitHubToken},
+			EOLURL: cfg.EOLURL, GoProxyURL: cfg.GoProxyURL, GitHubURL: cfg.GitHubURL, GitHubToken: cfg.GitHubToken,
+			GitHubCache: &release.GitHubCache{}},
 		sig: signal.Feeds{HTTP: c, KEVURL: cfg.KEVURL, EPSSURL: cfg.EPSSURL, NucleiURL: cfg.NucleiURL,
 			RedHatURL: cfg.RedHatURL},
 		maven:    cfg.MavenURL,
@@ -333,7 +334,11 @@ func (s *realSources) Advisories(ctx context.Context, p store.Product, comps []T
 			if span := to.Sub(since); span > nvdFirstBack && span <= nvdFirstBack+24*time.Hour {
 				since = to.Add(-nvdFirstBack)
 			}
-			as, err := s.nvdAll(ctx, cpes, selfPkg, since, to)
+			fetch := func(cpe string) ([]source.Advisory, error) { return s.nvd.Modified(ctx, cpe, selfPkg, since, to) }
+			if nvdFull(p) {
+				fetch = func(cpe string) ([]source.Advisory, error) { return s.nvd.All(ctx, cpe, selfPkg) }
+			}
+			as, err := nvdAll(cpes, fetch)
 			c.add(SrcNVD, as, s.scrub(err))
 		}
 		return c.result()
@@ -395,15 +400,22 @@ func (s *realSources) Advisories(ctx context.Context, p store.Product, comps []T
 	return c.result()
 }
 
-// nvdAll asks NVD for each CPE in turn (the client paces every request) and merges the answers: a CVE several CPEs
-// return is one advisory whose affected entries are those of all of them. The first failure ends the fetch: the
-// source failed this pass either way, and further requests would only spend the rate limit.
-func (s *realSources) nvdAll(ctx context.Context, cpes []string, pkg source.PackageRef, from,
-	to time.Time) ([]source.Advisory, error) {
+// nvdFull reports whether a github product's NVD fetch must return every CVE of its CPEs rather than those modified
+// since the cursor: NVD may be its only advisory source, and its CPE set was never fetched in full or changed since
+// (NVDCPEs). jdk and php keep the 120-day first window.
+func nvdFull(p store.Product) bool {
+	return p.Kind == string(watch.KindGitHub) && len(p.CPEs) > 0 &&
+		!slices.Equal(slices.Sorted(slices.Values(p.CPEs)), p.NVDCPEs)
+}
+
+// nvdAll asks NVD for each CPE in turn through fetch (the client paces every request) and merges the answers: a CVE
+// several CPEs return is one advisory whose affected entries are those of all of them. The first failure ends the
+// fetch: the source failed this pass either way, and further requests would only spend the rate limit.
+func nvdAll(cpes []string, fetch func(cpe string) ([]source.Advisory, error)) ([]source.Advisory, error) {
 	var out []source.Advisory
 	seen := map[string]int{}
 	for _, cpe := range cpes {
-		as, err := s.nvd.Modified(ctx, cpe, pkg, from, to)
+		as, err := fetch(cpe)
 		if err != nil {
 			return nil, err
 		}

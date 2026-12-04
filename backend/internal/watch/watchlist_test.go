@@ -189,6 +189,9 @@ func TestValidate_faults(t *testing.T) {
 			`version_env: want an image variable ending in _VERSION, got "php_version"`},
 		{"version_env without the suffix", ok(func(p *Product) { p.VersionEnv, p.Images = "PHP", []string{"**/php"} }),
 			`version_env: want an image variable ending in _VERSION, got "PHP"`},
+		{"version_env too long", ok(func(p *Product) {
+			p.VersionEnv, p.Images = strings.Repeat("A", 57)+"_VERSION", []string{"**/php"}
+		}), "version_env: at most 64 characters"},
 		{"version_env on maven-boot", Watchlist{Products: []Product{{ID: "boot", Name: "Boot", Kind: KindMavenBoot,
 			Components: DefaultBootComponents(), VersionEnv: "BOOT_VERSION"}}},
 			"version_env does not belong to kind maven-boot"},

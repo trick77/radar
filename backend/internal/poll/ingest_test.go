@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -64,6 +65,132 @@ func TestBootFailure(t *testing.T) {
 	e.run(t, e.p.PassFast)
 	if cvs, err := e.st.ComponentVersions(ctx, "spring"); err != nil || len(cvs) != 1 {
 		t.Errorf("component versions = %+v %v", cvs, err)
+	}
+}
+
+// A github product's CPE set is first fetched in full (every CVE, no lastMod window), then incrementally; a changed
+// set is fetched in full again even once baselined; a failed full fetch leaves the marker unset and is retried.
+func TestNVDGitHubBackfill(t *testing.T) {
+	var (
+		mu   sync.Mutex
+		reqs []url.Values
+		fail bool
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/nvd/rest/json/cves/2.0" {
+			http.NotFound(w, r)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		reqs = append(reqs, r.URL.Query())
+		if fail {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"resultsPerPage":1,"startIndex":0,"totalResults":1,"format":"NVD_CVE",
+			"version":"2.0","vulnerabilities":[%s]}`,
+			nvdRecord("CVE-2020-1001", "cpe:2.3:a:f5:nginx:*:*:*:*:*:*:*:*", "1.19.0"))
+	}))
+	defer srv.Close()
+	nginx := watch.Product{ID: "nginx", Name: "nginx", Kind: watch.KindGitHub, Repo: "nginx/nginx",
+		CPEs: []string{"f5:nginx"}}
+	e := newEnv(t, nginx)
+	cfg := realConfig(srv.URL)
+	cfg.Now = e.clk.Now // the NVD window ends at the poller's now, past the stored cursor
+	e.p = New(Options{Store: e.st, Sources: NewSources(nil, cfg), Now: e.clk.Now})
+	// asked returns the CPE of each NVD request since the last call and whether it had a lastMod window.
+	asked := func() (cpes []string, windowed []bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, q := range reqs {
+			cpes = append(cpes, q.Get("virtualMatchString"))
+			windowed = append(windowed, q.Has("lastModStartDate"))
+		}
+		reqs = nil
+		return cpes, windowed
+	}
+	marker := func() []string { return e.product(t, "nginx").NVDCPEs }
+
+	e.run(t, e.p.PassSlow)
+	if cpes, windowed := asked(); !slices.Equal(cpes, []string{"cpe:2.3:a:f5:nginx"}) || windowed[0] {
+		t.Errorf("first pass asked %v windowed %v, want one full fetch", cpes, windowed)
+	}
+	if got := marker(); !slices.Equal(got, []string{"f5:nginx"}) {
+		t.Errorf("marker = %v", got)
+	}
+
+	e.run(t, e.p.PassSlow)
+	if cpes, windowed := asked(); len(cpes) != 1 || !windowed[0] {
+		t.Errorf("second pass asked %v windowed %v, want one incremental fetch", cpes, windowed)
+	}
+
+	// A changed set is fetched in full again, baselined or not.
+	if err := e.st.SetBaseline(ctx, "nginx", e.clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	nginx.CPEs = []string{"f5:nginx", "f5:nginx_open_source"}
+	e.sync(t, nginx)
+	mu.Lock()
+	fail = true
+	mu.Unlock()
+	e.run(t, e.p.PassSlow)
+	if cpes, windowed := asked(); len(cpes) != 1 || windowed[0] {
+		t.Errorf("failing pass asked %v windowed %v, want one full fetch ending at the failure", cpes, windowed)
+	}
+	if got := marker(); !slices.Equal(got, []string{"f5:nginx"}) {
+		t.Errorf("marker after a failed full fetch = %v, want the old set", got)
+	}
+	mu.Lock()
+	fail = false
+	mu.Unlock()
+	e.run(t, e.p.PassSlow)
+	cpes, windowed := asked()
+	if !slices.Equal(cpes, []string{"cpe:2.3:a:f5:nginx", "cpe:2.3:a:f5:nginx_open_source"}) ||
+		slices.Contains(windowed, true) {
+		t.Errorf("retry asked %v windowed %v, want both in full", cpes, windowed)
+	}
+	if got := marker(); !slices.Equal(got, []string{"f5:nginx", "f5:nginx_open_source"}) {
+		t.Errorf("marker = %v", got)
+	}
+	e.run(t, e.p.PassSlow)
+	if _, windowed := asked(); len(windowed) != 2 || !windowed[0] || !windowed[1] {
+		t.Errorf("after the retry windowed %v, want incremental", windowed)
+	}
+
+	// Removing the cpes forgets the full fetch; adding them back fetches in full again.
+	nginx.CPEs = nil
+	e.sync(t, nginx)
+	e.run(t, e.p.PassSlow)
+	if cpes, _ := asked(); len(cpes) != 0 || marker() != nil {
+		t.Errorf("without cpes asked %v, marker %v", cpes, marker())
+	}
+	nginx.CPEs = []string{"f5:nginx"}
+	e.sync(t, nginx)
+	e.run(t, e.p.PassSlow)
+	if _, windowed := asked(); len(windowed) != 1 || windowed[0] {
+		t.Errorf("cpes back: windowed %v, want a full fetch", windowed)
+	}
+}
+
+// jdk and php keep the windowed first fetch.
+func TestNVDFullOnlyForGitHub(t *testing.T) {
+	for _, p := range []store.Product{
+		{Kind: "php"}, {Kind: "jdk"}, {Kind: "github"},
+		{Kind: "github", CPEs: []string{"b:b", "a:a"}, NVDCPEs: []string{"a:a", "b:b"}},
+	} {
+		if nvdFull(p) {
+			t.Errorf("nvdFull(%+v) = true", p)
+		}
+	}
+	for _, p := range []store.Product{
+		{Kind: "github", CPEs: []string{"a:a"}},
+		{Kind: "github", CPEs: []string{"a:a", "b:b"}, NVDCPEs: []string{"a:a"}},
+		{Kind: "github", CPEs: []string{"a:a"}, NVDCPEs: []string{"b:b"}},
+	} {
+		if !nvdFull(p) {
+			t.Errorf("nvdFull(%+v) = false", p)
+		}
 	}
 }
 

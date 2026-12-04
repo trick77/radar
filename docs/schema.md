@@ -348,6 +348,7 @@ Go types:
 | `baseline_at` | INTEGER | yes |  |  |
 | `eol` | TEXT | no | `''` |  |
 | `cpes` | TEXT | no | `''` |  |
+| `nvd_cpes` | TEXT | no | `''` |  |
 
 ## release
 
@@ -681,6 +682,7 @@ erDiagram
         INTEGER baseline_at
         TEXT eol
         TEXT cpes
+        TEXT nvd_cpes
     }
     release {
         TEXT product_id PK, FK
