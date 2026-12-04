@@ -1,5 +1,7 @@
 // What Radar knows about the vulnerabilities of a version to upgrade to.
 import type { CheckScope, FindingRow, TargetCheck } from "../api/types";
+import { sep } from "../router";
+import { findingAction } from "./LevelBadge";
 
 // knownCount says "1 known vulnerability" or "3 known vulnerabilities".
 export function knownCount(n: number): string {
@@ -59,10 +61,21 @@ export function upgradeFor(
   };
 }
 
-// UpgradeCell is the upgrade of a finding in a table cell.
+// UpgradeCell is the upgrade of a finding in a table cell. A fix only in a
+// prerelease is no upgrade target: it is named, small, after the note.
 export function UpgradeCell({ f }: { f: FindingRow }) {
   if (!f.fixedIn)
     return <span className="font-sans text-muted">no fix yet</span>;
+  if (findingAction(f) === "nofix")
+    return (
+      <>
+        <span className="font-sans text-muted">no stable fix yet</span>
+        <span className="text-faint text-[0.85em]">
+          {sep}
+          {f.fixedIn}
+        </span>
+      </>
+    );
   const u = upgradeFor(f.fixedIn, f.cleanIn, f.fixKnown);
   return (
     <>

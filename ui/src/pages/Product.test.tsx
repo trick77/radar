@@ -2,7 +2,14 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 
 import { getProduct } from "../api/client";
 import type { ProductDetail } from "../api/types";
-import { finding, hoursAgo, product, running } from "../test/fixtures";
+import {
+  bazarr,
+  bazarrFinding,
+  finding,
+  hoursAgo,
+  product,
+  running,
+} from "../test/fixtures";
 import { ProductPage } from "./Product";
 
 vi.mock("../api/client", () => ({
@@ -31,7 +38,7 @@ function detail(over: Partial<ProductDetail> = {}): ProductDetail {
           behind: true,
         }),
       ],
-      counts: { now: 1, soon: 0, watch: 2 },
+      counts: { now: 1, soon: 0, nofix: 0, watch: 2 },
     }),
     components: [
       {
@@ -39,14 +46,14 @@ function detail(over: Partial<ProductDetail> = {}): ProductDetail {
         role: "self",
         packages: ["org.springframework.boot:spring-boot"],
         versions: [{ running: "3.4.0", version: "3.4.0" }],
-        counts: { now: 0, soon: 0, watch: 1 },
+        counts: { now: 0, soon: 0, nofix: 0, watch: 1 },
       },
       {
         name: "tomcat",
         role: "managed",
         packages: ["org.apache.tomcat.embed:tomcat-embed-core"],
         versions: [{ running: "3.4.0", version: "10.1.33" }],
-        counts: { now: 1, soon: 0, watch: 1 },
+        counts: { now: 1, soon: 0, nofix: 0, watch: 1 },
       },
     ],
     lines: [
@@ -177,7 +184,7 @@ test("one component, several running versions, nothing open", async () => {
           { running: "8.3.30", version: "8.3.30" },
           { running: "8.4.1", version: "8.4.1" },
         ],
-        counts: { now: 0, soon: 0, watch: 0 },
+        counts: { now: 0, soon: 0, nofix: 0, watch: 0 },
       },
     ],
     findings: [],
@@ -212,6 +219,55 @@ test("one component, several running versions, nothing open", async () => {
   ).toBeInTheDocument();
   expect(screen.getByText("No release lines known yet.")).toBeInTheDocument();
   expect(screen.getByText("Nothing resolved yet.")).toBeInTheDocument();
+});
+
+test("a fix only in a prerelease: no fix yet, no upgrade arrow", async () => {
+  const d = detail({
+    product: bazarr(),
+    components: [
+      {
+        name: "bazarr",
+        role: "self",
+        packages: [],
+        versions: [{ running: "1.6.2", version: "1.6.2" }],
+        counts: { now: 0, soon: 0, nofix: 1, watch: 2 },
+      },
+      {
+        name: "flask",
+        role: "managed",
+        packages: ["flask"],
+        versions: [{ running: "1.6.2", version: "3.1.0" }],
+        counts: { now: 0, soon: 0, nofix: 0, watch: 0 },
+      },
+    ],
+    findings: [bazarrFinding()],
+    resolved: [],
+  });
+  getProductMock.mockResolvedValue(d);
+  render(<ProductPage id="bazarr" />);
+  expect(
+    await screen.findByText("No fix yet", { selector: ".phead-side .do" }),
+  ).toHaveClass("do-nofix");
+  const side = document.querySelector(".phead-side")!;
+  expect(side).toHaveTextContent("0patch now0patch soon1no fix yet2watch");
+  expect(within(side as HTMLElement).queryByText("Patch now")).toBeNull();
+
+  // Components count it on its own as well.
+  const heads = screen
+    .getAllByRole("columnheader")
+    .map((h) => h.textContent)
+    .filter((t) => /Patch|No fix|Watch/.test(t ?? ""));
+  expect(heads).toEqual(["Patch now", "Patch soon", "No fix yet", "Watch"]);
+  const self = screen.getByText("the product itself").closest("tr")!;
+  expect(
+    within(self).getByText("1", { selector: ".cnt" }).closest("td"),
+  ).toHaveAttribute("data-label", "No fix yet");
+
+  // The finding names the prerelease, not as an upgrade.
+  expect(screen.getByText("no stable fix yet").closest("td")).toHaveTextContent(
+    "no stable fix yet · 1.6.3-beta.11",
+  );
+  expect(screen.queryByText(/→ 1\.6\.3-beta\.11/)).toBeNull();
 });
 
 test("header action before and after the first scan", async () => {

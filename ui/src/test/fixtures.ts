@@ -43,7 +43,7 @@ export function product(over: Partial<ProductRow> = {}): ProductRow {
     running: [running()],
     latest: "8.6.0",
     latestAt: null,
-    counts: { now: 1, soon: 2, watch: 0 },
+    counts: { now: 1, soon: 2, nofix: 0, watch: 0 },
     level: "now",
     newest: {
       vulnId: "CVE-2026-1",
@@ -56,6 +56,55 @@ export function product(over: Partial<ProductRow> = {}): ProductRow {
     checkScope: "full",
     ...over,
   };
+}
+
+// bazarr runs the latest stable release; its critical is fixed only in a
+// beta, so there is nothing to patch to yet.
+export function bazarr(over: Partial<ProductRow> = {}): ProductRow {
+  return product({
+    id: "bazarr",
+    name: "Bazarr",
+    kind: "github",
+    note: "subtitles",
+    running: [
+      running({
+        version: "1.6.2",
+        line: "1.6",
+        latestInLine: "1.6.2",
+        latest: "1.6.2",
+        behind: false,
+      }),
+    ],
+    latest: "1.6.2",
+    counts: { now: 0, soon: 0, nofix: 1, watch: 2 },
+    level: "nofix",
+    newest: {
+      vulnId: "CVE-2026-7",
+      summary: "Path traversal in subtitle upload",
+      level: "nofix",
+      firstSeen: hoursAgo(30),
+    },
+    ...over,
+  });
+}
+
+// bazarrFinding is Bazarr's critical: patch now by its level, fixed only in a
+// prerelease.
+export function bazarrFinding(over: Partial<FindingRow> = {}): FindingRow {
+  return finding({
+    id: 7,
+    vulnId: "CVE-2026-7",
+    summary: "Path traversal in subtitle upload",
+    productId: "bazarr",
+    productName: "Bazarr",
+    component: "bazarr",
+    version: "1.6.2",
+    running: "1.6.2",
+    fixedIn: "1.6.3-beta.11",
+    level: "now",
+    action: "nofix",
+    ...over,
+  });
 }
 
 export function finding(over: Partial<FindingRow> = {}): FindingRow {
@@ -73,6 +122,7 @@ export function finding(over: Partial<FindingRow> = {}): FindingRow {
     cleanIn: "",
     fixKnown: null,
     level: "now",
+    action: "now",
     triggers: ["kev"],
     signals: {
       severity: "critical",
@@ -95,7 +145,7 @@ export function overview(over: Partial<Overview> = {}): Overview {
   return {
     generatedAt: hoursAgo(0.11),
     version: "dev",
-    counts: { now: 1, soon: 2, watch: 0 },
+    counts: { now: 1, soon: 2, nofix: 0, watch: 0 },
     products: [product()],
     trend: [{ week: "2026-11-30", now: 1, soon: 2, watch: 0 }],
     activity: [

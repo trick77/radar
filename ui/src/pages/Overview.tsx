@@ -2,6 +2,7 @@
 import type { MouseEvent } from "react";
 
 import type {
+  Action,
   ActivityRow,
   Overview as OverviewData,
   ProductRow,
@@ -13,9 +14,10 @@ import { Empty, SkeletonRows } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
 import {
   ActionBadge,
+  actions,
   countsKnown,
+  isLevel,
   levelLabel,
-  levels,
 } from "../components/LevelBadge";
 import { ProductIcon } from "../components/ProductIcon";
 import { formatDate, RelTime } from "../components/RelTime";
@@ -64,6 +66,8 @@ function Running({ rows }: { rows: RunningRow[] }) {
 
 function Latest({ p }: { p: ProductRow }) {
   if (!p.latest) return <span className="text-faint">{"—"}</span>;
+  // Running the latest says nothing here: open findings may still need it
+  // patched, so only being behind is worth a line.
   const behind = p.running.some((r) => r.behind);
   // Only a latest with known vulnerabilities is worth a line here.
   const known =
@@ -73,11 +77,7 @@ function Latest({ p }: { p: ProductRow }) {
   return (
     <>
       <span className="ver">{p.latest}</span>
-      {p.running.length > 0 && (
-        <span className={`l2${behind ? " warn-t upd" : ""}`}>
-          {behind ? "update available" : "up to date"}
-        </span>
-      )}
+      {behind && <span className="l2 warn-t upd">update available</span>}
       {known && (
         <span className="l2 warn-t whitespace-normal">{known.text}</span>
       )}
@@ -126,7 +126,7 @@ function ProductRowView({ p }: { p: ProductRow }) {
         <ActionBadge level={p.level} baselined={p.baselined} />
       </Cell>
       {countsKnown(p) ? (
-        levels.map((lv) => (
+        actions.map((lv) => (
           <Cell key={lv} className="num" label={levelLabel[lv]}>
             <Count n={p.counts[lv]} level={lv} />
           </Cell>
@@ -134,7 +134,7 @@ function ProductRowView({ p }: { p: ProductRow }) {
       ) : (
         // In the first scan with nothing found yet the zeros are not known;
         // the Action cell says the scan is running.
-        <Cell colSpan={3} className="num" label="Open">
+        <Cell colSpan={actions.length} className="num" label="Open">
           <span className="text-faint">{"—"}</span>
         </Cell>
       )}
@@ -172,7 +172,7 @@ function Products({ data }: { data: OverviewData | undefined }) {
             <th>Running</th>
             <th>Latest</th>
             <th>Action</th>
-            {levels.map((lv) => (
+            {actions.map((lv) => (
               <th key={lv} className="num">
                 {levelLabel[lv]}
               </th>
@@ -186,7 +186,7 @@ function Products({ data }: { data: OverviewData | undefined }) {
               <ProductRowView key={p.id} p={p} />
             ))
           ) : (
-            <SkeletonRows cols={8} />
+            <SkeletonRows cols={9} />
           )}
         </tbody>
       </table>
@@ -303,19 +303,21 @@ function SourceItem({ s }: { s: SourceRow }) {
 export function OverviewPage({ state }: { state: ApiState<OverviewData> }) {
   usePageTitle();
   const { data, error, reload } = state;
-  const productsWith = (lv: "now" | "soon" | "watch") =>
+  const productsWith = (lv: Action) =>
     data ? data.products.filter((p) => p.counts[lv] > 0).length : 0;
 
   return (
     <>
       {error && <ErrorNote error={error} onRetry={reload} stale={!!data} />}
       <div className="tiles">
-        {levels.map((lv) => {
+        {actions.map((lv) => {
           const n = productsWith(lv);
           return (
+            // The findings filter knows stored levels only; no fix yet lists
+            // all open findings.
             <Link
               key={lv}
-              to={`/findings?level=${lv}`}
+              to={isLevel(lv) ? `/findings?level=${lv}` : "/findings"}
               className={`panel tile tile-${lv}`}
             >
               <div className="k">{levelLabel[lv]}</div>

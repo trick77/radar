@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 
 import type { Overview } from "../api/types";
 import type { ApiState } from "../data";
-import { overview, product, running } from "../test/fixtures";
+import { bazarr, overview, product, running } from "../test/fixtures";
 import { clip, OverviewPage } from "./Overview";
 
 function state(over: Partial<ApiState<Overview>> = {}): ApiState<Overview> {
@@ -128,8 +128,52 @@ test("support wording, unbaselined and empty products", () => {
   expect(boot.getByText("First scan running")).toHaveClass("l2");
   expect(screen.getAllByText("First scan running")).toHaveLength(1);
   expect(boot.queryByText("—", { selector: "td[colspan] *" })).toBeNull();
-  expect(screen.getByText("up to date")).toBeInTheDocument();
+  // Running the latest gets no line of its own.
+  expect(screen.queryByText("up to date")).toBeNull();
+  const wp = within(
+    screen.getAllByRole("link", { name: "WordPress" })[0].closest("tr")!,
+  );
+  expect(
+    wp.getByText("8.6.0", { selector: ".ver" }).closest("td"),
+  ).toHaveTextContent(/^8\.6\.0$/);
   expect(screen.getByText("Nothing to do")).toBeInTheDocument();
+});
+
+test("a fix only in a prerelease says no fix yet, counted on its own", () => {
+  const o = overview({
+    counts: { now: 1, soon: 2, nofix: 1, watch: 2 },
+    products: [product(), bazarr()],
+  });
+  render(<OverviewPage state={state({ data: o })} />);
+  const heads = screen
+    .getAllByRole("columnheader")
+    .map((h) => h.textContent)
+    .filter((t) => /Patch|No fix|Watch/.test(t ?? ""));
+  expect(heads).toEqual(["Patch now", "Patch soon", "No fix yet", "Watch"]);
+
+  const tr = screen.getAllByRole("link", { name: "Bazarr" })[0].closest("tr")!;
+  const r = within(tr);
+  expect(r.getByText("No fix yet")).toHaveClass("do", "do-nofix");
+  expect(r.queryByText("Patch now")).toBeNull();
+  expect(r.queryByText("up to date")).toBeNull();
+  expect(r.queryByText("update available")).toBeNull();
+  const nums = [...tr.querySelectorAll("td.num")].map((td) => [
+    td.getAttribute("data-label"),
+    td.textContent,
+  ]);
+  expect(nums).toEqual([
+    ["Patch now", "0"],
+    ["Patch soon", "0"],
+    ["No fix yet", "1"],
+    ["Watch", "2"],
+  ]);
+  expect(r.getByText("1", { selector: ".cnt" })).toHaveClass("cnt-nofix");
+
+  // Its own tile; the findings filter knows stored levels only.
+  const tile = screen.getByRole("link", { name: /No fix yet\s*1/ });
+  expect(tile).toHaveClass("tile-nofix");
+  expect(tile).toHaveAttribute("href", "/findings");
+  expect(tile).toHaveTextContent("across 1 product");
 });
 
 test("only a baselined clear product row is idle", () => {
@@ -167,7 +211,10 @@ test("only a baselined clear product row is idle", () => {
   expect(row("Nginx").getByText("Patch soon")).toHaveClass("do-soon");
   expect(row("Nginx").getByText("First scan running")).toHaveClass("l2");
   expect(tr("Nginx").querySelector("td[colspan]")).toBeNull();
-  expect(tr("Nginx").querySelectorAll("td.num")).toHaveLength(3);
+  expect(tr("Nginx").querySelectorAll("td.num")).toHaveLength(4);
+  expect(
+    row("Fresh").getByText("—", { selector: "td[colspan] *" }).closest("td"),
+  ).toHaveAttribute("colspan", "4");
 });
 
 test("idle products come last, by name; the rest keep API order", () => {
