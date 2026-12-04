@@ -16,7 +16,6 @@ import {
   ActionBadge,
   actions,
   countsKnown,
-  isLevel,
   levelLabel,
 } from "../components/LevelBadge";
 import { ProductIcon } from "../components/ProductIcon";
@@ -313,11 +312,9 @@ export function OverviewPage({ state }: { state: ApiState<OverviewData> }) {
         {actions.map((lv) => {
           const n = productsWith(lv);
           return (
-            // The findings filter knows stored levels only; no fix yet lists
-            // all open findings.
             <Link
               key={lv}
-              to={isLevel(lv) ? `/findings?level=${lv}` : "/findings"}
+              to={`/findings?level=${lv}`}
               className={`panel tile tile-${lv}`}
             >
               <div className="k">{levelLabel[lv]}</div>

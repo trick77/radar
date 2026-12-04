@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 
 import { getMute, postMute } from "../api/client";
 import type { MuteState } from "../api/types";
-import { finding } from "../test/fixtures";
+import { bazarrFinding, finding } from "../test/fixtures";
 import { maxNote, MutePage } from "./Mute";
 
 vi.mock("../api/client", () => ({
@@ -36,6 +36,18 @@ function state(over: Partial<MuteState> = {}): MuteState {
 afterEach(() => {
   getMuteMock.mockReset();
   postMuteMock.mockReset();
+});
+
+test("the badge says the action, not the stored level", async () => {
+  getMuteMock.mockResolvedValue({
+    finding: bazarrFinding(),
+    muted: false,
+    mutedAt: null,
+    note: "",
+  });
+  render(<MutePage token="tok" />);
+  expect(await screen.findByText("No fix yet")).toHaveClass("do", "do-nofix");
+  expect(screen.queryByText("Patch now")).toBeNull();
 });
 
 const hint =

@@ -7,7 +7,7 @@ import { Link, sep } from "../router";
 import { clip, rowClick } from "../pages/Overview";
 import { Cell } from "./Cell";
 import { Empty, SkeletonRows } from "./Empty";
-import { LevelBadge } from "./LevelBadge";
+import { findingAction, LevelBadge } from "./LevelBadge";
 import { ProductIcon } from "./ProductIcon";
 import { age, formatDate, useNow } from "./RelTime";
 import { SignalChips } from "./SignalChips";
@@ -51,7 +51,7 @@ function FindingRowView({
   return (
     <tr className={`go${quiet ? " quiet" : ""}`} onClick={rowClick(to)}>
       <Cell label="Action">
-        <LevelBadge level={f.level} />
+        <LevelBadge level={findingAction(f)} />
       </Cell>
       <Cell className="cell-head cell-wide">
         <Link className="lnk" to={to} title={f.summary}>

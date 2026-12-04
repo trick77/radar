@@ -5,7 +5,7 @@ import { useState } from "react";
 import { getMute, postMute } from "../api/client";
 import type { MuteState } from "../api/types";
 import { ErrorNote } from "../components/ErrorNote";
-import { LevelBadge } from "../components/LevelBadge";
+import { findingAction, LevelBadge } from "../components/LevelBadge";
 import { isNotFound } from "../components/NotFound";
 import { formatDateTime } from "../components/RelTime";
 import { SignalChips } from "../components/SignalChips";
@@ -65,7 +65,7 @@ function Card({
         </span>
       </div>
       <div className="pills">
-        <LevelBadge level={f.level} />
+        <LevelBadge level={findingAction(f)} />
         <SignalChips finding={{ ...f, muted: false }} />
       </div>
 

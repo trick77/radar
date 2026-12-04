@@ -263,6 +263,12 @@ test("a fix only in a prerelease: no fix yet, no upgrade arrow", async () => {
     within(self).getByText("1", { selector: ".cnt" }).closest("td"),
   ).toHaveAttribute("data-label", "No fix yet");
 
+  // The finding's badge says its action, not its stored level.
+  expect(screen.getByText("No fix yet", { selector: "td .do" })).toHaveClass(
+    "do-nofix",
+  );
+  expect(screen.queryByText("Patch now", { selector: ".do" })).toBeNull();
+
   // The finding names the prerelease, not as an upgrade.
   expect(screen.getByText("no stable fix yet").closest("td")).toHaveTextContent(
     "no stable fix yet · 1.6.3-beta.11",

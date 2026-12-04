@@ -10,7 +10,7 @@ import {
   actions,
   countsKnown,
   findingAction,
-  isLevel,
+  isAction,
   LevelBadge,
 } from "./LevelBadge";
 import { iconFor, ProductIcon } from "./ProductIcon";
@@ -27,9 +27,9 @@ test("LevelBadge says the action in words", () => {
   );
   expect(screen.getByText("Patch now")).toHaveClass("do", "do-now");
   expect(screen.getByText("Nothing to do")).toBeInTheDocument();
-  expect(isLevel("soon")).toBe(true);
-  expect(isLevel("clear")).toBe(false);
-  expect(isLevel(null)).toBe(false);
+  expect(isAction("soon")).toBe(true);
+  expect(isAction("clear")).toBe(false);
+  expect(isAction(null)).toBe(false);
 });
 
 test("ActionBadge says the first scan is running until it is done", () => {
@@ -281,7 +281,7 @@ test("LevelBadge says no fix yet on its own colour", () => {
   expect(countsKnown({ level: "nofix", baselined: false })).toBe(true);
   expect(findingAction(bazarrFinding())).toBe("nofix");
   expect(findingAction(bazarrFinding({ action: undefined }))).toBe("now");
-  expect(isLevel("nofix")).toBe(false);
+  expect(isAction("nofix")).toBe(true);
 });
 
 test("Header marks Hosts on the hosts list and on a host's page", () => {
