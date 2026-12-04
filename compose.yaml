@@ -26,6 +26,7 @@ services:
     env_file: .env
     environment:
       # Links in alerts, derived from the one hostname in PUBLIC_FQDN; a BACKEND_PUBLIC_URL line in .env is ignored.
+      # The OIDC redirect URI follows from it: https://${PUBLIC_FQDN}/auth/callback
       BACKEND_PUBLIC_URL: https://${PUBLIC_FQDN}
     # ./data: the database and the generated mute key, writable. ./conf: watchlist.yaml, read-only inside.
     volumes:
