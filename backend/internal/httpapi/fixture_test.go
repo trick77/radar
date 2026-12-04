@@ -103,6 +103,15 @@ func newFixture(t *testing.T) *fixture {
 	vulnC, _, err := st.UpsertAdvisory(ctx, source.Advisory{Source: "osv", ID: "PYSEC-2026-1",
 		Summary: "Header leak", Severity: source.SeverityMedium}, now)
 	must(t, err)
+	// Boot's latest 3.5.0 is clean, its line's latest 3.4.2 has one affected and one unknown vuln, the running 3.4.1
+	// was checked incompletely.
+	_, err = st.PutReleaseChecks(ctx, "boot", []store.ReleaseCheck{
+		{Component: "spring-boot", Version: "3.5.0", Complete: true, CheckedAt: now},
+		{Component: "spring-boot", Version: "3.4.2", Affected: []string{vulnB}, Unknown: []string{vulnC},
+			Complete: true, CheckedAt: now},
+		{Component: "spring-boot", Version: "3.4.1", Affected: []string{vulnB}, CheckedAt: now},
+	})
+	must(t, err)
 	kev := now.Add(-72 * time.Hour)
 	must(t, st.PutSignal(ctx, store.Signal{VulnID: vulnA, KEVAdded: &kev, EPSS: 0.7, EPSSDate: now,
 		ExploitRef: "cves/2026/CVE-2026-1111.yaml", RedHatSeverity: source.SeverityCritical}, now))
@@ -126,8 +135,10 @@ func newFixture(t *testing.T) *fixture {
 		Version: "1.98.4", Verdict: store.VerdictUnknown, Level: store.LevelWatch, FirstSeen: now.Add(-24 * time.Hour),
 		LastSeen: now}
 	save(&fx.f2)
+	fixKnown := 1
 	fx.f3 = store.Finding{VulnID: vulnB, ProductID: "boot", Component: "spring-framework", Running: "3.4.1",
-		Version: "6.2.1", Verdict: store.VerdictAffected, FixedIn: "6.2.2", Level: store.LevelSoon,
+		Version: "6.2.1", Verdict: store.VerdictAffected, FixedIn: "6.2.2", CleanIn: "6.2.3", FixKnown: &fixKnown,
+		Level:    store.LevelSoon,
 		Triggers: []string{"high"}, FirstSeen: now.Add(-12 * time.Hour), LastSeen: now}
 	save(&fx.f3)
 	must(t, st.PutSnapshot(ctx, "2026-11-26"))

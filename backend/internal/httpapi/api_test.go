@@ -55,7 +55,9 @@ func TestOverview(t *testing.T) {
 		t.Errorf("boot = %+v", boot)
 	}
 	want := RunningRow{Version: "3.4.1", Line: "3.4", Hosts: 1, Since: "2026-10-01T00:00:00Z", Support: "unknown",
-		LatestInLine: "3.4.2", Latest: "3.5.0", Behind: true}
+		LatestInLine: "3.4.2", Latest: "3.5.0", Behind: true,
+		LatestInLineCheck: &TargetCheck{Affected: 1, Unknown: 1, Complete: true},
+		LatestCheck:       &TargetCheck{Complete: true}}
 	if len(boot.Running) != 1 || !reflect.DeepEqual(boot.Running[0], want) {
 		t.Errorf("boot running = %+v, want %+v", boot.Running, want)
 	}
@@ -189,6 +191,28 @@ func TestProduct(t *testing.T) {
 	if !reflect.DeepEqual(boot.Trend, wantTrend) {
 		t.Errorf("boot trend = %+v", boot.Trend)
 	}
+	if lc := boot.Product.LatestCheck; lc == nil || *lc != (TargetCheck{Complete: true}) ||
+		boot.Product.CheckScope != "self" {
+		t.Errorf("boot latest check = %+v, scope %q", lc, boot.Product.CheckScope)
+	}
+	if f := boot.Findings[0]; f.CleanIn != "6.2.3" || f.FixKnown == nil || *f.FixKnown != 1 {
+		t.Errorf("boot finding clean in %q, fix known %v", f.CleanIn, f.FixKnown)
+	}
+	vulnB := VulnRef{ID: "GHSA-XXXX-YYYY-ZZZZ", Summary: "Path traversal in spring-core", Severity: "high",
+		InRunning: true}
+	vulnC := VulnRef{ID: "PYSEC-2026-1", Summary: "Header leak", Severity: "medium"}
+	published := func(s string) *string { return &s }
+	wantVersions := []VersionRow{
+		{Version: "3.5.0", Line: "3.5", Published: published("2026-05-20T00:00:00Z"), Latest: true,
+			LatestInLine: true, Checked: true, Complete: true, Affected: []VulnRef{}, Unknown: []VulnRef{}},
+		{Version: "3.4.2", Line: "3.4", Published: published("2026-02-10T00:00:00Z"), LatestInLine: true,
+			Checked: true, Complete: true, Affected: []VulnRef{vulnB}, Unknown: []VulnRef{vulnC}},
+		{Version: "3.4.1", Line: "3.4", Published: published("2026-01-10T00:00:00Z"), Running: true, Hosts: 1,
+			Checked: true, Affected: []VulnRef{vulnB}, Unknown: []VulnRef{}},
+	}
+	if !reflect.DeepEqual(boot.Versions, wantVersions) {
+		t.Errorf("boot versions = %+v, want %+v", boot.Versions, wantVersions)
+	}
 
 	var php ProductDetail
 	fx.getJSON(t, "/api/v1/products/php", &php)
@@ -205,6 +229,45 @@ func TestProduct(t *testing.T) {
 	}
 	if len(php.Findings) != 0 || len(php.Resolved) != 1 || str(php.Resolved[0].ResolvedAt) != "2026-12-02T11:00:00Z" {
 		t.Errorf("php findings = %+v resolved = %+v", php.Findings, php.Resolved)
+	}
+
+	// Nothing of PHP was checked: the checks are null, every running version is an unchecked row with empty lists.
+	var raw struct {
+		Product struct {
+			LatestCheck *map[string]any `json:"latestCheck"`
+			CheckScope  string          `json:"checkScope"`
+			Running     []map[string]any
+		}
+		Versions []map[string]any
+		Resolved []map[string]any
+	}
+	rec := fx.do(http.MethodGet, "/api/v1/products/php", nil)
+	decode(t, rec, &raw)
+	body := rec.Body.String()
+	if raw.Product.LatestCheck != nil || raw.Product.CheckScope != "full" ||
+		!strings.Contains(body, `"latestCheck":null`) {
+		t.Errorf("php product = %+v", raw.Product)
+	}
+	for _, r := range raw.Product.Running {
+		if v, ok := r["latestCheck"]; !ok || v != nil || r["latestInLineCheck"] != nil {
+			t.Errorf("php running checks = %v", r)
+		}
+	}
+	var versions []string
+	for _, v := range raw.Versions {
+		versions = append(versions, v["version"].(string))
+		aff, ok1 := v["affected"].([]any)
+		unk, ok2 := v["unknown"].([]any)
+		if v["checked"] != false || v["running"] != true || !ok1 || !ok2 || len(aff)+len(unk) != 0 {
+			t.Errorf("php version = %v", v)
+		}
+	}
+	if !reflect.DeepEqual(versions, []string{"8.3.30", "8.1.2"}) {
+		t.Errorf("php versions = %v", versions)
+	}
+	if f := raw.Resolved[0]; f["fixKnown"] != nil || !strings.Contains(body, `"fixKnown":null`) ||
+		f["cleanIn"] != "" {
+		t.Errorf("php resolved finding = %v", f)
 	}
 
 	wantError(t, fx.do(http.MethodGet, "/api/v1/products/nope", nil), http.StatusNotFound, "not found")

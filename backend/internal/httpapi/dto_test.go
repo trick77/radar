@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"reflect"
 	"testing"
 	"time"
@@ -149,6 +150,97 @@ func TestRunningBehindLatest(t *testing.T) {
 	r := ov.Products[0].Running[0]
 	if r.Version != "1.98.4" || !r.Behind || r.Latest != "1.112.1" || r.LatestInLine != "" {
 		t.Errorf("litellm running = %+v", r)
+	}
+}
+
+// PHP runs 8.3.30 (checked) and 8.1.2 (not checked); 8.3.31 and an unparsable build were checked too.
+func TestVersionRows(t *testing.T) {
+	fx := newFixture(t)
+	_, err := fx.st.PutReleaseChecks(ctx, "php", []store.ReleaseCheck{
+		// GHSA-gone names no vuln; GHSA-aaaa-bbbb-cccc was merged into CVE-2026-1111 and is only an alias now.
+		{Component: "php", Version: "8.3.31", Unknown: []string{"PYSEC-2026-1", "GHSA-gone", "GHSA-aaaa-bbbb-cccc"},
+			Complete: true, CheckedAt: now},
+		{Component: "php", Version: "8.3.30", Affected: []string{"PYSEC-2026-1"}, Complete: true, CheckedAt: now},
+		{Component: "php", Version: "nightly", Affected: []string{"GHSA-gone", "GHSA-XXXX-YYYY-ZZZZ"}, CheckedAt: now},
+	})
+	must(t, err)
+	rd, err := newReader(ctx, fx.st, now)
+	must(t, err)
+	got, err := rd.versionRows(rd.byID["php"])
+	must(t, err)
+	leak := VulnRef{ID: "PYSEC-2026-1", Summary: "Header leak", Severity: "medium", InRunning: true}
+	want := []VersionRow{
+		{Version: "8.3.31", Line: "8.3", Latest: true, LatestInLine: true, Checked: true, Complete: true,
+			Affected: []VulnRef{}, Unknown: []VulnRef{leak}},
+		{Version: "8.3.30", Line: "8.3", Running: true, Hosts: 1, Checked: true, Complete: true,
+			Affected: []VulnRef{leak}, Unknown: []VulnRef{}},
+		{Version: "8.1.2", Line: "8.1", Running: true, Hosts: 1, LatestInLine: true, Affected: []VulnRef{},
+			Unknown: []VulnRef{}},
+		{Version: "nightly", Checked: true, Affected: []VulnRef{{ID: "GHSA-XXXX-YYYY-ZZZZ",
+			Summary: "Path traversal in spring-core", Severity: "high"}}, Unknown: []VulnRef{}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("versions =\n%+v\nwant\n%+v", got, want)
+	}
+
+	// A failing vuln read fails the rows, in either list.
+	for _, id := range []string{"php", "boot"} {
+		cctx, cancel := context.WithCancel(ctx)
+		rd, err := newReader(cctx, fx.st, now)
+		must(t, err)
+		_, err = rd.productFacts(rd.byID[id])
+		must(t, err)
+		cancel()
+		if _, err := rd.versionRows(rd.byID[id]); err == nil {
+			t.Errorf("%s: versionRows on a cancelled read succeeded", id)
+		}
+		if _, err := rd.versionRows(rd.byID["quiet"]); err == nil {
+			t.Errorf("%s: versionRows without product facts succeeded", id)
+		}
+	}
+}
+
+func TestTargetCheck_nilWhenUnchecked(t *testing.T) {
+	pf := &productFacts{checks: map[string]store.ReleaseCheck{
+		"1.0": {Version: "1.0", Affected: []string{"a", "b"}, Unknown: []string{"c"}},
+		"":    {Complete: true},
+	}}
+	if got := pf.check("1.0"); got == nil || *got != (TargetCheck{Affected: 2, Unknown: 1}) {
+		t.Errorf("check(1.0) = %+v", got)
+	}
+	for _, v := range []string{"2.0", ""} {
+		if got := pf.check(v); got != nil {
+			t.Errorf("check(%q) = %+v, want nil", v, got)
+		}
+	}
+}
+
+// Boot manages spring-framework, so its checks cover spring-boot alone; a check row of the managed component is
+// no row of the product's versions.
+func TestCheckScope(t *testing.T) {
+	fx := newFixture(t)
+	_, err := fx.st.PutReleaseChecks(ctx, "boot", []store.ReleaseCheck{
+		{Component: "spring-boot", Version: "3.5.0", Complete: true, CheckedAt: now},
+		{Component: "spring-framework", Version: "6.2.1", Affected: []string{"PYSEC-2026-1"}, CheckedAt: now},
+	})
+	must(t, err)
+	rd, err := newReader(ctx, fx.st, now)
+	must(t, err)
+	for id, want := range map[string]string{"boot": "self", "php": "full", "litellm": "full"} {
+		row, err := rd.productRow(rd.byID[id], nil)
+		must(t, err)
+		if row.CheckScope != want {
+			t.Errorf("%s scope = %q, want %q", id, row.CheckScope, want)
+		}
+	}
+	vs, err := rd.versionRows(rd.byID["boot"])
+	must(t, err)
+	var got []string
+	for _, v := range vs {
+		got = append(got, v.Version)
+	}
+	if !reflect.DeepEqual(got, []string{"3.5.0", "3.4.1"}) {
+		t.Errorf("boot versions = %v", got)
 	}
 }
 

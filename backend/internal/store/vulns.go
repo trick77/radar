@@ -576,28 +576,78 @@ func recomputeVuln(ctx context.Context, tx *sql.Tx, id string) error {
 	return err
 }
 
-// Vuln reads a vuln by its id or any of its aliases.
-func (s *Store) Vuln(ctx context.Context, id string) (v Vuln, ok bool, err error) {
+// vulnColumns are the vuln columns scanVuln reads, in its order, on table alias v.
+const vulnColumns = `v.id, v.summary, v.details, v.published, v.modified, v.severity, v.cvss_score, v.cvss_vector,
+	v.cwes, v.first_seen`
+
+// scanVuln reads a row of vulnColumns.
+func scanVuln(scan func(dest ...any) error) (Vuln, error) {
 	var (
+		v                   Vuln
 		published, modified sql.NullInt64
 		cwes                string
 		firstSeen           int64
 	)
-	err = s.db.QueryRowContext(ctx, `SELECT v.id, v.summary, v.details, v.published, v.modified, v.severity,
-		v.cvss_score, v.cvss_vector, v.cwes, v.first_seen
-		FROM vuln_alias a JOIN vuln v ON v.id = a.vuln_id WHERE a.alias = ?`, normID(id)).Scan(&v.ID, &v.Summary,
-		&v.Details, &published, &modified, &v.Severity, &v.CVSSScore, &v.CVSSVector, &cwes, &firstSeen)
+	if err := scan(&v.ID, &v.Summary, &v.Details, &published, &modified, &v.Severity, &v.CVSSScore, &v.CVSSVector,
+		&cwes, &firstSeen); err != nil {
+		return Vuln{}, err
+	}
+	v.Published, v.Modified, v.FirstSeen = fromNull(published), fromNull(modified), unixTime(firstSeen)
+	var err error
+	if v.CWEs, err = decodeList[string](cwes); err != nil {
+		return Vuln{}, err
+	}
+	return v, nil
+}
+
+// Vuln reads a vuln by its id or any of its aliases.
+func (s *Store) Vuln(ctx context.Context, id string) (v Vuln, ok bool, err error) {
+	v, err = scanVuln(s.db.QueryRowContext(ctx, `SELECT `+vulnColumns+`
+		FROM vuln_alias a JOIN vuln v ON v.id = a.vuln_id WHERE a.alias = ?`, normID(id)).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Vuln{}, false, nil
 	}
 	if err != nil {
 		return Vuln{}, false, err
 	}
-	v.Published, v.Modified, v.FirstSeen = fromNull(published), fromNull(modified), unixTime(firstSeen)
-	if v.CWEs, err = decodeList[string](cwes); err != nil {
-		return Vuln{}, false, err
-	}
 	return v, true, nil
+}
+
+// vulnBatch is how many ids one VulnsByID query asks for, below SQLite's limit of bound variables.
+const vulnBatch = 500
+
+// VulnsByID reads the vulns whose own id is in ids, keyed by id; an alias is not resolved, so an id merged into
+// another vuln is absent from the map.
+func (s *Store) VulnsByID(ctx context.Context, ids []string) (map[string]Vuln, error) {
+	out := map[string]Vuln{}
+	for chunk := range slices.Chunk(ids, vulnBatch) {
+		if err := s.vulnsIn(ctx, chunk, out); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// vulnsIn adds the vulns whose own id is in ids (at least one) to out.
+func (s *Store) vulnsIn(ctx context.Context, ids []string, out map[string]Vuln) error {
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+vulnColumns+` FROM vuln v WHERE v.id IN (?`+
+		strings.Repeat(", ?", len(ids)-1)+`)`, args...)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		v, err := scanVuln(rows.Scan)
+		if err != nil {
+			return err
+		}
+		out[v.ID] = v
+	}
+	return rows.Err()
 }
 
 // Aliases lists the other ids a vuln is known by, sorted, without its own id.
