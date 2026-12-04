@@ -49,9 +49,17 @@ func TestPatchable(t *testing.T) {
 		// The fix landed on an older line only: no stable release above the running version carries it.
 		{"fixed_in below running's line", []store.Release{rel("2.4.9", false, false), rel("2.5.1", false, false)},
 			finding("bazarr", "2.5.1", "2.4.9"), false, ""},
-		{"fixed_in below running's line, newer stable", []store.Release{rel("2.4.9", false, false),
-			rel("2.5.1", false, false), rel("2.5.2", false, false)}, finding("bazarr", "2.5.1", "2.4.9"), true,
-			"2.5.2"},
+		// A newer release shipped for another reason is no evidence of the fix.
+		{"fixed_in below running's line, unrelated newer stable", []store.Release{rel("2.4.9", false, false),
+			rel("2.5.1", false, false), rel("2.5.2", false, false)}, finding("bazarr", "2.5.1", "2.4.9"), false, ""},
+		{"fixed_in below running's line, clean newer stable", []store.Release{rel("2.4.9", false, false),
+			rel("2.5.1", false, false), rel("2.5.2", false, false), rel("2.5.3", false, false)},
+			withClean(finding("bazarr", "2.5.1", "2.4.9"), "2.5.3"), true, "2.5.3"},
+		{"fixed_in below running's line, clean on the older line", []store.Release{rel("2.4.9", false, false),
+			rel("2.5.1", false, false), rel("2.5.2", false, false)},
+			withClean(finding("bazarr", "2.5.1", "2.4.9"), "2.4.9"), false, ""},
+		{"fixed_in below running's line, clean not stored", []store.Release{rel("2.4.9", false, false),
+			rel("2.5.1", false, false)}, withClean(finding("bazarr", "2.5.1", "2.4.9"), "2.5.3"), false, ""},
 		{"non-self component", betas, finding("spring-framework", "1.6.2", "6.2.2"), true, ""},
 		{"no releases known", nil, finding("bazarr", "1.6.2", "1.6.3"), true, ""},
 	}
@@ -160,6 +168,38 @@ func TestFixedBelow(t *testing.T) {
 	} {
 		if got := p.FixedBelow(store.Finding{FixedIn: tt.fixed, Running: tt.running}); got != tt.want {
 			t.Errorf("FixedBelow(%q, %q) = %v, want %v", tt.fixed, tt.running, got, tt.want)
+		}
+	}
+}
+
+func withClean(f store.Finding, clean string) store.Finding {
+	f.CleanIn = clean
+	return f
+}
+
+func TestReason(t *testing.T) {
+	rels := []store.Release{rel("1.6.2", false, false), rel("1.6.3-beta.11", true, false),
+		rel("1.7.0", true, false), rel("1.8.0-rc1", false, true)}
+	p := New(vercmp.Dotted, "bazarr", rels)
+	f := func(fixed, running string) store.Finding {
+		return store.Finding{Component: "bazarr", Running: running, FixedIn: fixed, Level: store.LevelNow}
+	}
+	for _, tt := range []struct {
+		name string
+		f    store.Finding
+		want string
+	}{
+		{"empty fixed_in", f("", "1.6.2"), ReasonUnknown},
+		{"unparsable fixed_in", f("next", "1.6.2"), ReasonUnknown},
+		{"fixed_in is a prerelease", f("1.6.3-beta.11", "1.6.2"), ReasonPrerelease},
+		{"fixed_in is a prerelease not stored", f("1.6.4-rc1", "1.6.2"), ReasonPrerelease},
+		{"only a prerelease at or above fixed_in", f("1.6.5", "1.6.2"), ReasonPrerelease},
+		{"fixed_in not stored", f("1.9.0", "1.6.2"), ReasonUnknown},
+		{"only a yanked prerelease", f("1.7.5", "1.6.2"), ReasonUnknown},
+		{"older line", f("1.5.9", "1.6.2"), ReasonOlderLine},
+	} {
+		if got := p.Reason(tt.f); got != tt.want {
+			t.Errorf("%s: Reason = %q, want %q", tt.name, got, tt.want)
 		}
 	}
 }

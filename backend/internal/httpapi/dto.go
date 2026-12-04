@@ -86,13 +86,16 @@ type FindingRow struct {
 	FixKnown    *int   `json:"fixKnown"`
 	Level       string `json:"level"`
 	// Action is Level, except "nofix" for a now or soon finding without a stable release to patch to.
-	Action     string   `json:"action"`
-	Triggers   []string `json:"triggers"`
-	Signals    Signals  `json:"signals"`
-	Needs      string   `json:"needs"`
-	FirstSeen  string   `json:"firstSeen"`
-	ResolvedAt *string  `json:"resolvedAt"`
-	Muted      bool     `json:"muted"`
+	Action string `json:"action"`
+	// NoFixReason says why an Action "nofix" has no stable fix: "prerelease", "older-line" or "unknown"; left out
+	// for any other action.
+	NoFixReason string   `json:"nofixReason,omitempty"`
+	Triggers    []string `json:"triggers"`
+	Signals     Signals  `json:"signals"`
+	Needs       string   `json:"needs"`
+	FirstSeen   string   `json:"firstSeen"`
+	ResolvedAt  *string  `json:"resolvedAt"`
+	Muted       bool     `json:"muted"`
 }
 
 // RunningRow is a product version in use with where it stands against the releases and its line's support.
@@ -674,12 +677,20 @@ func (r *reader) findingRow(f store.Finding) (FindingRow, error) {
 	if err != nil {
 		return FindingRow{}, err
 	}
+	reason := ""
+	if action == patch.ActionNoFix {
+		pf, err := r.productFacts(r.byID[f.ProductID]) // known product: only those can be nofix
+		if err != nil {
+			return FindingRow{}, err
+		}
+		reason = pf.fix.Reason(f)
+	}
 	_, muted := r.mutes[f.ID]
 	return FindingRow{
 		ID: f.ID, VulnID: f.VulnID, Summary: vi.vuln.Summary, ProductID: f.ProductID,
 		ProductName: r.byID[f.ProductID].Name, Component: f.Component, Version: f.Version, Running: f.Running,
 		Verdict: f.Verdict, FixedIn: f.FixedIn, CleanIn: f.CleanIn, FixKnown: f.FixKnown, Level: f.Level,
-		Action: action, Triggers: list(f.Triggers), Signals: vi.signals, Needs: vi.needs, FirstSeen: ts(f.FirstSeen), ResolvedAt: tsPtr(f.ResolvedAt), Muted: muted,
+		Action: action, NoFixReason: reason, Triggers: list(f.Triggers), Signals: vi.signals, Needs: vi.needs, FirstSeen: ts(f.FirstSeen), ResolvedAt: tsPtr(f.ResolvedAt), Muted: muted,
 	}, nil
 }
 

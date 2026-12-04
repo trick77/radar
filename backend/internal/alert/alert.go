@@ -46,7 +46,6 @@ const (
 	resolvedText       = "resolved before sending"
 	pushedNoFix        = "pushed without a stable fix release"
 	toldNoFix          = "told before, no stable fix release yet"
-	coveredByMute      = "covered by the mute"
 	coveredByThisPlan  = "covered by the alert queued with it"
 )
 
@@ -125,12 +124,14 @@ type planner struct {
 	fixes map[string]patch.Product
 	// pushed holds the findings this plan queued a push for.
 	pushed map[int64]bool
+	// alerts caches each finding's alert rows read in this plan; every alert write of the plan clears it.
+	alerts map[int64][]store.Alert
 }
 
 // Plan queues the alerts the current findings call for; it sends nothing.
 func (a *Alerter) Plan(ctx context.Context) error {
 	p := &planner{a: a, st: a.o.Store, now: a.o.Now(), vulns: map[string]store.Vuln{},
-		fixes: map[string]patch.Product{}, pushed: map[int64]bool{}}
+		fixes: map[string]patch.Product{}, pushed: map[int64]bool{}, alerts: map[int64][]store.Alert{}}
 	prods, err := p.st.Products(ctx)
 	if err != nil {
 		return err
@@ -201,6 +202,37 @@ func (a *Alerter) Plan(ctx context.Context) error {
 	return nil
 }
 
+// alertsFor is store.AlertsFor through the plan's cache: a finding's rows are read once per plan (as a sibling,
+// too) until the plan writes an alert row. Callers must not change the slice.
+func (p *planner) alertsFor(ctx context.Context, findingID int64) ([]store.Alert, error) {
+	if rows, ok := p.alerts[findingID]; ok {
+		return rows, nil
+	}
+	rows, err := p.st.AlertsFor(ctx, findingID)
+	if err == nil {
+		p.alerts[findingID] = rows
+	}
+	return rows, err
+}
+
+// coverAlert is store.CoverAlert; it clears the plan's alert cache.
+func (p *planner) coverAlert(ctx context.Context, al *store.Alert) (bool, error) {
+	clear(p.alerts)
+	return p.st.CoverAlert(ctx, al)
+}
+
+// queueAlert is store.QueueAlert; it clears the plan's alert cache.
+func (p *planner) queueAlert(ctx context.Context, al *store.Alert) (bool, error) {
+	clear(p.alerts)
+	return p.st.QueueAlert(ctx, al)
+}
+
+// queueSummary is store.QueueSummary; it clears the plan's alert cache.
+func (p *planner) queueSummary(ctx context.Context, al *store.Alert, covered []store.Alert) (bool, error) {
+	clear(p.alerts)
+	return p.st.QueueSummary(ctx, al, covered)
+}
+
 // fix reads a product's patchability facts through the plan's cache.
 func (p *planner) fix(ctx context.Context, prod store.Product) (patch.Product, error) {
 	if fx, ok := p.fixes[prod.ID]; ok {
@@ -228,7 +260,11 @@ func (p *planner) input(ctx context.Context, prod store.Product, f store.Finding
 		return in, err
 	}
 	in.noFix = patch.Action(f.Level, fx.Patchable(f)) == patch.ActionNoFix
-	in.fixedBelow = in.noFix && fx.FixedBelow(f)
+	if in.noFix {
+		in.reason = fx.Reason(f)
+	} else if rel := fx.Release(f); rel != f.FixedIn {
+		in.upgradeTo = rel
+	}
 	return in, nil
 }
 
@@ -241,7 +277,7 @@ func (p *planner) push(ctx context.Context, al *store.Alert, in findingInput) er
 		marker = []store.Alert{p.coveredRow(in.finding, triggerNoFix, pushedNoFix)}
 	}
 	al.Covered = p.a.o.Sender == nil
-	queued, err := p.st.QueueSummary(ctx, al, marker)
+	queued, err := p.queueSummary(ctx, al, marker)
 	if err == nil && queued {
 		p.pushed[in.finding.ID] = true
 	}
@@ -260,7 +296,7 @@ func (p *planner) markNoFix(ctx context.Context, prod store.Product, f store.Fin
 	if err != nil || patch.Action(f.Level, fx.Patchable(f)) != patch.ActionNoFix {
 		return err
 	}
-	rows, err := p.st.AlertsFor(ctx, f.ID)
+	rows, err := p.alertsFor(ctx, f.ID)
 	if err != nil || len(rows) == 0 {
 		return err
 	}
@@ -272,9 +308,9 @@ func (p *planner) markNoFix(ctx context.Context, prod store.Product, f store.Fin
 }
 
 // fixAppeared pushes a finding that was pushed without a stable fix once a stable release carries it: once (dedup
-// "f<id>:fixed"), with the activity fix-available. A finding never pushed as "no fix yet" (a baseline finding, one
-// pushed with a fix to go to) never gets it. A muted finding, or one pushed in this plan already, records it as
-// covered instead.
+// "f<id>:fixed"), with the activity fix-available. Only a finding with the no-fix marker (told "no fix yet" by a
+// push, a summary or a sibling) gets it. A muted finding waits: nothing is stored, so the push follows once the mute
+// is lifted. One pushed in this plan already, or whose sibling got the fix push, records it as covered instead.
 func (p *planner) fixAppeared(ctx context.Context, prod store.Product, f store.Finding, muted bool,
 	siblings []store.Finding) error {
 	if f.Level != store.LevelNow && f.Level != store.LevelSoon {
@@ -290,7 +326,7 @@ func (p *planner) fixAppeared(ctx context.Context, prod store.Product, f store.F
 	if rel == "" {
 		return nil
 	}
-	rows, err := p.st.AlertsFor(ctx, f.ID)
+	rows, err := p.alertsFor(ctx, f.ID)
 	if err != nil {
 		return err
 	}
@@ -307,14 +343,14 @@ func (p *planner) fixAppeared(ctx context.Context, prod store.Product, f store.F
 	}
 	var queued bool
 	cover := func(title string) (bool, error) {
-		return p.st.CoverAlert(ctx, &store.Alert{FindingID: f.ID, ProductID: f.ProductID,
+		return p.coverAlert(ctx, &store.Alert{FindingID: f.ID, ProductID: f.ProductID,
 			Dedup: findingDedup(f.ID, triggerFixed), Level: f.Level, Title: title, CreatedAt: p.now})
 	}
 	switch {
 	case sibTold:
 		queued, err = cover(coveredBySibling)
 	case muted:
-		queued, err = cover(coveredByMute)
+		return nil // told once the mute is lifted
 	case p.pushed[f.ID]:
 		queued, err = cover(coveredByThisPlan)
 	default:
@@ -342,7 +378,7 @@ func (p *planner) fixAppeared(ctx context.Context, prod store.Product, f store.F
 // told once for all running versions.
 func (p *planner) siblingFixed(ctx context.Context, siblings []store.Finding) (bool, error) {
 	for _, s := range siblings {
-		rows, err := p.st.AlertsFor(ctx, s.ID)
+		rows, err := p.alertsFor(ctx, s.ID)
 		if err != nil {
 			return false, err
 		}
@@ -374,7 +410,7 @@ func (p *planner) coveredRow(f store.Finding, trigger, title string) store.Alert
 // covered stores a finding's trigger as already sent: it never pushes later.
 func (p *planner) covered(ctx context.Context, f store.Finding, trigger, title string) error {
 	al := p.coveredRow(f, trigger, title)
-	_, err := p.st.CoverAlert(ctx, &al)
+	_, err := p.coverAlert(ctx, &al)
 	return err
 }
 
@@ -424,7 +460,7 @@ func (p *planner) baseline(ctx context.Context, prod store.Product, open []store
 		return err
 	}
 	title, body := baselineMessage(prod, counts, listed)
-	_, err = p.st.QueueSummary(ctx, &store.Alert{ProductID: prod.ID,
+	_, err = p.queueSummary(ctx, &store.Alert{ProductID: prod.ID,
 		Dedup: fmt.Sprintf("baseline:%s:%d", prod.ID, prod.BaselineAt.Unix()), Title: title, Body: body,
 		CreatedAt: p.now, Covered: p.a.o.Sender == nil}, cover)
 	return err
@@ -448,7 +484,7 @@ func (p *planner) components(ctx context.Context, prod store.Product, compBase m
 		}
 		dedup := fmt.Sprintf("component:%s:%s:%d", prod.ID, name, at.Unix())
 		if len(fs) == 0 {
-			if _, err := p.st.CoverAlert(ctx, &store.Alert{ProductID: prod.ID, Dedup: dedup,
+			if _, err := p.coverAlert(ctx, &store.Alert{ProductID: prod.ID, Dedup: dedup,
 				Title: "No findings for " + name, CreatedAt: p.now}); err != nil {
 				return err
 			}
@@ -459,7 +495,7 @@ func (p *planner) components(ctx context.Context, prod store.Product, compBase m
 			return err
 		}
 		title, body := componentMessage(prod, name, counts, listed)
-		if _, err := p.st.QueueSummary(ctx, &store.Alert{ProductID: prod.ID, Dedup: dedup, Title: title, Body: body,
+		if _, err := p.queueSummary(ctx, &store.Alert{ProductID: prod.ID, Dedup: dedup, Title: title, Body: body,
 			CreatedAt: p.now, Covered: p.a.o.Sender == nil}, cover); err != nil {
 			return err
 		}
@@ -476,7 +512,7 @@ func (p *planner) finding(ctx context.Context, prod store.Product, f store.Findi
 	if f.Level != store.LevelNow && f.Level != store.LevelSoon {
 		return nil
 	}
-	rows, err := p.st.AlertsFor(ctx, f.ID)
+	rows, err := p.alertsFor(ctx, f.ID)
 	if err != nil {
 		return err
 	}
@@ -642,7 +678,7 @@ func (p *planner) siblingHistory(ctx context.Context, f store.Finding, siblings 
 	told map[string]bool, top int, hasRows bool, err error) {
 	told = map[string]bool{}
 	for _, s := range siblings {
-		rows, err := p.st.AlertsFor(ctx, s.ID)
+		rows, err := p.alertsFor(ctx, s.ID)
 		if err != nil {
 			return nil, 0, false, err
 		}
@@ -748,9 +784,9 @@ func exploitedMessage(in findingInput, l links) (title, body string) {
 // send a backlog. queued is false when its dedup existed already.
 func (p *planner) queue(ctx context.Context, al *store.Alert) (queued bool, err error) {
 	if p.a.o.Sender == nil {
-		return p.st.CoverAlert(ctx, al)
+		return p.coverAlert(ctx, al)
 	}
-	return p.st.QueueAlert(ctx, al)
+	return p.queueAlert(ctx, al)
 }
 
 // Send delivers pending alerts, each on its own: one failing does not hold up the next. At most MaxSends go out per
