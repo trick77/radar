@@ -723,3 +723,436 @@ func TestComponentMessage(t *testing.T) {
 		t.Errorf("message = %q, %q", title, body)
 	}
 }
+
+// findingOn saves (or updates) a finding of vuln on a component of product at a running version.
+func (e *env) findingOn(productID, component, running, vulnID, lvl string, triggers ...string) store.Finding {
+	e.t.Helper()
+	f := &store.Finding{VulnID: vulnID, ProductID: productID, Component: component, Running: running,
+		Version: running, Verdict: store.VerdictAffected, FixedIn: "1.83.7", Level: lvl, Triggers: triggers,
+		LastSeen: e.now}
+	if _, _, err := e.st.SaveFinding(e.t.Context(), f); err != nil {
+		e.t.Fatal(err)
+	}
+	return *f
+}
+
+func (e *env) mute(findingID int64, lvl string) {
+	e.t.Helper()
+	if err := e.st.SetMute(e.t.Context(), store.Mute{FindingID: findingID, MutedAt: e.now, Level: lvl}); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func TestPlan_siblingAlreadyToldDoesNotPushAgain(t *testing.T) {
+	e := newEnv(t)
+	e.baselined("litellm")
+	e.vuln("CVE-2026-1", "x")
+	e.findingOn("litellm", "litellm", "1.82.0", "CVE-2026-1", store.LevelNow, "kev", "critical")
+	e.run()
+	e.wantPushes(1)
+	b := e.findingOn("litellm", "litellm", "1.83.0", "CVE-2026-1", store.LevelNow, "kev", "critical")
+	e.run()
+	e.run()
+	e.wantPushes(1)
+	rows := e.rows(b.ID)
+	if got := dedups(rows); !slices.Equal(got, []string{fmt.Sprintf("f%d:critical", b.ID),
+		fmt.Sprintf("f%d:kev", b.ID)}) {
+		t.Fatalf("rows = %q", got)
+	}
+	for _, r := range rows {
+		if r.Title != coveredBySibling || r.SentAt == nil {
+			t.Errorf("row %+v is not covered by the sibling", r)
+		}
+	}
+}
+
+func TestPlan_siblingStrongNewTriggerPushes(t *testing.T) {
+	e := newEnv(t)
+	e.baselined("litellm")
+	e.vuln("CVE-2026-1", "x")
+	e.findingOn("litellm", "litellm", "1.82.0", "CVE-2026-1", store.LevelNow, "critical")
+	e.run()
+	e.wantPushes(1)
+	b := e.findingOn("litellm", "litellm", "1.83.0", "CVE-2026-1", store.LevelNow, "kev", "critical")
+	e.run()
+	e.wantPushes(2)
+	if body := e.snd.sent[1].Body; !strings.Contains(body, "CISA KEV") || !strings.Contains(body, "1․83․0") {
+		t.Errorf("body = %q", body)
+	}
+	want := []string{fmt.Sprintf("f%d:critical", b.ID), fmt.Sprintf("f%d:kev", b.ID)}
+	if got := dedups(e.rows(b.ID)); !slices.Equal(got, want) {
+		t.Errorf("rows = %q, want %q", got, want)
+	}
+}
+
+func TestPlan_siblingWeakNewTriggerAtToldLevel(t *testing.T) {
+	e := newEnv(t)
+	e.baselined("litellm")
+	e.vuln("CVE-2026-1", "x")
+	e.findingOn("litellm", "litellm", "1.82.0", "CVE-2026-1", store.LevelNow, "critical")
+	e.run()
+	b := e.findingOn("litellm", "litellm", "1.83.0", "CVE-2026-1", store.LevelNow, "critical", "epss")
+	e.run()
+	e.wantPushes(1)
+	for _, r := range e.rows(b.ID) {
+		if r.Dedup == fmt.Sprintf("f%d:epss", b.ID) && r.Title != coveredByEarlier {
+			t.Errorf("epss row = %+v", r)
+		}
+	}
+}
+
+func TestPlan_siblingLevelAboveToldPushes(t *testing.T) {
+	e := newEnv(t)
+	e.baselined("litellm")
+	e.vuln("CVE-2026-1", "x")
+	e.findingOn("litellm", "litellm", "1.82.0", "CVE-2026-1", store.LevelSoon, "high")
+	e.run()
+	e.wantPushes(1)
+	e.findingOn("litellm", "litellm", "1.83.0", "CVE-2026-1", store.LevelNow, "critical", "high")
+	e.run()
+	e.wantPushes(2)
+	if m := e.snd.sent[1]; m.Severity != notify.High {
+		t.Errorf("push = %+v", m)
+	}
+}
+
+func TestPlan_siblingMute(t *testing.T) {
+	e := newEnv(t)
+	e.baselined("litellm")
+	e.vuln("CVE-2026-1", "x")
+	a := e.findingOn("litellm", "litellm", "1.82.0", "CVE-2026-1", store.LevelSoon, "high")
+	e.run()
+	e.wantPushes(1)
+	e.mute(a.ID, store.LevelSoon)
+	b := e.findingOn("litellm", "litellm", "1.83.0", "CVE-2026-1", store.LevelSoon, "high", "epss")
+	e.run()
+	e.wantPushes(1)
+	if len(e.pending()) != 0 || len(e.rows(b.ID)) != 0 {
+		t.Errorf("pending = %+v, rows = %+v", e.pending(), e.rows(b.ID))
+	}
+	e.wantMute(b.ID, a.ID)
+	// B rises above its copied mute: it escalates on its own.
+	e.findingOn("litellm", "litellm", "1.83.0", "CVE-2026-1", store.LevelNow, "kev", "high", "epss")
+	e.run()
+	e.wantPushes(2)
+	if !strings.HasPrefix(e.snd.sent[1].Body, "Escalated") {
+		t.Errorf("body = %q", e.snd.sent[1].Body)
+	}
+	if _, muted, _ := e.st.Mute(t.Context(), a.ID); muted {
+		t.Error("the sibling's mute was kept: the escalation lifts the group's mute")
+	}
+	if _, muted, _ := e.st.Mute(t.Context(), b.ID); muted {
+		t.Error("B still muted after its escalation")
+	}
+}
+
+// wantMute asserts that finding id carries a mute equal to finding from's.
+func (e *env) wantMute(id, from int64) {
+	e.t.Helper()
+	want, ok, err := e.st.Mute(e.t.Context(), from)
+	if err != nil || !ok {
+		e.t.Fatalf("mute of %d: %v %v", from, ok, err)
+	}
+	got, ok, err := e.st.Mute(e.t.Context(), id)
+	if err != nil || !ok {
+		e.t.Fatalf("finding %d not muted: %v", id, err)
+	}
+	if got.Level != want.Level || !got.MutedAt.Equal(want.MutedAt) || got.Note != want.Note {
+		e.t.Errorf("mute = %+v, want %+v", got, want)
+	}
+}
+
+func TestPlan_siblingMutedAtNowSilencesNow(t *testing.T) {
+	e := newEnv(t)
+	e.baselined("litellm")
+	e.vuln("CVE-2026-1", "x")
+	a := e.findingOn("litellm", "litellm", "1.82.0", "CVE-2026-1", store.LevelNow, "critical")
+	e.run()
+	e.mute(a.ID, store.LevelNow)
+	b := e.findingOn("litellm", "litellm", "1.83.0", "CVE-2026-1", store.LevelNow, "kev", "critical")
+	e.run()
+	e.wantPushes(1)
+	if len(e.rows(b.ID)) != 0 {
+		t.Errorf("rows = %+v", e.rows(b.ID))
+	}
+	e.wantMute(b.ID, a.ID)
+}
+
+// findingSeen saves a new finding at a running version with the given first_seen, which steers the plan's order.
+func (e *env) findingSeen(running, lvl string, firstSeen time.Time, triggers ...string) store.Finding {
+	e.t.Helper()
+	f := &store.Finding{VulnID: "CVE-2026-1", ProductID: "litellm", Component: "litellm", Running: running,
+		Version: running, Verdict: store.VerdictAffected, FixedIn: "1.83.7", Level: lvl, Triggers: triggers,
+		FirstSeen: firstSeen, LastSeen: e.now}
+	if _, _, err := e.st.SaveFinding(e.t.Context(), f); err != nil {
+		e.t.Fatal(err)
+	}
+	return *f
+}
+
+// A mute copied from a sibling outlives the sibling's version.
+func TestPlan_siblingMuteSurvivesUpgrade(t *testing.T) {
+	e := newEnv(t)
+	e.baselined("litellm")
+	e.vuln("CVE-2026-1", "x")
+	a := e.findingOn("litellm", "litellm", "1.82.0", "CVE-2026-1", store.LevelSoon, "high")
+	e.run()
+	e.wantPushes(1)
+	if err := e.st.SetMute(t.Context(), store.Mute{FindingID: a.ID, MutedAt: e.now, Level: store.LevelSoon,
+		Note: "later"}); err != nil {
+		t.Fatal(err)
+	}
+	e.now = e.now.Add(time.Minute)
+	b := e.findingOn("litellm", "litellm", "1.83.0", "CVE-2026-1", store.LevelSoon, "high")
+	e.run()
+	e.wantMute(b.ID, a.ID)
+	if err := e.st.ResolveFinding(t.Context(), a.ID, e.now); err != nil {
+		t.Fatal(err)
+	}
+	e.run()
+	e.run()
+	e.wantPushes(1)
+	e.findingOn("litellm", "litellm", "1.83.0", "CVE-2026-1", store.LevelNow, "critical", "high")
+	e.run()
+	e.run()
+	e.wantPushes(2)
+	if !strings.HasPrefix(e.snd.sent[1].Body, "Escalated") {
+		t.Errorf("body = %q", e.snd.sent[1].Body)
+	}
+}
+
+// A vuln muted at soon on two running versions rises to now on both in one plan: one push, whichever version the
+// plan reaches first, and both mutes are cleared.
+func TestPlan_siblingsEscalateOnce(t *testing.T) {
+	for _, bFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("bFirst=%v", bFirst), func(t *testing.T) {
+			e := newEnv(t)
+			e.baselined("litellm")
+			e.vuln("CVE-2026-1", "x")
+			seenB := e.now.Add(time.Hour) // newer first_seen is planned first
+			if !bFirst {
+				seenB = e.now.Add(-time.Hour)
+			}
+			a := e.findingSeen("1.82.0", store.LevelSoon, e.now, "high")
+			e.run()
+			e.wantPushes(1)
+			e.mute(a.ID, store.LevelSoon)
+			b := e.findingSeen("1.83.0", store.LevelSoon, seenB, "high")
+			e.run()
+			e.wantMute(b.ID, a.ID)
+			e.now = e.now.Add(time.Minute)
+			e.findingSeen("1.82.0", store.LevelNow, e.now, "critical", "high")
+			e.findingSeen("1.83.0", store.LevelNow, e.now, "critical", "high")
+			e.run()
+			e.run()
+			e.wantPushes(2)
+			for _, id := range []int64{a.ID, b.ID} {
+				if _, muted, _ := e.st.Mute(t.Context(), id); muted {
+					t.Errorf("finding %d still muted", id)
+				}
+			}
+			if n := len(e.activity("unmuted")); n != 1 { // one mute for the group, lifted once
+				t.Errorf("unmuted activities = %d, want 1", n)
+			}
+		})
+	}
+}
+
+// A vuln muted at now on two running versions gains kev on both in one plan: the group's mute is lifted with one
+// "Now exploited" push, whichever version the plan reaches first, and both mutes are cleared.
+func TestPlan_siblingsGainKevOnce(t *testing.T) {
+	for _, bFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("bFirst=%v", bFirst), func(t *testing.T) {
+			e := newEnv(t)
+			e.baselined("litellm")
+			e.vuln("CVE-2026-1", "x")
+			seenB := e.now.Add(time.Hour) // newer first_seen is planned first
+			if !bFirst {
+				seenB = e.now.Add(-time.Hour)
+			}
+			a := e.findingSeen("1.82.0", store.LevelNow, e.now, "critical")
+			e.run()
+			e.wantPushes(1)
+			e.mute(a.ID, store.LevelNow)
+			b := e.findingSeen("1.83.0", store.LevelNow, seenB, "critical")
+			e.run()
+			e.wantMute(b.ID, a.ID)
+			e.now = e.now.Add(time.Minute)
+			e.findingSeen("1.82.0", store.LevelNow, e.now, "kev", "critical")
+			e.findingSeen("1.83.0", store.LevelNow, e.now, "kev", "critical")
+			e.run()
+			e.run()
+			e.wantPushes(2)
+			if body := e.snd.sent[1].Body; !strings.HasPrefix(body, "Now exploited: ") {
+				t.Errorf("body = %q", body)
+			}
+			for _, id := range []int64{a.ID, b.ID} {
+				if _, muted, _ := e.st.Mute(t.Context(), id); muted {
+					t.Errorf("finding %d still muted", id)
+				}
+			}
+			if n := len(e.activity("unmuted")); n != 1 { // one mute for the group, lifted once
+				t.Errorf("unmuted activities = %d, want 1", n)
+			}
+		})
+	}
+}
+
+// Unmuted, a rise on two running versions without a new strong trigger pushes once.
+func TestPlan_siblingsRiseOnce(t *testing.T) {
+	e := newEnv(t)
+	e.baselined("litellm")
+	e.vuln("CVE-2026-1", "x")
+	e.findingOn("litellm", "litellm", "1.82.0", "CVE-2026-1", store.LevelSoon, "high")
+	e.run()
+	b := e.findingOn("litellm", "litellm", "1.83.0", "CVE-2026-1", store.LevelSoon, "high")
+	e.run()
+	if rows := e.rows(b.ID); len(rows) != 1 || rows[0].Title != coveredBySibling {
+		t.Fatalf("rows = %+v", rows)
+	}
+	e.findingOn("litellm", "litellm", "1.82.0", "CVE-2026-1", store.LevelNow, "critical", "high", "epss")
+	e.findingOn("litellm", "litellm", "1.83.0", "CVE-2026-1", store.LevelNow, "critical", "high", "epss")
+	e.run()
+	e.run()
+	e.wantPushes(2)
+}
+
+// A pending alert whose finding resolved still goes out while another running version has the vuln open.
+func TestSend_resolvedWithOpenSiblingStillSends(t *testing.T) {
+	e := newEnv(t)
+	e.baselined("litellm")
+	e.vuln("CVE-2026-1", "x")
+	a := e.findingOn("litellm", "litellm", "1.82.0", "CVE-2026-1", store.LevelNow, "kev")
+	e.snd.errs = []error{errors.New("down")}
+	e.run()
+	e.wantPushes(0)
+	b := e.findingOn("litellm", "litellm", "1.83.0", "CVE-2026-1", store.LevelNow, "kev")
+	e.run()
+	if rows := e.rows(b.ID); len(rows) != 1 || rows[0].Title != coveredBySibling {
+		t.Fatalf("rows = %+v", rows)
+	}
+	if err := e.st.ResolveFinding(t.Context(), a.ID, e.now); err != nil {
+		t.Fatal(err)
+	}
+	e.now = e.now.Add(5 * time.Minute)
+	e.run()
+	e.wantPushes(1)
+	if rows := e.rows(a.ID); len(rows) != 1 || rows[0].SentAt == nil || rows[0].GaveUpAt != nil {
+		t.Errorf("rows = %+v", rows)
+	}
+	if len(e.pending()) != 0 {
+		t.Errorf("pending = %+v", e.pending())
+	}
+}
+
+func TestPlan_siblingsNewInOnePlanPushOnce(t *testing.T) {
+	e := newEnv(t)
+	e.baselined("litellm")
+	e.vuln("CVE-2026-1", "x")
+	a := e.findingOn("litellm", "litellm", "1.82.0", "CVE-2026-1", store.LevelNow, "kev", "critical")
+	b := e.findingOn("litellm", "litellm", "1.83.0", "CVE-2026-1", store.LevelNow, "kev", "critical")
+	e.run()
+	e.run()
+	e.wantPushes(1)
+	if len(e.rows(a.ID)) != 2 || len(e.rows(b.ID)) != 2 {
+		t.Errorf("rows a = %q, b = %q", dedups(e.rows(a.ID)), dedups(e.rows(b.ID)))
+	}
+}
+
+func TestPlan_otherComponentOrProductIsNoSibling(t *testing.T) {
+	e := newEnv(t)
+	e.baselined("litellm")
+	e.baselined("php")
+	if err := e.st.SetComponentBaseline(t.Context(), "litellm", "proxy", e.now); err != nil {
+		t.Fatal(err)
+	}
+	e.vuln("CVE-2026-1", "x")
+	e.findingOn("litellm", "litellm", "1.82.0", "CVE-2026-1", store.LevelNow, "kev")
+	e.run()
+	e.wantPushes(1)
+	e.findingOn("litellm", "proxy", "1.83.0", "CVE-2026-1", store.LevelNow, "kev")
+	e.run()
+	e.wantPushes(2)
+	e.findingOn("php", "php", "8.3.1", "CVE-2026-1", store.LevelNow, "kev")
+	e.run()
+	e.wantPushes(3)
+}
+
+func TestPlan_resolvedIsNoSibling(t *testing.T) {
+	e := newEnv(t)
+	e.baselined("litellm")
+	e.vuln("CVE-2026-1", "x")
+	a := e.findingOn("litellm", "litellm", "1.82.0", "CVE-2026-1", store.LevelNow, "kev")
+	e.run()
+	e.wantPushes(1)
+	e.mute(a.ID, store.LevelNow)
+	if err := e.st.ResolveFinding(t.Context(), a.ID, e.now); err != nil {
+		t.Fatal(err)
+	}
+	e.findingOn("litellm", "litellm", "1.83.0", "CVE-2026-1", store.LevelNow, "kev")
+	e.run()
+	e.wantPushes(2)
+	if strings.HasPrefix(e.snd.sent[1].Body, "Escalated") {
+		t.Errorf("body = %q, want a first push", e.snd.sent[1].Body)
+	}
+}
+
+// Unmuting lifts the group's mute: no Plan copies it back from a sibling, and pushes resume.
+func TestPlan_unmuteSticksForTheGroup(t *testing.T) {
+	e := newEnv(t)
+	e.baselined("litellm")
+	e.vuln("CVE-2026-1", "x")
+	a := e.findingOn("litellm", "litellm", "1.82.0", "CVE-2026-1", store.LevelSoon, "high")
+	e.run()
+	e.wantPushes(1)
+	e.mute(a.ID, store.LevelSoon)
+	b := e.findingOn("litellm", "litellm", "1.83.0", "CVE-2026-1", store.LevelSoon, "high")
+	e.run()
+	e.wantMute(b.ID, a.ID)
+	// What the mute link's unmute does.
+	if n, err := e.st.ClearMuteGroup(t.Context(), b.ID); err != nil || n != 2 {
+		t.Fatalf("cleared = %d, %v", n, err)
+	}
+	e.run()
+	e.run()
+	if ms, err := e.st.Mutes(t.Context()); err != nil || len(ms) != 0 {
+		t.Fatalf("mutes = %v, %v", ms, err)
+	}
+	e.wantPushes(1)
+	e.findingOn("litellm", "litellm", "1.83.0", "CVE-2026-1", store.LevelSoon, "kev", "high")
+	e.run()
+	e.wantPushes(2)
+}
+
+// A finding that told kev at now, fell to soon and was muted there rises to now again while a new running version
+// appears: exactly one push whichever is planned first, and the group ends unmuted.
+func TestPlan_mutedRiseWithNewSiblingPushesOnce(t *testing.T) {
+	for _, newFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("newFirst=%v", newFirst), func(t *testing.T) {
+			e := newEnv(t)
+			e.baselined("litellm")
+			e.vuln("CVE-2026-1", "x")
+			s := e.findingSeen("1.82.0", store.LevelNow, e.now, "kev")
+			e.run()
+			e.wantPushes(1)
+			e.findingSeen("1.82.0", store.LevelSoon, e.now, "kev")
+			e.run()
+			e.mute(s.ID, store.LevelSoon)
+			e.now = e.now.Add(time.Minute)
+			seenF := e.now.Add(time.Hour) // newer first_seen is planned first
+			if !newFirst {
+				seenF = t0.Add(-time.Hour)
+			}
+			e.findingSeen("1.82.0", store.LevelNow, e.now, "kev")
+			f := e.findingSeen("1.83.0", store.LevelNow, seenF, "kev")
+			e.run()
+			e.run()
+			e.wantPushes(2)
+			for _, id := range []int64{s.ID, f.ID} {
+				if _, muted, _ := e.st.Mute(t.Context(), id); muted {
+					t.Errorf("finding %d still muted", id)
+				}
+			}
+		})
+	}
+}

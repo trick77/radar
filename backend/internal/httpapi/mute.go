@@ -31,29 +31,50 @@ type muteRequest struct {
 	Note   string `json:"note"`
 }
 
-// muteFinding reads the finding a request's token signs, or the newest successor of it; false after a 404 (a bad
-// token and an unknown finding look the same) or a 500.
-func (a *api) muteFinding(w http.ResponseWriter, r *http.Request) (store.Finding, bool) {
+// muteFinding reads the finding a request's token addresses (muteTarget); false after a 404 (a bad token and an
+// unknown finding look the same) or a 500. signed is the finding the token was signed for, after its successors.
+func (a *api) muteFinding(w http.ResponseWriter, r *http.Request) (f, signed store.Finding, ok bool) {
 	if len(a.d.Secret) == 0 {
 		notFound(w)
-		return store.Finding{}, false
+		return store.Finding{}, store.Finding{}, false
 	}
 	id, ok := alert.Verify(a.d.Secret, r.PathValue("token"))
 	if !ok {
 		notFound(w)
-		return store.Finding{}, false
+		return store.Finding{}, store.Finding{}, false
 	}
-	// A running-version change hands alerts and mute to a successor finding: the link follows it.
-	f, ok, err := a.d.Store.LatestFinding(r.Context(), id)
+	f, signed, ok, err := muteTarget(r, a.d.Store, id)
 	if err != nil {
 		failed(w, r, err)
-		return store.Finding{}, false
+		return store.Finding{}, store.Finding{}, false
 	}
 	if !ok {
 		notFound(w)
-		return store.Finding{}, false
+		return store.Finding{}, store.Finding{}, false
 	}
-	return f, true
+	return f, signed, true
+}
+
+// muteTarget is the finding a mute link for id acts on. A running-version change hands alerts and mute to a
+// successor finding: the link follows it. A version that appeared while the signed one was still running is a
+// sibling, not a successor: once the signed finding is resolved the link acts on the oldest open sibling (same
+// product, vuln and component), and on the resolved finding only when none is open.
+func muteTarget(r *http.Request, st *store.Store, id int64) (f, signed store.Finding, ok bool, err error) {
+	signed, ok, err = st.LatestFinding(r.Context(), id)
+	if err != nil || !ok {
+		return store.Finding{}, store.Finding{}, ok, err
+	}
+	if signed.ResolvedAt == nil {
+		return signed, signed, true, nil
+	}
+	sibs, err := st.OpenSiblings(r.Context(), signed)
+	if err != nil {
+		return store.Finding{}, store.Finding{}, false, err
+	}
+	if len(sibs) > 0 {
+		return sibs[0], signed, true, nil
+	}
+	return signed, signed, true, nil
 }
 
 // writeMuteState answers with the finding's mute state, read afresh.
@@ -76,17 +97,18 @@ func (a *api) writeMuteState(w http.ResponseWriter, r *http.Request, f store.Fin
 
 // getMute answers GET /api/v1/mute/{token}. It never changes anything: chat apps fetch links for their previews.
 func (a *api) getMute(w http.ResponseWriter, r *http.Request) {
-	f, ok := a.muteFinding(w, r)
+	f, _, ok := a.muteFinding(w, r)
 	if !ok {
 		return
 	}
 	a.writeMuteState(w, r, f)
 }
 
-// postMute answers POST /api/v1/mute/{token}: mutes the finding at its current level, or unmutes it. Only a finding
-// that was alerted can be muted.
+// postMute answers POST /api/v1/mute/{token}: mutes the finding at its current level, or unmutes it, together with
+// its open siblings (the same vuln at other running versions). Only a finding that was alerted can be muted: the
+// addressed one or, when the link moved to a sibling, the one it was signed for.
 func (a *api) postMute(w http.ResponseWriter, r *http.Request) {
-	f, ok := a.muteFinding(w, r)
+	f, signed, ok := a.muteFinding(w, r)
 	if !ok {
 		return
 	}
@@ -105,6 +127,9 @@ func (a *api) postMute(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, st := r.Context(), a.d.Store
 	alerts, err := st.AlertsFor(ctx, f.ID)
+	if err == nil && len(alerts) == 0 && signed.ID != f.ID {
+		alerts, err = st.AlertsFor(ctx, signed.ID)
+	}
 	if err != nil {
 		failed(w, r, err)
 		return
@@ -121,8 +146,8 @@ func (a *api) postMute(w http.ResponseWriter, r *http.Request) {
 	a.writeMuteState(w, r, f)
 }
 
-// applyMute stores the mute or its removal and its activity entry. Unmuting a finding that is not muted changes
-// nothing.
+// applyMute stores the mute or its removal, for the finding and its open siblings alike, and its activity entry.
+// Unmuting a group that is not muted changes nothing.
 func (a *api) applyMute(r *http.Request, f store.Finding, req muteRequest) error {
 	ctx, st, now := r.Context(), a.d.Store, a.now()
 	products, err := st.Products(ctx)
@@ -138,7 +163,8 @@ func (a *api) applyMute(r *http.Request, f store.Finding, req muteRequest) error
 	where += " " + f.Running
 	act := store.Activity{At: now, ProductID: f.ProductID, VulnID: f.VulnID}
 	if req.Action == actionMute {
-		if err := st.SetMute(ctx, store.Mute{FindingID: f.ID, MutedAt: now, Level: f.Level, Note: req.Note}); err != nil {
+		if err := st.SetMuteGroup(ctx, store.Mute{FindingID: f.ID, MutedAt: now, Level: f.Level,
+			Note: req.Note}); err != nil {
 			return err
 		}
 		act.Kind, act.Text = "muted", fmt.Sprintf("%s muted in %s", f.VulnID, where)
@@ -147,10 +173,8 @@ func (a *api) applyMute(r *http.Request, f store.Finding, req muteRequest) error
 		}
 		return st.AddActivity(ctx, act)
 	}
-	if _, muted, err := st.Mute(ctx, f.ID); err != nil || !muted {
-		return err
-	}
-	if err := st.ClearMute(ctx, f.ID); err != nil {
+	n, err := st.ClearMuteGroup(ctx, f.ID)
+	if err != nil || n == 0 {
 		return err
 	}
 	act.Kind, act.Text = "unmuted", fmt.Sprintf("%s unmuted in %s", f.VulnID, where)
