@@ -1,0 +1,54 @@
+# Radar from the released image. Start, in this directory:
+#
+#   1. cp .env.example .env                              (then fill it in, every line is explained there)
+#   2. mkdir -p data conf && cp watchlist.example.yaml conf/watchlist.yaml   (then list your products)
+#   3. sudo chown -R 65532:65532 data conf
+#   4. docker compose up -d
+#
+# Test notification to every channel in BACKEND_NOTIFY_URLS: docker compose run --rm radar notify-test
+# The watchlist is read once at start: docker compose restart radar after editing it.
+services:
+  radar:
+    image: ghcr.io/trick77/radar:latest
+    # docker compose up --build builds it from this checkout instead.
+    build:
+      context: .
+      dockerfile: backend/Containerfile
+    restart: unless-stopped
+    # distroless nonroot's own uid, never 1000 (the host's first user). Host ./data must belong to it, ./conf be
+    # readable by it: sudo chown -R 65532:65532 data conf
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    # BACKEND_* and LLMWIRE_* reach the container as they are; .env holds tokens and notification credentials.
+    env_file: .env
+    # ./data: the database and the generated mute key, writable. ./conf: watchlist.yaml, read-only inside.
+    volumes:
+      - ./data:/data
+      - ./conf:/conf:ro
+    # Loopback only: a reverse proxy on the host terminates TLS and forwards to it (BACKEND_PUBLIC_URL is the
+    # proxy's address). Behind Traefik on a shared network instead: drop ports, enable the block below.
+    ports:
+      - "127.0.0.1:8080:8080"
+    # networks:
+    #   - traefik
+    # labels:
+    #   traefik.enable: "true"
+    #   traefik.docker.network: traefik
+    #   traefik.http.services.radar.loadbalancer.server.port: "8080"
+    #   traefik.http.routers.radar.rule: Host(`radar.example.org`)
+    #   traefik.http.routers.radar.entrypoints: websecure
+    #   traefik.http.routers.radar.tls: "true"
+    healthcheck:
+      # Exec form: distroless has no shell.
+      test: ["CMD", "/radar", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+# networks:
+#   traefik:
+#     external: true
