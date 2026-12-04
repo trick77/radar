@@ -25,13 +25,19 @@ func TestFinding_lifecycle(t *testing.T) {
 	addProduct(t, s, "p")
 	id, _ := upsert(t, s, source.Advisory{Source: "nvd", ID: "CVE-2026-1"}, t0)
 
+	zero := 0
 	f := Finding{VulnID: id, ProductID: "p", Component: "core", Running: "1.0", Version: "1.0", Verdict: VerdictAffected,
-		FixedIn: "1.1", Level: LevelWatch, Triggers: []string{"cvss"}, Baseline: true, LastSeen: t0}
+		FixedIn: "1.1", CleanIn: "1.2", FixKnown: &zero, Level: LevelWatch, Triggers: []string{"cvss"}, Baseline: true,
+		LastSeen: t0}
 	isNew, prev, err := s.SaveFinding(ctx, &f)
 	if err != nil || !isNew || prev != "" || f.ID == 0 || !f.FirstSeen.Equal(t0) {
 		t.Fatalf("new = %v, %q, %v; f = %+v", isNew, prev, err, f)
 	}
 	firstID := f.ID
+	// A checked fix without known vulnerabilities (0) stays apart from an unchecked one (nil).
+	if got, _, _ := s.Finding(ctx, firstID); got.FixKnown == nil || *got.FixKnown != 0 || got.CleanIn != "1.2" {
+		t.Errorf("fix known %v, clean in %q", got.FixKnown, got.CleanIn)
+	}
 
 	t1 := t0.Add(time.Hour)
 	g := Finding{VulnID: id, ProductID: "p", Component: "core", Running: "1.0", Version: "1.0.1", Verdict: VerdictUnknown,
@@ -70,6 +76,14 @@ func TestFinding_lifecycle(t *testing.T) {
 	}
 	if got, _, _ := s.Finding(ctx, firstID); got.ResolvedAt != nil {
 		t.Error("reopened finding still resolved")
+	}
+	three := 3
+	h.FixKnown, h.CleanIn = &three, "1.4"
+	if _, _, err := s.SaveFinding(ctx, &h); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := s.Finding(ctx, firstID); got.FixKnown == nil || *got.FixKnown != 3 || got.CleanIn != "1.4" {
+		t.Errorf("updated fix known %v, clean in %q", got.FixKnown, got.CleanIn)
 	}
 	if _, ok, err := s.Finding(ctx, 999); ok || err != nil {
 		t.Errorf("missing finding = %v, %v", ok, err)

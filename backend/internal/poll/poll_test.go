@@ -628,3 +628,64 @@ func TestFreshInstallIsQuiet(t *testing.T) {
 		t.Errorf("summary alerts = %v, want %v", summaries, want)
 	}
 }
+
+// The fix of a finding is itself hit by another advisory: the finding counts it, points to the next clean release
+// once one is stored, and the window around the running version is checked; none of it is news.
+func TestUpgradeTargetHitByAnotherAdvisory(t *testing.T) {
+	p := litellmProduct
+	p.Repo = ""
+	e := newEnv(t, p)
+	e.src.add("litellm", SrcOSV,
+		pypiAdvisory("osv", "CVE-2026-1", nil, source.SeverityHigh, vercmp.Range{Introduced: "1.80.0", Fixed: "1.83.7"}),
+		pypiAdvisory("osv", "CVE-2026-2", nil, source.SeverityHigh, vercmp.Range{Introduced: "1.83.0", Fixed: "1.83.9"}))
+	e.src.releases["litellm/litellm"] = []source.Release{{Version: "1.82.0"}, {Version: "1.83.7"}, {Version: "1.83.8"}}
+	e.scan(t)
+	f := one(t, e.findings(t, store.FindingQuery{}))
+	if f.VulnID != "CVE-2026-1" || f.FixedIn != "1.83.7" || f.FixKnown == nil || *f.FixKnown != 1 || f.CleanIn != "" {
+		t.Fatalf("finding = %+v", f)
+	}
+
+	e.src.releases["litellm/litellm"] = append(e.src.releases["litellm/litellm"], source.Release{Version: "1.83.9"},
+		source.Release{Version: "1.84.0"})
+	e.run(t, e.p.PassFast)
+	f = one(t, e.findings(t, store.FindingQuery{}))
+	if f.FixedIn != "1.83.7" || f.FixKnown == nil || *f.FixKnown != 1 || f.CleanIn != "1.83.9" {
+		t.Errorf("finding after the clean release = %+v", f)
+	}
+	for _, kind := range []string{"finding-new", "level-up"} {
+		if a := e.activity(t, kind); len(a) != 0 {
+			t.Errorf("%s activity = %+v", kind, a)
+		}
+	}
+	checks, err := e.st.ReleaseChecks(ctx, "litellm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][]string{}
+	for _, c := range checks {
+		got[c.Version] = c.Affected
+	}
+	want := map[string][]string{"1.82.0": {"CVE-2026-1"}, "1.83.9": nil, "1.84.0": nil}
+	if !maps.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("release checks = %+v", checks)
+	}
+}
+
+// A managed library's fix is checked, but no clean version is searched: the Boot release decides what gets
+// installed.
+func TestManagedFixIsCheckedNotSearched(t *testing.T) {
+	e := newEnv(t, bootProduct)
+	e.src.boot["3.4.0"] = map[string]string{"spring-boot": "3.4.0", "tomcat": "10.1.33"}
+	tomcat := func(id, introduced, fixed string) source.Advisory {
+		return source.Advisory{Source: "osv", ID: id, Severity: source.SeverityHigh, Affected: []source.Affected{
+			{Package: tomcatPkg, Ranges: []vercmp.Range{{Introduced: introduced, Fixed: fixed}}}}}
+	}
+	e.src.add("spring", SrcOSV, tomcat("CVE-2025-24813", "10.1.0", "10.1.35"),
+		tomcat("CVE-2025-31650", "10.1.34", "10.1.40"))
+	e.src.releases["spring/tomcat"] = []source.Release{{Version: "10.1.35"}, {Version: "10.1.40"}}
+	e.run(t, e.p.PassFast)
+	f := one(t, e.findings(t, store.FindingQuery{}))
+	if f.Component != "tomcat" || f.FixedIn != "10.1.35" || f.FixKnown == nil || *f.FixKnown != 1 || f.CleanIn != "" {
+		t.Errorf("finding = %+v", f)
+	}
+}

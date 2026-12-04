@@ -163,6 +163,22 @@ type Release struct {
 	FirstSeen  time.Time
 }
 
+// ReleaseCheck is one release of a product's component checked against every stored advisory. A version without a
+// row was not checked.
+//
+// Table: release_check
+type ReleaseCheck struct {
+	ProductID string
+	Component string
+	Version   string
+	// Affected and Unknown are the vuln ids that affect the version and those whose affectedness is unknown, sorted.
+	Affected []string
+	Unknown  []string
+	// Complete is false when the advisory sources are known not to cover the version.
+	Complete  bool
+	CheckedAt time.Time
+}
+
 // Cycle is a product's release line and its support window.
 //
 // Table: cycle
@@ -192,6 +208,11 @@ type Finding struct {
 	// Verdict is VerdictAffected or VerdictUnknown.
 	Verdict string
 	FixedIn string
+	// CleanIn is the lowest checked version at or above FixedIn with no known vulnerability; empty when none was
+	// found or it was not searched.
+	CleanIn string
+	// FixKnown counts the affected advisories hitting FixedIn; nil when it was not checked.
+	FixKnown *int
 	// Level is LevelNow, LevelSoon or LevelWatch; Triggers say why.
 	Level    string
 	Triggers []string

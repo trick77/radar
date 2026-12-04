@@ -2,7 +2,7 @@
 
 # Database schema
 
-19 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+20 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## activity
 
@@ -171,6 +171,8 @@ Go types:
 | `last_seen` | INTEGER | no |  |  |
 | `resolved_at` | INTEGER | yes |  |  |
 | `successor_id` | INTEGER | yes |  |  |
+| `clean_in` | TEXT | no | `''` |  |
+| `fix_known` | INTEGER | yes |  |  |
 
 Foreign keys:
 
@@ -257,6 +259,26 @@ Go types:
 | `prerelease` | INTEGER | no | `0` |  |
 | `yanked` | INTEGER | no | `0` |  |
 | `first_seen` | INTEGER | no |  |  |
+
+Foreign keys:
+
+- `product_id` → `product` (`id`), on delete CASCADE
+
+## release_check
+
+Go types:
+
+- `store.ReleaseCheck` (internal/store): ReleaseCheck is one release of a product's component checked against every stored advisory. A version without a row was not checked.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `product_id` | TEXT | no |  | 1 |
+| `component` | TEXT | no |  | 2 |
+| `version` | TEXT | no |  | 3 |
+| `affected` | TEXT | no | `'[]'` |  |
+| `unknown` | TEXT | no | `'[]'` |  |
+| `complete` | INTEGER | no | `1` |  |
+| `checked_at` | INTEGER | no |  |  |
 
 Foreign keys:
 
@@ -480,6 +502,8 @@ erDiagram
         INTEGER last_seen
         INTEGER resolved_at
         INTEGER successor_id FK
+        TEXT clean_in
+        INTEGER fix_known
     }
     llm_output {
         TEXT vuln_id PK, FK
@@ -514,6 +538,15 @@ erDiagram
         INTEGER prerelease
         INTEGER yanked
         INTEGER first_seen
+    }
+    release_check {
+        TEXT product_id PK, FK
+        TEXT component PK
+        TEXT version PK
+        TEXT affected
+        TEXT unknown
+        INTEGER complete
+        INTEGER checked_at
     }
     running_version {
         TEXT product_id PK, FK
@@ -597,6 +630,7 @@ erDiagram
     llm_output }o--|| vuln : "vuln_id"
     mute |o--|| finding : "finding_id"
     release }o--|| product : "product_id"
+    release_check }o--|| product : "product_id"
     running_version }o--|| product : "product_id"
     signal |o--|| vuln : "vuln_id"
     snapshot }o--|| product : "product_id"

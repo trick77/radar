@@ -130,7 +130,7 @@ func findingMessage(in findingInput, l links) (title, body string) {
 	}
 	rest = append(rest, affected)
 	if f.FixedIn != "" {
-		rest = append(rest, "Fix: upgrade to "+notify.Plain(f.FixedIn, maxVersion)+" or later")
+		rest = append(rest, fixLine(f))
 	} else {
 		rest = append(rest, "No fixed version known yet")
 	}
@@ -162,6 +162,25 @@ func findingMessage(in findingInput, l links) (title, body string) {
 		title = clip(title, runes(title)-over)
 	}
 	return title, body
+}
+
+// fixLine is the fix line of a finding with a fixed version: a warning when the fix has known vulnerabilities of
+// its own, pointing to the checked clean version when one was found.
+func fixLine(f store.Finding) string {
+	fixed := notify.Plain(f.FixedIn, maxVersion)
+	if f.FixKnown == nil || *f.FixKnown <= 0 {
+		return "Fix: upgrade to " + fixed + " or later"
+	}
+	n, noun := strconv.Itoa(*f.FixKnown), "vulnerabilities"
+	if *f.FixKnown == 1 {
+		noun = "vulnerability"
+	}
+	if f.CleanIn != "" && f.CleanIn != f.FixedIn {
+		clean := notify.Plain(f.CleanIn, maxVersion)
+		return "Fix: upgrade to " + clean + " (" + fixed + " fixes this but has " + n + " known " + noun + "; " +
+			clean + " has none known)"
+	}
+	return "Fix: upgrade to " + fixed + " or later (it has " + n + " other known " + noun + ")"
 }
 
 // levelCounts counts open findings per level.

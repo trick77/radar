@@ -13,6 +13,7 @@ import (
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
 	"github.com/trick77/radar/internal/vercmp"
+	"github.com/trick77/radar/internal/watch"
 )
 
 // candidate is one non-withdrawn source record of a vuln, as the advisory Match reads.
@@ -167,6 +168,8 @@ type judged struct {
 	old      store.Finding
 	had      bool
 	inherits *store.Finding // the finding of the running version this one replaces
+	fixKnown *int           // affected advisories hitting the fix; nil when not checked
+	cleanIn  string         // the lowest checked version at or above the fix with none known
 }
 
 // judgeProduct judges every running version and component of prod: findings are saved, the open findings no longer
@@ -200,6 +203,12 @@ func (p *Poller) judgeProduct(ctx context.Context, ps *pass, idx recordIndex, pr
 		open[findingKey{f.VulnID, f.Component, f.Running}] = f
 	}
 	produced := map[findingKey]bool{}
+	ck := newChecker(idx)
+	// A clean upgrade target is searched in the self component's releases only where those are what gets
+	// installed: not for a Boot product (its managed libraries move with it), not for WordPress (its core advisories
+	// cover the running versions only).
+	searchClean := prod.Kind != string(watch.KindWordPress) &&
+		!slices.ContainsFunc(targets, func(t Target) bool { return t.Component.Role == store.RoleManaged })
 	var todo []judged
 	for _, t := range targets {
 		var rels []store.Release // the component's releases, read when a fix target is needed
@@ -244,7 +253,21 @@ func (p *Poller) judgeProduct(ctx context.Context, ps *pass, idx recordIndex, pr
 						vd.fixed = fixTarget(sc, rels, vd.last, ver)
 					}
 				}
-				todo = append(todo, judged{key: key, t: t, ver: ver, vd: vd, quiet: quiet, old: old, had: had})
+				j := judged{key: key, t: t, ver: ver, vd: vd, quiet: quiet, old: old, had: had}
+				if sc, ok := schemeOf(t); ok && vd.fixed != "" && vercmp.Valid(sc, vd.fixed) {
+					hits := func(v string) int { return len(ck.version(t, v).affected) }
+					n := hits(vd.fixed)
+					j.fixKnown = &n
+					if searchClean && t.Component.Role == store.RoleSelf {
+						if rels == nil {
+							if rels, err = st.Releases(ctx, prod.ID, t.Component.Name); err != nil {
+								return nil, err
+							}
+						}
+						j.cleanIn = cleanTarget(sc, stableVersions(sc, rels), vd.fixed, hits)
+					}
+				}
+				todo = append(todo, j)
 			}
 		}
 		if judgedAny {
@@ -269,6 +292,9 @@ func (p *Poller) judgeProduct(ctx context.Context, ps *pass, idx recordIndex, pr
 		if err := ps.activity(ctx, "finding-resolved", prod.ID, f.VulnID, text); err != nil {
 			return nil, err
 		}
+	}
+	if err := p.checkReleases(ctx, ps, prod, targets, compVer, ck); err != nil {
+		return nil, err
 	}
 	return judgedNames, nil
 }
@@ -469,12 +495,14 @@ func (p *Poller) saveFinding(ctx context.Context, ps *pass, prod store.Product, 
 		verdictText = store.VerdictUnknown
 	}
 	f := &store.Finding{VulnID: vulnID, ProductID: prod.ID, Component: t.Component.Name, Running: run, Version: ver,
-		Verdict: verdictText, FixedIn: vd.fixed, Level: lvl, Triggers: triggers, Baseline: j.quiet, LastSeen: ps.now}
+		Verdict: verdictText, FixedIn: vd.fixed, CleanIn: j.cleanIn, FixKnown: j.fixKnown, Level: lvl,
+		Triggers: triggers, Baseline: j.quiet, LastSeen: ps.now}
 	isNew, prev, err := st.SaveFinding(ctx, f)
 	if err != nil {
 		return err
 	}
 	if isNew || !had || old.Version != f.Version || old.Verdict != f.Verdict || old.FixedIn != f.FixedIn ||
+		old.CleanIn != f.CleanIn || !sameCount(old.FixKnown, f.FixKnown) ||
 		old.Level != f.Level || !slices.Equal(old.Triggers, f.Triggers) {
 		ps.changed = true
 	}

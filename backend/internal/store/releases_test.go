@@ -101,6 +101,74 @@ func TestComponentVersions(t *testing.T) {
 	}
 }
 
+func TestReleaseChecks(t *testing.T) {
+	s := open(t)
+	ctx := t.Context()
+	addProduct(t, s, "p")
+	t1 := t0.Add(time.Hour)
+	checks := []ReleaseCheck{
+		{ProductID: "p", Component: "core", Version: "1.1", Complete: true, CheckedAt: t0},
+		{ProductID: "p", Component: "core", Version: "1.0", Affected: []string{"CVE-1", "CVE-2"}, Unknown: []string{"GHSA-x"},
+			Complete: false, CheckedAt: t0},
+	}
+	changed, err := s.PutReleaseChecks(ctx, "p", checks)
+	if err != nil || !changed {
+		t.Fatalf("first put = %v, %v", changed, err)
+	}
+	want := []ReleaseCheck{checks[1], checks[0]}
+	got, err := s.ReleaseChecks(ctx, "p")
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("checks = %+v, %v\nwant %+v", got, err, want)
+	}
+
+	// The same set at a later time writes nothing: checked_at stays.
+	later := []ReleaseCheck{checks[0], checks[1]}
+	later[0].CheckedAt, later[1].CheckedAt = t1, t1
+	if changed, err := s.PutReleaseChecks(ctx, "p", later); err != nil || changed {
+		t.Errorf("unchanged put = %v, %v", changed, err)
+	}
+	if got, _ := s.ReleaseChecks(ctx, "p"); !reflect.DeepEqual(got, want) {
+		t.Errorf("checks after unchanged put = %+v", got)
+	}
+
+	// A changed set replaces every row: 1.0 is gone.
+	next := []ReleaseCheck{{ProductID: "p", Component: "core", Version: "1.1", Affected: []string{"CVE-3"}, Complete: true,
+		CheckedAt: t1}}
+	if changed, err := s.PutReleaseChecks(ctx, "p", next); err != nil || !changed {
+		t.Fatalf("replace = %v, %v", changed, err)
+	}
+	if got, _ := s.ReleaseChecks(ctx, "p"); !reflect.DeepEqual(got, next) {
+		t.Errorf("checks after replace = %+v", got)
+	}
+
+	if _, err := s.PutReleaseChecks(ctx, "missing", next); err == nil {
+		t.Error("release checks of a missing product stored")
+	}
+	if _, err := s.DB().ExecContext(ctx, `UPDATE release_check SET unknown = 'x'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReleaseChecks(ctx, "p"); err == nil {
+		t.Error("a bad unknown list was read")
+	}
+	if _, err := s.PutReleaseChecks(ctx, "p", next); err == nil {
+		t.Error("a bad stored row was compared")
+	}
+	if _, err := s.DB().ExecContext(ctx, `UPDATE release_check SET affected = 'x'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReleaseChecks(ctx, "p"); err == nil {
+		t.Error("a bad affected list was read")
+	}
+
+	if _, err := s.DB().ExecContext(ctx, `DELETE FROM product WHERE id = 'p'`); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := s.DB().QueryRowContext(ctx, `SELECT count(*) FROM release_check`).Scan(&left); err != nil || left != 0 {
+		t.Errorf("%d release checks of the deleted product left, %v", left, err)
+	}
+}
+
 func TestReleaseQueries_closedStore(t *testing.T) {
 	s := open(t)
 	_ = s.Close()
@@ -112,6 +180,8 @@ func TestReleaseQueries_closedStore(t *testing.T) {
 	_, checks["Cycles"] = s.Cycles(ctx, "p")
 	checks["PutComponentVersions"] = s.PutComponentVersions(ctx, "p", "1", nil)
 	_, checks["ComponentVersions"] = s.ComponentVersions(ctx, "p")
+	_, checks["PutReleaseChecks"] = s.PutReleaseChecks(ctx, "p", nil)
+	_, checks["ReleaseChecks"] = s.ReleaseChecks(ctx, "p")
 	for name, err := range checks {
 		if err == nil {
 			t.Errorf("%s on a closed store succeeded", name)
