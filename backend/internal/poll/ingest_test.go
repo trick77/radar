@@ -67,6 +67,42 @@ func TestBootFailure(t *testing.T) {
 	}
 }
 
+// A github product with CPEs takes part in the NVD pass and its baseline waits for a successful NVD fetch, as php's
+// does; one without CPEs is left out and its baseline does not wait for NVD.
+func TestNVDGitHubProducts(t *testing.T) {
+	withCPEs := watch.Product{ID: "nginx", Name: "nginx", Kind: watch.KindGitHub, Repo: "nginx/nginx",
+		CPEs: []string{"f5:nginx"}}
+	without := watch.Product{ID: "sonarr", Name: "Sonarr", Kind: watch.KindGitHub, Repo: "Sonarr/Sonarr"}
+	e := newEnv(t, withCPEs, without)
+	e.src.add("nginx", SrcGHSA)
+	e.src.add("sonarr", SrcGHSA)
+	e.src.advErr[SrcNVD] = errors.New("nvd: status 503")
+
+	e.run(t, e.p.PassFast)
+	e.run(t, e.p.PassSlow)
+	e.run(t, e.p.PassDaily)
+	e.src.mu.Lock()
+	_, nginxAsked := e.src.nvdSince["nginx"]
+	_, sonarrAsked := e.src.nvdSince["sonarr"]
+	e.src.mu.Unlock()
+	if !nginxAsked || sonarrAsked {
+		t.Errorf("NVD pass asked nginx %v, sonarr %v; want nginx alone", nginxAsked, sonarrAsked)
+	}
+	if e.product(t, "nginx").BaselineAt != nil {
+		t.Error("nginx baseline although its NVD fetch failed")
+	}
+	if e.product(t, "sonarr").BaselineAt == nil {
+		t.Error("sonarr baseline waits for NVD, which does not serve it")
+	}
+
+	delete(e.src.advErr, SrcNVD)
+	e.run(t, e.p.PassSlow)
+	e.run(t, e.p.PassDaily)
+	if e.product(t, "nginx").BaselineAt == nil {
+		t.Error("nginx baseline not set after a successful NVD fetch")
+	}
+}
+
 // A jdk product's baseline waits for NVD (and the signal feeds); the NVD window starts 120 days back, then at the
 // stored cursor.
 func TestNVD(t *testing.T) {
@@ -820,6 +856,136 @@ func TestRealSourcesGitHub(t *testing.T) {
 	for _, p := range paths {
 		if !strings.HasPrefix(p, "/gh/") {
 			t.Errorf("request to %s, want GitHub alone", p)
+		}
+	}
+}
+
+// nvdRecord is an NVD 2.0 cve object, shaped like a recorded answer, with one vulnerable cpeMatch below endExcl.
+func nvdRecord(id, criteria, endExcl string) string {
+	return fmt.Sprintf(`{"cve":{"id":%q,"sourceIdentifier":"f5sirtsecurity@f5.com","published":"2026-10-01T15:15:10.000",
+	"lastModified":"2026-11-20T18:00:00.000","vulnStatus":"Analyzed","cveTags":[],
+	"descriptions":[{"lang":"en","value":"A vulnerability exists in the NGINX ngx_http_mp4_module."}],
+	"metrics":{"cvssMetricV31":[{"source":"nvd@nist.gov","type":"Primary","cvssData":{"version":"3.1",
+	"vectorString":"CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H","baseScore":8.1,"baseSeverity":"HIGH"}}]},
+	"weaknesses":[{"source":"nvd@nist.gov","type":"Primary","description":[{"lang":"en","value":"CWE-787"}]}],
+	"configurations":[{"nodes":[{"operator":"OR","negate":false,"cpeMatch":[{"vulnerable":true,
+	"criteria":%q,"versionStartIncluding":"1.1.3","versionEndExcluding":%q,"matchCriteriaId":"X"}]}]}]}}`,
+		id, criteria, endExcl)
+}
+
+// A github product with CPEs asks NVD once per CPE, in turn, and a CVE several CPEs return is one advisory.
+func TestRealSourcesGitHubNVD(t *testing.T) {
+	var (
+		mu   sync.Mutex
+		cpes []string
+	)
+	answers := map[string][]string{
+		"cpe:2.3:a:f5:nginx": {
+			nvdRecord("CVE-2026-1001", "cpe:2.3:a:f5:nginx:*:*:*:*:*:*:*:*", "1.31.9"),
+			nvdRecord("CVE-2026-1002", "cpe:2.3:a:f5:nginx:*:*:*:*:*:*:*:*", "1.29.4"),
+		},
+		"cpe:2.3:a:f5:nginx_open_source": {
+			nvdRecord("CVE-2026-1001", "cpe:2.3:a:f5:nginx_open_source:*:*:*:*:*:*:*:*", "1.31.9"),
+		},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cpe := r.URL.Query().Get("virtualMatchString")
+		mu.Lock()
+		cpes = append(cpes, cpe)
+		mu.Unlock()
+		vs := answers[cpe]
+		_, _ = fmt.Fprintf(w, `{"resultsPerPage":%d,"startIndex":0,"totalResults":%d,"format":"NVD_CVE",
+			"version":"2.0","vulnerabilities":[%s]}`, len(vs), len(vs), strings.Join(vs, ","))
+	}))
+	defer srv.Close()
+	s := NewSources(nil, realConfig(srv.URL))
+	pkg := source.PackageRef{Ecosystem: "GitHub", Name: "nginx/nginx"}
+	comps := []Target{target("nginx", store.RoleSelf, nil, pkg)}
+	since := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+
+	nginx := store.Product{ID: "nginx", Kind: "github", Repo: "nginx/nginx", CPEs: []string{"f5:nginx", "f5:nginx_open_source"}}
+	out, err := s.Advisories(ctx, nginx, comps, since)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	if want := []string{"cpe:2.3:a:f5:nginx", "cpe:2.3:a:f5:nginx_open_source"}; !slices.Equal(cpes, want) {
+		t.Errorf("NVD asked for %v, want %v", cpes, want)
+	}
+	cpes = nil
+	mu.Unlock()
+	if len(out) != 1 || len(out[SrcNVD]) != 2 {
+		t.Fatalf("advisories = %+v, want two from NVD alone", out)
+	}
+	var merged source.Advisory
+	for _, a := range out[SrcNVD] {
+		if a.ID == "CVE-2026-1001" {
+			merged = a
+		}
+	}
+	if len(merged.Affected) != 2 {
+		t.Fatalf("CVE-2026-1001 = %+v, want the entries of both CPEs", merged)
+	}
+	if v, fixed := source.Match(merged, pkg, "1.31.8"); v != source.AffectedYes || fixed != "1.31.9" {
+		t.Errorf("1.31.8 = %v %q, want affected, fixed in 1.31.9", v, fixed)
+	}
+	if v, _ := source.Match(merged, pkg, "1.31.9"); v != source.NotAffected {
+		t.Errorf("1.31.9 = %v, want not affected", v)
+	}
+
+	// Without CPEs NVD is not asked, nor is it in the fast pass.
+	for _, since := range []time.Time{since, {}} {
+		out, err := s.Advisories(ctx, store.Product{ID: "nginx", Kind: "github"}, comps, since)
+		if err != nil || len(out[SrcNVD]) != 0 {
+			t.Errorf("without cpes (since %v) = %v, %v", since, out, err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(cpes) != 0 {
+		t.Errorf("NVD asked for %v without cpes", cpes)
+	}
+}
+
+// A failing CPE fails the NVD source and ends the fetch: no further request spends the rate limit.
+func TestRealSourcesGitHubNVDFailure(t *testing.T) {
+	var calls int
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		http.Error(w, "slow down", http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+	s := NewSources(nil, realConfig(srv.URL))
+	pkg := source.PackageRef{Ecosystem: "GitHub", Name: "nginx/nginx"}
+	_, err := s.Advisories(ctx, store.Product{ID: "nginx", Kind: "github", CPEs: []string{"f5:nginx", "f5:other"}},
+		[]Target{target("nginx", store.RoleSelf, nil, pkg)}, time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC))
+	var se *SourceErrors
+	if !errors.As(err, &se) || se.Errs[SrcNVD] == nil || strings.Contains(err.Error(), "nvd-secret") {
+		t.Errorf("err = %v, want the nvd source failed without the key", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if calls != 1 {
+		t.Errorf("requests = %d, want 1", calls)
+	}
+}
+
+func TestNeedsNVD(t *testing.T) {
+	for _, tc := range []struct {
+		p    store.Product
+		want []string
+	}{
+		{store.Product{Kind: "jdk"}, []string{"cpe:2.3:a:oracle:jdk"}},
+		{store.Product{Kind: "php"}, []string{"cpe:2.3:a:php:php"}},
+		{store.Product{Kind: "github", CPEs: []string{"f5:nginx"}}, []string{"cpe:2.3:a:f5:nginx"}},
+		{store.Product{Kind: "github"}, nil},
+		{store.Product{Kind: "pypi", CPEs: []string{"a:b"}}, nil},
+	} {
+		if got := nvdCPEs(tc.p); !slices.Equal(got, tc.want) || needsNVD(tc.p) != (tc.want != nil) {
+			t.Errorf("nvdCPEs(%+v) = %v, needsNVD %v; want %v", tc.p, got, needsNVD(tc.p), tc.want)
 		}
 	}
 }

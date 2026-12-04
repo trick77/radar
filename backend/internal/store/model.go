@@ -17,6 +17,9 @@ type Product struct {
 	Kind string
 	// EOL is the endoflife.date product slug the watchlist names (kinds go and github), empty when none is given.
 	EOL string
+	// CPEs are the NVD vendor:product pairs the watchlist names (kind github), nil when none are given; stored
+	// space-separated.
+	CPEs []string
 	// Repo is the GitHub owner/name, empty when none is given.
 	Repo string
 	Icon string

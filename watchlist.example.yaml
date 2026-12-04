@@ -88,6 +88,8 @@ products:
     repo: nginx/nginx
     version_env: NGINX_VERSION
     images: ["**/nginx"]
+    # cpes: NVD vendor:product pairs to ask for CVEs. github only, optional.
+    cpes: ["f5:nginx", "f5:nginx_open_source"]
 
 # intervals: poll interval per source as a Go duration, at least 1m. Optional.
 # intervals:

@@ -308,7 +308,7 @@ func (p *Poller) ingestNVD(ctx context.Context, ps *pass) error {
 	}
 	cursor, cerr := time.Parse(time.RFC3339, state.Cursor)
 	for _, prod := range prods {
-		if _, ok := nvdCPE[prod.Kind]; !ok {
+		if !needsNVD(prod) {
 			continue
 		}
 		since := cursor
@@ -489,8 +489,6 @@ func (p *Poller) ingestCycles(ctx context.Context, ps *pass) error {
 	return nil
 }
 
-// needsNVD reports whether a product kind's baseline waits for an NVD fetch.
-func needsNVD(kind string) bool {
-	_, ok := nvdCPE[kind]
-	return ok
-}
+// needsNVD reports whether NVD serves a product (jdk, php, a github product with CPEs): it takes part in the NVD
+// pass and its baseline waits for an NVD fetch.
+func needsNVD(prod store.Product) bool { return len(nvdCPEs(prod)) > 0 }

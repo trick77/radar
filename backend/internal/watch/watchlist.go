@@ -64,7 +64,12 @@ type Product struct {
 	// VersionEnv names an image variable holding the version (NGINX_VERSION), read when an image's tag and label give
 	// none; needs Images.
 	VersionEnv string `yaml:"version_env,omitempty"`
+	// CPEs are NVD vendor:product pairs ("f5:nginx") whose CVEs NVD is asked for; kind github only, at most MaxCPEs.
+	CPEs []string `yaml:"cpes,omitempty"`
 }
+
+// MaxCPEs caps a product's CPEs: each one is a paced NVD request per pass.
+const MaxCPEs = 4
 
 // Watchlist is conf/watchlist.yaml.
 type Watchlist struct {
@@ -83,6 +88,7 @@ var (
 	eolPattern      = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*$`)
 	// VersionEnvPattern is the name of an image variable that may carry a version; the agent reports only those.
 	VersionEnvPattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]*_VERSION$`)
+	cpePart           = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 )
 
 // Load reads and checks path, then fills the defaults. Unknown keys are an error, so a typo cannot silently drop a
@@ -330,11 +336,12 @@ func checkKind(p Product, fault func(string, ...any)) {
 		}
 		checkEOL(p.EOL, fault)
 	case KindGitHub:
-		allowed = map[string]bool{"eol": true}
+		allowed = map[string]bool{"eol": true, "cpes": true}
 		if p.Repo == "" {
 			fault("kind github needs repo")
 		}
 		checkEOL(p.EOL, fault)
+		checkCPEs(p.CPEs, fault)
 	case KindJDK:
 		allowed = map[string]bool{"major": true, "distribution": true}
 		if p.Major <= 0 {
@@ -373,8 +380,10 @@ func checkKind(p Product, fault func(string, ...any)) {
 		"plugins":      len(p.Plugins) > 0,
 		"eol":          p.EOL != "",
 		"version_env":  p.VersionEnv != "",
+		"cpes":         len(p.CPEs) > 0,
 	}
-	for _, field := range []string{"package", "major", "distribution", "components", "plugins", "eol", "version_env"} {
+	for _, field := range []string{"package", "major", "distribution", "components", "plugins", "eol", "version_env",
+		"cpes"} {
 		if set[field] && !allowed[field] {
 			fault("%s does not belong to kind %s", field, p.Kind)
 		}
@@ -385,6 +394,24 @@ func checkKind(p Product, fault func(string, ...any)) {
 func checkEOL(slug string, fault func(string, ...any)) {
 	if slug != "" && !eolPattern.MatchString(slug) {
 		fault("eol: want an endoflife.date product slug, got %q", slug)
+	}
+}
+
+// checkCPEs checks NVD vendor:product pairs: each well-formed, at most MaxCPEs, none twice.
+func checkCPEs(cpes []string, fault func(string, ...any)) {
+	if len(cpes) > MaxCPEs {
+		fault("cpes: at most %d, got %d", MaxCPEs, len(cpes))
+	}
+	seen := map[string]bool{}
+	for _, c := range cpes {
+		vendor, product, ok := strings.Cut(c, ":")
+		switch {
+		case !ok || !cpePart.MatchString(vendor) || !cpePart.MatchString(product):
+			fault("cpes: want vendor:product, got %q", c)
+		case seen[c]:
+			fault("cpes: %q listed twice", c)
+		}
+		seen[c] = true
 	}
 }
 

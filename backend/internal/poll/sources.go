@@ -164,10 +164,26 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// nvdCPE is the CPE prefix NVD is asked by, per product kind.
+// nvdCPE is the CPE prefix NVD is asked by, per product kind with a fixed one.
 var nvdCPE = map[string]string{
 	string(watch.KindJDK): "cpe:2.3:a:oracle:jdk",
 	string(watch.KindPHP): "cpe:2.3:a:php:php",
+}
+
+// nvdCPEs are the CPE prefixes NVD is asked by for a product: its kind's fixed one (jdk, php), else for a github
+// product one per vendor:product pair the watchlist names; nil when NVD does not serve the product.
+func nvdCPEs(p store.Product) []string {
+	if cpe, ok := nvdCPE[p.Kind]; ok {
+		return []string{cpe}
+	}
+	if p.Kind != string(watch.KindGitHub) || len(p.CPEs) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(p.CPEs))
+	for _, c := range p.CPEs {
+		out = append(out, "cpe:2.3:a:"+c)
+	}
+	return out
 }
 
 // eolProduct is the endoflife.date product of a kind; packagist is decided by package.
@@ -310,14 +326,14 @@ func (s *realSources) Advisories(ctx context.Context, p store.Product, comps []T
 		s.remember(p.ID, selfPkg)
 	}
 	if !since.IsZero() {
-		if cpe, ok := nvdCPE[p.Kind]; ok && hasSelf {
+		if cpes := nvdCPEs(p); len(cpes) > 0 && hasSelf {
 			to := s.now()
 			// The first fetch asks 120 days back from the pass's start; measured from now that is a little more,
 			// which would cost a second window for seconds. A longer gap (an old cursor) keeps all its windows.
 			if span := to.Sub(since); span > nvdFirstBack && span <= nvdFirstBack+24*time.Hour {
 				since = to.Add(-nvdFirstBack)
 			}
-			as, err := s.nvd.Modified(ctx, cpe, selfPkg, since, to)
+			as, err := s.nvdAll(ctx, cpes, selfPkg, since, to)
 			c.add(SrcNVD, as, s.scrub(err))
 		}
 		return c.result()
@@ -377,6 +393,30 @@ func (s *realSources) Advisories(ctx context.Context, p store.Product, comps []T
 		}
 	}
 	return c.result()
+}
+
+// nvdAll asks NVD for each CPE in turn (the client paces every request) and merges the answers: a CVE several CPEs
+// return is one advisory whose affected entries are those of all of them. The first failure ends the fetch: the
+// source failed this pass either way, and further requests would only spend the rate limit.
+func (s *realSources) nvdAll(ctx context.Context, cpes []string, pkg source.PackageRef, from,
+	to time.Time) ([]source.Advisory, error) {
+	var out []source.Advisory
+	seen := map[string]int{}
+	for _, cpe := range cpes {
+		as, err := s.nvd.Modified(ctx, cpe, pkg, from, to)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range as {
+			if i, ok := seen[a.ID]; ok {
+				out[i].Affected = append(out[i].Affected, a.Affected...)
+				continue
+			}
+			seen[a.ID] = len(out)
+			out = append(out, a)
+		}
+	}
+	return out, nil
 }
 
 func repoOr(repo, def string) string {

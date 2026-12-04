@@ -347,6 +347,7 @@ Go types:
 | `first_seen` | INTEGER | no |  |  |
 | `baseline_at` | INTEGER | yes |  |  |
 | `eol` | TEXT | no | `''` |  |
+| `cpes` | TEXT | no | `''` |  |
 
 ## release
 
@@ -679,6 +680,7 @@ erDiagram
         INTEGER first_seen
         INTEGER baseline_at
         TEXT eol
+        TEXT cpes
     }
     release {
         TEXT product_id PK, FK
