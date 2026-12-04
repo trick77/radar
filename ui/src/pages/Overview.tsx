@@ -14,6 +14,7 @@ import { ErrorNote } from "../components/ErrorNote";
 import { LevelBadge, levelLabel, levels } from "../components/LevelBadge";
 import { ProductIcon } from "../components/ProductIcon";
 import { formatDate, RelTime } from "../components/RelTime";
+import { Count, supportLine } from "../components/Support";
 import { TrendChart } from "../components/TrendChart";
 import type { ApiState } from "../data";
 import { isPlainClick, Link, navigate, sep, usePageTitle } from "../router";
@@ -34,21 +35,6 @@ export function clip(text: string, max = 110): string {
   const cut = text.slice(0, max);
   const space = cut.lastIndexOf(" ");
   return `${(space > max * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,.;:]+$/, "")}…`;
-}
-
-function supportLine(r: RunningRow): { text: string; warn: boolean } | null {
-  if (!r.eol) return null;
-  const date = formatDate(r.eol);
-  switch (r.support) {
-    case "supported":
-      return { text: `supported until ${date}`, warn: false };
-    case "ending":
-      return { text: `ends ${date}`, warn: true };
-    case "eol":
-      return { text: `end of life since ${date}`, warn: true };
-    default:
-      return null;
-  }
 }
 
 function Running({ rows }: { rows: RunningRow[] }) {
@@ -82,12 +68,6 @@ function Latest({ p }: { p: ProductRow }) {
         </span>
       )}
     </>
-  );
-}
-
-function Count({ n, level }: { n: number; level: string }) {
-  return (
-    <span className={`cnt ${n === 0 ? "cnt-z" : `cnt-${level}`}`}>{n}</span>
   );
 }
 
