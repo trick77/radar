@@ -93,6 +93,15 @@ func TestCompare(t *testing.T) {
 		{Dotted, "1.0-pl1", "1.0", 1},
 		{Dotted, "1.0p2", "1.0pl1", 1},
 		{Dotted, "1.2.3.4", "1.2.3", 1},
+		{Dotted, "3.7.0-ea.1", "3.7.0-ea.2", -1},
+		{Dotted, "v3.7.0-ea.2", "3.7.0-rc.1", -1},
+		{Dotted, "3.7.0-ea.1", "3.7.0", -1},
+		{Dotted, "3.7.0-dev", "3.7.0-ea.1", -1},
+		{Dotted, "3.7.0-ea.9", "3.7.0-alpha1", -1},
+		{Dotted, "v3.7.0-EA.1", "3.7.0-ea.1", 0},
+		{Dotted, "v3.8.0-rc.3", "v3.7.0-ea.1", 1},
+		{Dotted, "v3.0.0-beta4", "v3.0.0-rc.1", -1},
+		{Dotted, "v3.6.13", "v3.7.0-ea.1", -1},
 	}
 	for _, tt := range tests {
 		got, err := Compare(tt.s, tt.a, tt.b)
@@ -206,6 +215,7 @@ func TestPrerelease(t *testing.T) {
 		{Dotted, "8.4.0RC1", true},
 		{Dotted, "5.0.0-beta", true},
 		{Dotted, "1.0-dev", true},
+		{Dotted, "v3.7.0-ea.1", true},
 		{Dotted, "1.0-pl1", false},
 		{Dotted, "8.3.30", false},
 		{JDK, "25-ea+3", true},
@@ -288,6 +298,50 @@ func TestRangeContainsErrors(t *testing.T) {
 		}
 		if _, err := r.Contains(Dotted, v); err == nil {
 			t.Errorf("%+v.Contains(%q): no error", r, v)
+		}
+	}
+}
+
+func TestRangeContainsEarlyAccessLowerBound(t *testing.T) {
+	traefik := Range{Introduced: "3.7.0-ea.1", LastAffected: "3.7.14", Fixed: "3.7.15"}
+	for v, want := range map[string]bool{"3.8.0": false, "3.7.15": false, "3.7.10": true, "3.7.14": true,
+		"3.7.0-ea.1": true, "3.6.9": false} {
+		got, err := traefik.Contains(Dotted, v)
+		if err != nil || got != want {
+			t.Errorf("%+v.Contains(%q) = %v, %v; want %v", traefik, v, got, err, want)
+		}
+	}
+}
+
+func TestRangeContainsUnreadableLowerBound(t *testing.T) {
+	tests := []struct {
+		r       Range
+		v       string
+		wantErr bool
+	}{
+		// A readable upper bound the version has passed decides alone.
+		{Range{Introduced: "3.7.0-zz.1", Fixed: "3.7.15"}, "3.8.0", false},
+		{Range{Introduced: "3.7.0-zz.1", Fixed: "3.7.15"}, "3.7.15", false},
+		{Range{Introduced: "3.7.0-zz.1", LastAffected: "3.7.14"}, "3.7.15", false},
+		// Fixed wins over LastAffected: 3.7.15 is past LastAffected but below Fixed.
+		{Range{Introduced: "3.7.0-zz.1", LastAffected: "3.7.14", Fixed: "3.7.20"}, "3.7.15", true},
+		// Below the upper bound the lower one would decide: still unknown.
+		{Range{Introduced: "3.7.0-zz.1", Fixed: "3.7.15"}, "3.7.10", true},
+		{Range{Introduced: "3.7.0-zz.1", LastAffected: "3.7.14"}, "3.7.14", true},
+		// No readable upper bound: unknown.
+		{Range{Introduced: "3.7.0-zz.1"}, "3.8.0", true},
+		{Range{Introduced: "3.7.0-zz.1", Fixed: "x"}, "3.8.0", true},
+	}
+	for _, tt := range tests {
+		got, err := tt.r.Contains(Dotted, tt.v)
+		if tt.wantErr {
+			if err == nil {
+				t.Errorf("%+v.Contains(%q) = %v; want error", tt.r, tt.v, got)
+			}
+			continue
+		}
+		if err != nil || got {
+			t.Errorf("%+v.Contains(%q) = %v, %v; want outside", tt.r, tt.v, got, err)
 		}
 	}
 }

@@ -124,35 +124,51 @@ type Range struct {
 func (r Range) OpenLower() bool { return r.Introduced == "" || r.Introduced == "0" }
 
 // Contains reports whether v lies in r. Fixed wins when both Fixed and LastAffected are set.
+//
+// An unparsable bound is an error, with one exception: a v at or past a readable upper bound lies outside r whatever
+// Introduced says (Traefik's ">= v3.7.0-ea.1, <= v3.7.14" must not hold 3.8.0 just because of an unknown tag).
 func (r Range) Contains(s Scheme, v string) (bool, error) {
 	pv, err := parse(s, v)
 	if err != nil {
 		return false, err
 	}
+	above, upErr := r.aboveUpper(s, pv)
 	if !r.OpenLower() {
 		pi, err := parse(s, r.Introduced)
 		if err != nil {
+			if upErr == nil && above {
+				return false, nil
+			}
 			return false, err
 		}
 		if c := pv.cmp(pi); c < 0 || c == 0 && r.IntroducedExclusive {
 			return false, nil
 		}
 	}
+	if upErr != nil {
+		return false, upErr
+	}
+	return !above, nil
+}
+
+// aboveUpper reports whether pv lies past r's upper bound: at or above Fixed, else above LastAffected; false when r
+// has neither.
+func (r Range) aboveUpper(s Scheme, pv parsed) (bool, error) {
 	switch {
 	case r.Fixed != "":
 		pf, err := parse(s, r.Fixed)
 		if err != nil {
 			return false, err
 		}
-		return pv.cmp(pf) < 0, nil
+		return pv.cmp(pf) >= 0, nil
 	case r.LastAffected != "":
 		pl, err := parse(s, r.LastAffected)
 		if err != nil {
 			return false, err
 		}
-		return pv.cmp(pl) <= 0, nil
+		return pv.cmp(pl) > 0, nil
 	default:
-		return true, nil
+		return false, nil
 	}
 }
 

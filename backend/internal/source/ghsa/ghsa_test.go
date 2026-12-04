@@ -66,6 +66,22 @@ func match(t *testing.T, a source.Advisory, pkg source.PackageRef, ver string, w
 	}
 }
 
+// Traefik opens ranges at an early-access tag ("v3.7.0-ea.1"); a release past the upper bound is not affected.
+func TestTraefikEarlyAccessRange(t *testing.T) {
+	pkg := source.PackageRef{Ecosystem: "Go", Name: "github.com/traefik/traefik"}
+	a, err := convert(json.RawMessage(`{"ghsa_id":"GHSA-p8wx-ph99-xgcr","vulnerabilities":[
+	  {"vulnerable_version_range":">= v3.7.0-ea.1, <= v3.7.14","patched_versions":"v3.7.15"}]}`), pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []vercmp.Range{{Introduced: "3.7.0-ea.1", LastAffected: "3.7.14", Fixed: "3.7.15"}}; !slices.Equal(a.Affected[0].Ranges, want) {
+		t.Errorf("ranges = %+v", a.Affected[0].Ranges)
+	}
+	match(t, a, pkg, "3.8.0", source.NotAffected, "")
+	match(t, a, pkg, "v3.8.0", source.NotAffected, "")
+	match(t, a, pkg, "3.7.10", source.AffectedYes, "3.7.15")
+}
+
 func TestPHPSrc(t *testing.T) {
 	a := first(t, "ghsa-php-src.json", phpPkg)
 	if a.Source != "ghsa" || a.ID != "GHSA-jm4m-qfqx-967m" {

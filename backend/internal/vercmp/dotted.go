@@ -7,11 +7,12 @@ import (
 
 // dottedRe: optional "v", 1 to 4 numeric fields, optional pre-release or patch-level tail.
 var dottedRe = regexp.MustCompile(`(?i)^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:\.(\d+))?` +
-	`(?:[-.]?(dev|alpha|a|beta|b|rc|pl|p)\.?(\d+)?)?$`)
+	`(?:[-.]?(dev|ea|alpha|a|beta|b|rc|pl|p)\.?(\d+)?)?$`)
 
 // Dotted tail ranks in ascending order.
 const (
 	dottedDev = iota
+	dottedEA
 	dottedAlpha
 	dottedBeta
 	dottedRC
@@ -40,6 +41,8 @@ func parseDotted(v string) (parsed, bool) {
 	case "":
 	case "dev":
 		d.tail = dottedDev
+	case "ea":
+		d.tail = dottedEA
 	case "alpha", "a":
 		d.tail = dottedAlpha
 	case "beta", "b":

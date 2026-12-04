@@ -96,6 +96,29 @@ func TestMatchSecondIntervalAfterAFixInTheSameLine(t *testing.T) {
 	}
 }
 
+func TestMatchEarlyAccessLowerBound(t *testing.T) {
+	traefik := PackageRef{"Go", "github.com/traefik/traefik"}
+	a := Advisory{Affected: []Affected{{Package: traefik, Ranges: []vercmp.Range{
+		{Introduced: "3.7.0-ea.1", LastAffected: "3.7.14", Fixed: "3.7.15"},
+	}}}}
+	if v, fixed := Match(a, traefik, "3.8.0"); v != NotAffected || fixed != "" {
+		t.Errorf("Match(3.8.0) = %s, %q; want not-affected", v, fixed)
+	}
+	if v, fixed := Match(a, traefik, "3.7.10"); v != AffectedYes || fixed != "3.7.15" {
+		t.Errorf("Match(3.7.10) = %s, %q; want affected, 3.7.15", v, fixed)
+	}
+	// An unknown tag in the lower bound leaves a version below the upper bound unknown.
+	bad := Advisory{Affected: []Affected{{Package: traefik, Ranges: []vercmp.Range{
+		{Introduced: "3.7.0-zz.1", Fixed: "3.7.15"},
+	}}}}
+	if v, _ := Match(bad, traefik, "3.8.0"); v != NotAffected {
+		t.Errorf("unreadable lower bound, Match(3.8.0) = %s; want not-affected", v)
+	}
+	if v, _ := Match(bad, traefik, "3.7.10"); v != AffectedUnknown {
+		t.Errorf("unreadable lower bound, Match(3.7.10) = %s; want unknown", v)
+	}
+}
+
 func TestVerdictString(t *testing.T) {
 	for v, want := range map[Verdict]string{NotAffected: "not-affected", AffectedYes: "affected", AffectedUnknown: "unknown"} {
 		if got := v.String(); got != want {
