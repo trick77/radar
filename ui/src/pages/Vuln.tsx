@@ -4,8 +4,8 @@ import type { ReactNode } from "react";
 
 import { getVuln } from "../api/client";
 import type {
+  Action,
   FindingRow,
-  Level,
   RecordRow,
   TextRow,
   VulnDetail,
@@ -14,7 +14,11 @@ import { Cell } from "../components/Cell";
 import { Empty, SkeletonRows } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
 import { epssText } from "../components/FindingsTable";
-import { LevelBadge, levelLabel } from "../components/LevelBadge";
+import {
+  findingAction,
+  LevelBadge,
+  levelLabel,
+} from "../components/LevelBadge";
 import { isNotFound, NotFound } from "../components/NotFound";
 import { formatDate } from "../components/RelTime";
 import { SeverityChip } from "../components/SignalChips";
@@ -47,7 +51,7 @@ const triggerWords: Record<string, string> = {
 // verdictText says the level and why in words: "Patch now: exploited in the
 // wild, critical severity".
 export function verdictText(
-  level: Level | "clear",
+  level: Action | "clear",
   triggers: string[],
   open: number,
 ): string {
@@ -88,8 +92,29 @@ export function upgradeOf(findings: FindingRow[], fix: Fix): Upgrade {
   return upgradeFor(fix.version, cleans.length === 1 ? cleans[0] : "", known);
 }
 
+// prereleaseFix is a finding behind the fix agreed on when that fix is only a
+// prerelease: every finding it covers waits for a stable release. Null when
+// there is a stable fix to name, or no single fix.
+export function prereleaseFix(
+  findings: FindingRow[],
+  fix: Fix,
+): FindingRow | null {
+  if (!fix.version) return null;
+  const open = findings.filter((f) => f.resolvedAt === null);
+  const rows = (open.length > 0 ? open : findings).filter(
+    (f) => f.fixedIn === fix.version,
+  );
+  return rows.length > 0 && rows.every((f) => findingAction(f) === "nofix")
+    ? rows[0]
+    : null;
+}
+
 // fixTile is the Fix tile's value, caption and tone.
-function fixTile(fix: Fix, up: Upgrade): [string, ReactNode, Tone] {
+function fixTile(
+  fix: Fix,
+  up: Upgrade,
+  pre: boolean,
+): [string, ReactNode, Tone] {
   if (fix.perVersion > 0)
     return [
       "per version",
@@ -97,6 +122,8 @@ function fixTile(fix: Fix, up: Upgrade): [string, ReactNode, Tone] {
       "ok",
     ];
   if (!fix.version) return ["no fix yet", "no fixed release known", ""];
+  if (pre)
+    return ["no stable fix yet", `only in prerelease ${fix.version}`, ""];
   if (!up.note) return [fix.version, "fixed release for you", "ok"];
   if (up.target !== fix.version)
     return [up.target, <span className="warn-t">{up.note}</span>, "ok"];
@@ -121,6 +148,7 @@ function Signals({ v }: { v: VulnDetail }) {
   const [fixValue, fixCaption, fixTone] = fixTile(
     fix,
     upgradeOf(v.findings, fix),
+    prereleaseFix(v.findings, fix) !== null,
   );
   const score = s.cvss === null ? "" : `${s.cvss.toFixed(1)} `;
   return (
@@ -172,6 +200,7 @@ function Verdict({ v }: { v: VulnDetail }) {
   const open = v.findings.filter((f) => f.resolvedAt === null);
   const fix = fixFor(v.findings);
   const up = upgradeOf(v.findings, fix);
+  const pre = prereleaseFix(v.findings, fix);
   const tone = open.length === 0 ? "clear" : v.level;
   return (
     <div className={`verdict verdict-${tone}`}>
@@ -185,7 +214,13 @@ function Verdict({ v }: { v: VulnDetail }) {
           {open.length === 1 ? "is" : "are"} affected
         </span>
       )}
-      {open.length > 0 && fix.version && (
+      {open.length > 0 && pre && (
+        // A prerelease is no upgrade target: said like the fix cell.
+        <span className="verdict-go">
+          <UpgradeCell f={pre} />
+        </span>
+      )}
+      {open.length > 0 && fix.version && !pre && (
         <span className="verdict-go">
           upgrade to {up.target}
           {up.note && (
@@ -236,7 +271,7 @@ function AffectsYou({ findings }: { findings: FindingRow[] }) {
                 onClick={rowClick(to)}
               >
                 <Cell label="Action">
-                  <LevelBadge level={f.level} />
+                  <LevelBadge level={findingAction(f)} />
                 </Cell>
                 <Cell className="cell-head">
                   <Link className="lnk" to={to}>

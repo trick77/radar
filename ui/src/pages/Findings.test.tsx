@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { getFindings } from "../api/client";
 import type { FindingRow, Overview } from "../api/types";
 import type { ApiState } from "../data";
-import { finding, hoursAgo, overview } from "../test/fixtures";
+import { bazarrFinding, finding, hoursAgo, overview } from "../test/fixtures";
 import {
   epssText,
   FindingsPage,
@@ -116,6 +116,40 @@ test("filters write the URL query", async () => {
 
   fireEvent.click(screen.getByRole("checkbox", { name: "Show resolved" }));
   expect(window.location.search).toBe("?level=now&resolved=1");
+});
+
+test("no fix yet filters by action and badges each row by action", async () => {
+  show([bazarrFinding()], "?level=nofix");
+  expect(getFindingsMock).toHaveBeenCalledWith({
+    level: "nofix",
+    product: undefined,
+    q: undefined,
+    resolved: false,
+  });
+  await screen.findByText("Path traversal in subtitle upload");
+  const chips = screen
+    .getAllByRole("button")
+    .map((b) => b.textContent)
+    .filter((t) => t !== "");
+  // Each chip carries its overview count.
+  expect(chips.slice(0, 5)).toEqual([
+    "All",
+    "Patch now1",
+    "Patch soon2",
+    "No fix yet0",
+    "Watch0",
+  ]);
+  expect(screen.getByRole("button", { name: /^No fix yet/ })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  // The row's level is now; its action says there is nothing to patch to.
+  expect(screen.getByText("No fix yet", { selector: "td .do" })).toHaveClass(
+    "do-nofix",
+  );
+  expect(screen.queryByText("Patch now", { selector: ".do" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /^Watch/ }));
+  expect(window.location.search).toBe("?level=watch");
 });
 
 test("search is debounced", async () => {

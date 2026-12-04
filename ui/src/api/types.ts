@@ -303,7 +303,8 @@ export type VulnDetail = {
   cwes: string[];
   vector: string;
   signals: Signals;
-  level: Level | "clear";
+  // level is the action of its most urgent open finding.
+  level: Action | "clear";
   triggers: string[];
   plain: TextRow | null;
   needs: TextRow | null;
@@ -324,7 +325,8 @@ export type MuteAction = "mute" | "unmute";
 // FindingParams filters getFindings; every field is optional.
 export type FindingParams = {
   product?: string;
-  level?: Level;
+  // level filters by action.
+  level?: Action;
   q?: string;
   resolved?: boolean;
 };

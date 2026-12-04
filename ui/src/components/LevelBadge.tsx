@@ -1,11 +1,8 @@
 // The action a level asks for, always as a word on its colour.
-import type { Action, FindingRow, Level } from "../api/types";
+import type { Action, FindingRow } from "../api/types";
 
-// levels are the stored levels, the ones the findings filter knows.
-export const levels: Level[] = ["now", "soon", "watch"];
-
-// actions are the counter columns, most urgent first: a finding without a
-// stable fix counts on its own, not under its level.
+// actions are the counter columns and the findings filter, most urgent first:
+// a finding without a stable fix counts on its own, not under its level.
 export const actions: Action[] = ["now", "soon", "nofix", "watch"];
 
 export const levelLabel: Record<Action | "clear", string> = {
@@ -16,8 +13,8 @@ export const levelLabel: Record<Action | "clear", string> = {
   clear: "Nothing to do",
 };
 
-export function isLevel(s: string | null | undefined): s is Level {
-  return s === "now" || s === "soon" || s === "watch";
+export function isAction(s: string | null | undefined): s is Action {
+  return (actions as (string | null | undefined)[]).includes(s);
 }
 
 // findingAction is what a finding asks for: its action, its level when the

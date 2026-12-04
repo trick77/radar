@@ -602,6 +602,10 @@ a {
     fill: #55534d;
     background: #55534d;
   }
+  /* No fix yet: outlined like its badge. */
+  .sw-nofix {
+    box-shadow: inset 0 0 0 1.5px var(--color-danger);
+  }
   .legend {
     display: flex;
     flex-wrap: wrap;
@@ -941,6 +945,11 @@ a {
   .verdict-now {
     border-color: rgba(217, 83, 79, 0.45);
     background: rgba(217, 83, 79, 0.08);
+  }
+  .verdict-nofix {
+    border-style: dashed;
+    border-color: rgba(217, 83, 79, 0.55);
+    background: rgba(217, 83, 79, 0.05);
   }
   .verdict-soon {
     border-color: rgba(217, 119, 87, 0.4);

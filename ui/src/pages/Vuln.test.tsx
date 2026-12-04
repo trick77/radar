@@ -2,8 +2,15 @@ import { fireEvent, render, screen } from "@testing-library/react";
 
 import { getVuln } from "../api/client";
 import type { VulnDetail } from "../api/types";
-import { finding, hoursAgo } from "../test/fixtures";
-import { byPackage, fixFor, runningFor, verdictText, VulnPage } from "./Vuln";
+import { bazarrFinding, finding, hoursAgo } from "../test/fixtures";
+import {
+  byPackage,
+  fixFor,
+  prereleaseFix,
+  runningFor,
+  verdictText,
+  VulnPage,
+} from "./Vuln";
 
 vi.mock("../api/client", () => ({
   getVuln: vi.fn(),
@@ -204,6 +211,48 @@ test("a fixed release with other known vulnerabilities says so", async () => {
   expect(tile.querySelector(".v")).toHaveClass("tone-warn");
   expect(tile).toHaveTextContent(
     "fixed release for you; has 1 other known vulnerability",
+  );
+});
+
+test("a fix only in a prerelease: no fix yet, no upgrade to it", async () => {
+  const v = java();
+  v.level = "nofix";
+  v.findings = [
+    bazarrFinding({ vulnId: "CVE-2026-114938" }),
+    bazarrFinding({ id: 8, running: "1.5.0", resolvedAt: hoursAgo(10) }),
+  ];
+  getVulnMock.mockResolvedValue(v);
+  render(<VulnPage id="CVE-2026-114938" />);
+  // Header badge, verdict and the finding row all say the action.
+  expect(
+    await screen.findByText("No fix yet", { selector: ".pills .do" }),
+  ).toHaveClass("do-nofix");
+  const rows = screen.getAllByText("No fix yet", { selector: "td .do" });
+  expect(rows).toHaveLength(2);
+  for (const r of rows) expect(r).toHaveClass("do-nofix");
+  expect(screen.queryByText("Patch now", { selector: ".do" })).toBeNull();
+  expect(screen.getByText(/^No fix yet: /)).toHaveTextContent(
+    "No fix yet: exploited in the wild",
+  );
+  expect(screen.queryByText(/upgrade to/)).toBeNull();
+  const go = document.querySelector(".verdict-go")!;
+  expect(go).toHaveTextContent("no stable fix yet · 1.6.3-beta.11");
+
+  const tile = screen.getByText("Fix").closest(".sig-tile")!;
+  expect(tile.querySelector(".v")).toHaveTextContent("no stable fix yet");
+  expect(tile.querySelector(".v")).not.toHaveClass("tone-ok");
+  expect(tile).toHaveTextContent("only in prerelease 1.6.3-beta.11");
+});
+
+test("prereleaseFix needs every finding behind the fix to wait", () => {
+  const nofix = bazarrFinding();
+  const stable = bazarrFinding({ id: 9, productId: "x", action: "now" });
+  const fix = fixFor([nofix, stable]);
+  expect(prereleaseFix([nofix], fixFor([nofix]))).toBe(nofix);
+  expect(prereleaseFix([nofix, stable], fix)).toBeNull();
+  expect(prereleaseFix([], fixFor([]))).toBeNull();
+  expect(verdictText("nofix", ["critical"], 1)).toBe(
+    "No fix yet: critical severity",
   );
 });
 

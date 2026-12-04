@@ -1,12 +1,12 @@
-// Findings: every open finding, filtered by level, product and text; the
+// Findings: every open finding, filtered by action, product and text; the
 // filters live in the URL query.
 import { useEffect, useRef, useState } from "react";
 
 import { getFindings } from "../api/client";
-import type { FindingParams, Level, Overview } from "../api/types";
+import type { Action, FindingParams, Overview } from "../api/types";
 import { ErrorNote } from "../components/ErrorNote";
 import { FindingsTable } from "../components/FindingsTable";
-import { isLevel, levelLabel, levels } from "../components/LevelBadge";
+import { actions, isAction, levelLabel } from "../components/LevelBadge";
 import { useApi, type ApiState } from "../data";
 import { navigate, usePageTitle } from "../router";
 
@@ -17,7 +17,7 @@ export const searchDelayMs = 250;
 export function paramsFrom(query: URLSearchParams): FindingParams {
   const level = query.get("level");
   return {
-    level: isLevel(level) ? level : undefined,
+    level: isAction(level) ? level : undefined,
     product: query.get("product") || undefined,
     q: query.get("q") || undefined,
     resolved: query.get("resolved") === "1",
@@ -84,9 +84,9 @@ export function FindingsPage({
   const set = (patch: Partial<FindingParams>) =>
     navigate(findingsUrl({ ...params, ...patch }), { replace: true });
   const filtered = !!(level || product || q);
-  const chips: { label: string; value: Level | undefined }[] = [
+  const chips: { label: string; value: Action | undefined }[] = [
     { label: "All", value: undefined },
-    ...levels.map((lv) => ({ label: levelLabel[lv], value: lv })),
+    ...actions.map((lv) => ({ label: levelLabel[lv], value: lv })),
   ];
 
   return (

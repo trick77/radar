@@ -169,10 +169,10 @@ test("a fix only in a prerelease says no fix yet, counted on its own", () => {
   ]);
   expect(r.getByText("1", { selector: ".cnt" })).toHaveClass("cnt-nofix");
 
-  // Its own tile; the findings filter knows stored levels only.
+  // Its own tile, filtering the findings by action.
   const tile = screen.getByRole("link", { name: /No fix yet\s*1/ });
   expect(tile).toHaveClass("tile-nofix");
-  expect(tile).toHaveAttribute("href", "/findings");
+  expect(tile).toHaveAttribute("href", "/findings?level=nofix");
   expect(tile).toHaveTextContent("across 1 product");
 });
 
