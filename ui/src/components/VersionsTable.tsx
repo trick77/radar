@@ -22,7 +22,7 @@ export type LineGroup = { line: string; rows: VersionRow[]; items: LineItem[] };
 // versions exactly when nothing changes between them.
 function state(r: VersionRow): string {
   if (!r.checked) return "-";
-  return `${r.affected.join(",")}|${r.unknown.join(",")}`;
+  return `${r.affected.join(",")}|${r.unknown.join(",")}|${r.complete}`;
 }
 
 // groupVersions splits rows (newest first) into release lines and collapses
@@ -77,15 +77,17 @@ export function groupVersions(rows: VersionRow[]): LineGroup[] {
 }
 
 // compareTarget is the running version a row is compared with: the one of its
-// line, else the product's only one, else none.
+// line, else the product's only one, else none; none either when that one was
+// not checked, as its empty lists mean nothing.
 function compareTarget(
   row: VersionRow,
   running: VersionRow[],
 ): VersionRow | null {
   const same = running.filter((r) => r.line === row.line);
-  if (same.length === 1) return same[0];
-  if (same.length === 0 && running.length === 1) return running[0];
-  return null;
+  let t: VersionRow | null = null;
+  if (same.length === 1) t = same[0];
+  else if (same.length === 0 && running.length === 1) t = running[0];
+  return t?.checked ? t : null;
 }
 
 // compareWithRunning counts the affecting vulns a row lacks against the running
@@ -115,29 +117,33 @@ function noneText(p: ProductRow, line = false): string {
   return line ? "none with known vulnerabilities" : "no known vulnerabilities";
 }
 
+// lineSummary says how many checked versions of a line have known
+// vulnerabilities, and how many still wait for their advisory data.
 function lineSummary(rows: VersionRow[], p: ProductRow): string {
   const checked = rows.filter((r) => r.checked);
   if (checked.length === 0) return "not checked";
+  const partial = checked.filter((r) => !r.complete).length;
+  const tail = partial > 0 ? `${sep}${partial} not fully checked` : "";
   const hit = checked.filter((r) => r.affected.length > 0);
-  if (hit.length === 0) return noneText(p, true);
+  if (hit.length === 0) return `${noneText(p, true)}${tail}`;
   const n = hit[0].affected.length;
   if (
     hit.length === checked.length &&
     checked.every((r) => r.affected.length === n)
   )
-    return `all with ${knownCount(n)}`;
-  return `${hit.length} of ${checked.length} with known vulnerabilities`;
+    return `all with ${knownCount(n)}${tail}`;
+  return `${hit.length} of ${checked.length} with known vulnerabilities${tail}`;
 }
 
 // gapState is what every version of a gap has, all of them alike.
 function gapState(r: VersionRow, p: ProductRow): string {
   const a = r.affected.length;
   const u = r.unknown.length;
-  if (a === 0 && u === 0) return noneText(p);
+  if (a === 0 && u === 0) return r.complete ? noneText(p) : "not fully checked";
   const parts = [];
   if (a > 0) parts.push(`${a} affected each`);
   if (u > 0) parts.push(`${u} unverified each`);
-  return parts.join(" · ");
+  return parts.join(" · ") + (r.complete ? "" : ", not fully checked");
 }
 
 function gapText(
@@ -365,7 +371,7 @@ export function VersionsTable({
   vulns: Record<string, VulnRef>;
 }) {
   const [open, setOpen] = useState<Set<string>>(() => new Set());
-  if (rows.length === 0) return null;
+  if (!rows.some((r) => r.checked)) return null;
 
   const toggle = (key: string) =>
     setOpen((s) => {
@@ -408,7 +414,7 @@ export function VersionsTable({
   let footer = `From the advisories Radar has stored. "No known" is not "safe": fresh releases have no advisories yet.`;
   if (product.checkScope === "self")
     footer += ` Checked for ${product.name} itself; managed libraries are checked at your version only.`;
-  if (rows.some((r) => !r.complete))
+  if (rows.some((r) => r.checked && !r.complete))
     footer += ` Rows marked "not fully checked" wait for their advisory data.`;
 
   return (
