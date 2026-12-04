@@ -22,7 +22,7 @@ import (
 )
 
 // apiSocket serves a container and an image list on a real unix socket in a short temp dir (socket paths are
-// length-limited).
+// length-limited); an image inspect answers NGINX_VERSION=1.27.3, for image id sha256:bad status 500.
 func apiSocket(t *testing.T, containers, images string) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "ra")
@@ -41,6 +41,13 @@ func apiSocket(t *testing.T, containers, images string) string {
 	})
 	mux.HandleFunc("GET /images/json", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(images))
+	})
+	mux.HandleFunc("GET /images/{id}/json", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("id") == "sha256:bad" {
+			http.Error(w, "boom", http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(`{"Config":{"Env":["PATH=/usr/bin","NGINX_VERSION=1.27.3"]}}`))
 	})
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = srv.Serve(ln) }()
@@ -72,7 +79,8 @@ func TestCollect_allAnswered(t *testing.T) {
 	want := agentwire.Report{Schema: agentwire.Schema, AgentVersion: "1.0.0",
 		Host: agentwire.Host{Hostname: "web-01", OSID: "debian", OSVersion: "12", Arch: runtime.GOARCH},
 		Containers: []agentwire.Container{{Runtime: "docker", Socket: sock, Name: "web", Image: "nginx:1",
-			ImageID: "sha256:a", RepoDigests: []string{"nginx@sha256:1"}}}}
+			ImageID: "sha256:a", RepoDigests: []string{"nginx@sha256:1"},
+			VersionEnv: map[string]string{"NGINX_VERSION": "1.27.3"}}}}
 	if !reflect.DeepEqual(rep, want) {
 		t.Errorf("Collect =\n%+v\nwant\n%+v", rep, want)
 	}
@@ -125,6 +133,24 @@ func TestCollect_oneSocketFails(t *testing.T) {
 	}
 }
 
+// A failed image inspect costs only the version variables: the container goes out, the socket counts as answered,
+// and the fault is one Errors line.
+func TestCollect_imageInspectFails(t *testing.T) {
+	sock := apiSocket(t, `[{"Names":["/web"],"Image":"nginx:1","ImageID":"sha256:bad"}]`,
+		`[{"Id":"sha256:bad"}]`)
+	rep := Collect(context.Background(), config.Config{}, []*collect.Runtime{collect.New(sock)}, "v")
+	want := []agentwire.Container{{Runtime: "docker", Socket: sock, Name: "web", Image: "nginx:1", ImageID: "sha256:bad"}}
+	if !reflect.DeepEqual(rep.Containers, want) {
+		t.Errorf("Containers =\n%+v\nwant\n%+v", rep.Containers, want)
+	}
+	if len(rep.Errors) != 1 || !strings.HasPrefix(rep.Errors[0], "image bad: ") {
+		t.Errorf("Errors = %q, want one image note", rep.Errors)
+	}
+	if rep.FailedSockets != nil {
+		t.Errorf("FailedSockets = %q, want none", rep.FailedSockets)
+	}
+}
+
 func TestCollect_allSocketsFail(t *testing.T) {
 	dir := filepath.Dir(dockerSocket(t))
 	a, b := filepath.Join(dir, "a.sock"), filepath.Join(dir, "b.sock")
@@ -153,7 +179,7 @@ func TestCollect_overLongFields(t *testing.T) {
 	sock := apiSocket(t, containers, images)
 	rep := Collect(context.Background(), config.Config{}, []*collect.Runtime{collect.New(sock)}, "v")
 	want := []agentwire.Container{{Runtime: "docker", Socket: sock, Name: "ok", Image: "nginx:1", ImageID: "sha256:a",
-		RepoDigests: []string{"nginx@sha256:1"}}}
+		RepoDigests: []string{"nginx@sha256:1"}, VersionEnv: map[string]string{"NGINX_VERSION": "1.27.3"}}}
 	if !reflect.DeepEqual(rep.Containers, want) {
 		t.Errorf("Containers =\n%+v\nwant\n%+v", rep.Containers, want)
 	}

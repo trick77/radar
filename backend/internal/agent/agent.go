@@ -54,12 +54,13 @@ func Collect(ctx context.Context, cfg config.Config, runtimes []*collect.Runtime
 	}
 	var all []agentwire.Container
 	for _, rt := range runtimes {
-		cs, err := rt.Containers(ctx)
+		cs, warnings, err := rt.Containers(ctx)
 		if err != nil {
 			rep.Errors = append(rep.Errors, err.Error())
 			rep.FailedSockets = append(rep.FailedSockets, rt.Socket())
 			continue
 		}
+		rep.Errors = append(rep.Errors, warnings...)
 		if all == nil {
 			all = []agentwire.Container{}
 		}
@@ -96,7 +97,8 @@ func hostname(file string) string {
 }
 
 // fit fits c to the hub's field limit: an over-long version label or repo digest is cleared, an over-long name,
-// image or image id drops the container (ok false).
+// image or image id drops the container (ok false). VersionEnv passes as is: the collector already bounds it far below
+// the limit.
 func fit(c agentwire.Container) (agentwire.Container, bool) {
 	if len(c.Name) > maxField || len(c.Image) > maxField || len(c.ImageID) > maxField {
 		return c, false
