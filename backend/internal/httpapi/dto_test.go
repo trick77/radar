@@ -161,26 +161,39 @@ func TestVersionRows(t *testing.T) {
 		{Component: "php", Version: "8.3.31", Unknown: []string{"PYSEC-2026-1", "GHSA-gone", "GHSA-aaaa-bbbb-cccc"},
 			Complete: true, CheckedAt: now},
 		{Component: "php", Version: "8.3.30", Affected: []string{"PYSEC-2026-1"}, Complete: true, CheckedAt: now},
-		{Component: "php", Version: "nightly", Affected: []string{"GHSA-gone", "GHSA-XXXX-YYYY-ZZZZ"}, CheckedAt: now},
+		{Component: "php", Version: "nightly", Affected: []string{"GHSA-gone", "GHSA-XXXX-YYYY-ZZZZ", "PYSEC-2026-1"},
+			CheckedAt: now},
 	})
 	must(t, err)
 	rd, err := newReader(ctx, fx.st, now)
 	must(t, err)
-	got, err := rd.versionRows(rd.byID["php"])
+	got, vulns, err := rd.versionRows(rd.byID["php"])
 	must(t, err)
-	leak := VulnRef{ID: "PYSEC-2026-1", Summary: "Header leak", Severity: "medium", InRunning: true}
 	want := []VersionRow{
 		{Version: "8.3.31", Line: "8.3", Latest: true, LatestInLine: true, Checked: true, Complete: true,
-			Affected: []VulnRef{}, Unknown: []VulnRef{leak}},
+			Affected: []string{}, Unknown: []string{"PYSEC-2026-1"}},
 		{Version: "8.3.30", Line: "8.3", Running: true, Hosts: 1, Checked: true, Complete: true,
-			Affected: []VulnRef{leak}, Unknown: []VulnRef{}},
-		{Version: "8.1.2", Line: "8.1", Running: true, Hosts: 1, LatestInLine: true, Affected: []VulnRef{},
-			Unknown: []VulnRef{}},
-		{Version: "nightly", Checked: true, Affected: []VulnRef{{ID: "GHSA-XXXX-YYYY-ZZZZ",
-			Summary: "Path traversal in spring-core", Severity: "high"}}, Unknown: []VulnRef{}},
+			Affected: []string{"PYSEC-2026-1"}, Unknown: []string{}},
+		{Version: "8.1.2", Line: "8.1", Running: true, Hosts: 1, LatestInLine: true, Affected: []string{},
+			Unknown: []string{}},
+		{Version: "nightly", Checked: true, Affected: []string{"GHSA-XXXX-YYYY-ZZZZ", "PYSEC-2026-1"},
+			Unknown: []string{}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("versions =\n%+v\nwant\n%+v", got, want)
+	}
+	// PYSEC-2026-1 sits in three rows and is sent once; the merged and the unknown id are in neither.
+	wantVulns := map[string]VulnRef{
+		"PYSEC-2026-1":        {ID: "PYSEC-2026-1", Summary: "Header leak", Severity: "medium"},
+		"GHSA-XXXX-YYYY-ZZZZ": {ID: "GHSA-XXXX-YYYY-ZZZZ", Summary: "Path traversal in spring-core", Severity: "high"},
+	}
+	if !reflect.DeepEqual(vulns, wantVulns) {
+		t.Errorf("version vulns =\n%+v\nwant\n%+v", vulns, wantVulns)
+	}
+
+	// No check row lists a vuln: the map is empty, not nil.
+	if _, vulns, err := rd.versionRows(rd.byID["litellm"]); err != nil || vulns == nil || len(vulns) != 0 {
+		t.Errorf("litellm version vulns = %v, %v", vulns, err)
 	}
 
 	// A failing vuln read fails the rows, in either list.
@@ -191,10 +204,10 @@ func TestVersionRows(t *testing.T) {
 		_, err = rd.productFacts(rd.byID[id])
 		must(t, err)
 		cancel()
-		if _, err := rd.versionRows(rd.byID[id]); err == nil {
+		if _, _, err := rd.versionRows(rd.byID[id]); err == nil {
 			t.Errorf("%s: versionRows on a cancelled read succeeded", id)
 		}
-		if _, err := rd.versionRows(rd.byID["quiet"]); err == nil {
+		if _, _, err := rd.versionRows(rd.byID["quiet"]); err == nil {
 			t.Errorf("%s: versionRows without product facts succeeded", id)
 		}
 	}
@@ -233,7 +246,7 @@ func TestCheckScope(t *testing.T) {
 			t.Errorf("%s scope = %q, want %q", id, row.CheckScope, want)
 		}
 	}
-	vs, err := rd.versionRows(rd.byID["boot"])
+	vs, _, err := rd.versionRows(rd.byID["boot"])
 	must(t, err)
 	var got []string
 	for _, v := range vs {
