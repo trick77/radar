@@ -112,6 +112,30 @@ func TestMapper_Image(t *testing.T) {
 	}
 }
 
+func TestMapper_ImageGo(t *testing.T) {
+	m := NewMapper(watch.Watchlist{Products: []watch.Product{
+		{ID: "traefik", Name: "Traefik", Kind: watch.KindGo, Package: "github.com/traefik/traefik/v3",
+			Images: []string{"**/traefik"}},
+		{ID: "authelia", Name: "Authelia", Kind: watch.KindGo, Package: "github.com/authelia/authelia/v4",
+			Images: []string{"ghcr.io/authelia/authelia"}},
+	}})
+	for _, tc := range []struct {
+		name, image, label string
+		want               Assignment
+	}{
+		{"v tag", "docker.io/library/traefik:v3.8.0", "", Assignment{"traefik", "3.8.0"}},
+		{"major tag with label", "traefik:v3", "v3.8.0", Assignment{"traefik", "3.8.0"}},
+		{"minor tag with label", "ghcr.io/authelia/authelia:4.39", "4.39.28", Assignment{"authelia", "4.39.28"}},
+		{"latest without label", "traefik:latest", "", Assignment{"traefik", ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := m.Image(tc.image, nil, tc.label); got != tc.want {
+				t.Fatalf("Image(%q, label %q) = %+v, want %+v", tc.image, tc.label, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestMapper_Package(t *testing.T) {
 	m := NewMapper(watch.Watchlist{Products: []watch.Product{
 		{ID: "lite", Name: "Lite", Kind: watch.KindPyPI, Package: "Lite_LLM.proxy"},

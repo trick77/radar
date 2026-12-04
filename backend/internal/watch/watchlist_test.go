@@ -26,7 +26,7 @@ func TestLoad_example(t *testing.T) {
 	for _, p := range w.Products {
 		ids = append(ids, p.ID)
 	}
-	if want := []string{"litellm", "spring-boot", "java", "php", "moodle", "wordpress"}; !reflect.DeepEqual(ids, want) {
+	if want := []string{"litellm", "spring-boot", "java", "php", "moodle", "wordpress", "traefik"}; !reflect.DeepEqual(ids, want) {
 		t.Fatalf("ids = %v, want %v", ids, want)
 	}
 	if p := w.Products[0]; p.Kind != KindPyPI || p.Package != "litellm" || p.Repo != "BerriAI/litellm" || p.Note != "proxy" ||
@@ -45,6 +45,9 @@ func TestLoad_example(t *testing.T) {
 	if p := w.Products[5]; !reflect.DeepEqual(p.Plugins, []string{"elementor"}) || p.Repo != "WordPress/wordpress-develop" {
 		t.Errorf("wordpress = %+v", p)
 	}
+	if p := w.Products[6]; p.Kind != KindGo || p.Package != "github.com/traefik/traefik/v3" || p.Repo != "traefik/traefik" {
+		t.Errorf("traefik = %+v", p)
+	}
 }
 
 func TestLoad_keepsGivenValues(t *testing.T) {
@@ -59,6 +62,10 @@ func TestLoad_keepsGivenValues(t *testing.T) {
 	if jdk := w.Products[1]; jdk.Distribution != "zulu" || jdk.Icon != "java" ||
 		!reflect.DeepEqual(jdk.Images, []string{"**/eclipse-temurin", "docker.io/library/openjdk"}) {
 		t.Errorf("jdk = %+v", jdk)
+	}
+	if g := w.Products[2]; g.Kind != KindGo || g.Package != "github.com/traefik/traefik/v3" ||
+		!reflect.DeepEqual(g.Images, []string{"**/traefik"}) {
+		t.Errorf("go = %+v", g)
 	}
 	if w.Intervals["osv"] != "30m" || w.Intervals["github"] != "1h" {
 		t.Errorf("intervals = %v", w.Intervals)
@@ -116,6 +123,23 @@ func TestValidate_faults(t *testing.T) {
 			"plugins does not belong to kind pypi"},
 		{"packagist without vendor", ok(func(p *Product) { p.Kind, p.Package = KindPackagist, "moodle" }),
 			"kind packagist needs package as vendor/name"},
+		{"go without package", ok(func(p *Product) { p.Kind = KindGo }), `kind go needs package as a module path, got ""`},
+		{"go with a bare name", ok(func(p *Product) { p.Kind, p.Package = KindGo, "traefik" }),
+			"kind go needs package as a module path"},
+		{"go without a host", ok(func(p *Product) { p.Kind, p.Package = KindGo, "traefik/traefik" }),
+			"kind go needs package as a module path"},
+		{"go with a host alone", ok(func(p *Product) { p.Kind, p.Package = KindGo, "github.com/" }),
+			"kind go needs package as a module path"},
+		{"go with a space", ok(func(p *Product) { p.Kind, p.Package = KindGo, "github.com/traefik/traefik /v3" }),
+			"kind go needs package as a module path"},
+		{"go with a version", ok(func(p *Product) { p.Kind, p.Package = KindGo, "github.com/traefik/traefik@v3" }),
+			"kind go needs package as a module path"},
+		{"go with a trailing slash", ok(func(p *Product) { p.Kind, p.Package = KindGo, "github.com/traefik/traefik/" }),
+			"kind go needs package as a module path"},
+		{"go with major", ok(func(p *Product) { p.Kind, p.Package, p.Major = KindGo, "github.com/a/b", 3 }),
+			"major does not belong to kind go"},
+		{"go with plugins", ok(func(p *Product) { p.Kind, p.Package, p.Plugins = KindGo, "github.com/a/b", []string{"y"} }),
+			"plugins does not belong to kind go"},
 		{"jdk without major", ok(func(p *Product) { p.Kind = KindJDK }), "kind jdk needs a positive major"},
 		{"jdk with package", ok(func(p *Product) { p.Kind, p.Major, p.Package = KindJDK, 21, "x" }),
 			"package does not belong to kind jdk"},
@@ -208,6 +232,8 @@ func TestValidate_acceptsEveryKind(t *testing.T) {
 		{ID: "moodle", Name: "Moodle", Kind: KindPackagist, Package: "moodle/moodle", Images: []string{"**/moodle"}},
 		{ID: "wp", Name: "WP", Kind: KindWordPress, Plugins: []string{"elementor", "akismet"},
 			Images: []string{"localhost:5000/wp?/[a-z]*"}},
+		{ID: "traefik", Name: "Traefik", Kind: KindGo, Package: "github.com/traefik/traefik/v3", Repo: "traefik/traefik",
+			Images: []string{"**/traefik"}},
 	}, Intervals: map[string]string{"osv": "1m"}}
 	if err := w.Validate(); err != nil {
 		t.Fatal(err)

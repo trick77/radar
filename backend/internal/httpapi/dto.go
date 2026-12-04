@@ -387,6 +387,9 @@ func schemeFor(kind string) vercmp.Scheme {
 		return vercmp.Maven
 	case watch.KindJDK:
 		return vercmp.JDK
+	case watch.KindGo:
+		// Go module versions are semver with a "v" prefix, which Dotted reads.
+		return vercmp.Dotted
 	default:
 		return vercmp.Dotted
 	}

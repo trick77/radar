@@ -20,6 +20,7 @@ import (
 var (
 	litellm = source.PackageRef{Ecosystem: "PyPI", Name: "litellm"}
 	moodle  = source.PackageRef{Ecosystem: "Packagist", Name: "moodle/moodle"}
+	traefik = source.PackageRef{Ecosystem: "Go", Name: "github.com/traefik/traefik/v3"}
 )
 
 func readFile(t *testing.T, name string) []byte {
@@ -133,6 +134,38 @@ func TestConvertPackageNames(t *testing.T) {
 	}
 	if samePackage("JDK", "A", source.PackageRef{Ecosystem: "JDK", Name: "a"}) {
 		t.Error("other ecosystems compare names exactly")
+	}
+	if samePackage("Go", "github.com/Traefik/traefik/v3", traefik) {
+		t.Error("go module paths are case-sensitive")
+	}
+	if samePackage("Go", "github.com/traefik/traefik/v2", traefik) {
+		t.Error("go module path of another major matched")
+	}
+	if !samePackage("Go", "github.com/traefik/traefik/v3", traefik) {
+		t.Error("go module path did not match itself")
+	}
+}
+
+func TestConvertGo(t *testing.T) {
+	// Shaped like an OSV answer for a Go module: SEMVER events carry no leading "v".
+	raw := `{"id":"GO-2024-3000","aliases":["CVE-2024-45410","GHSA-62c8-mh53-4cqv"],
+	"summary":"HTTP header injection in github.com/traefik/traefik",
+	"modified":"2024-09-20T10:00:00Z","published":"2024-09-19T10:00:00Z",
+	"affected":[{"package":{"name":"github.com/traefik/traefik/v3","ecosystem":"Go"},
+	 "ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"3.1.3"}]}],
+	 "ecosystem_specific":{"imports":[{"path":"github.com/traefik/traefik/v3/pkg/middlewares/headers"}]}}]}`
+	a, ok, err := Convert(json.RawMessage(raw), traefik)
+	if err != nil || !ok {
+		t.Fatalf("Convert: ok=%v err=%v", ok, err)
+	}
+	if want := []vercmp.Range{{Fixed: "3.1.3"}}; !slices.Equal(a.Affected[0].Ranges, want) {
+		t.Errorf("ranges = %v", a.Affected[0].Ranges)
+	}
+	if v, fixed := source.Match(a, traefik, "3.1.2"); v != source.AffectedYes || fixed != "3.1.3" {
+		t.Errorf("3.1.2 = %v %q", v, fixed)
+	}
+	if v, _ := source.Match(a, traefik, "3.1.3"); v != source.NotAffected {
+		t.Errorf("3.1.3 = %v", v)
 	}
 }
 

@@ -321,7 +321,7 @@ func (s *realSources) Advisories(ctx context.Context, p store.Product, comps []T
 		return c.result()
 	}
 	switch watch.Kind(p.Kind) {
-	case watch.KindPyPI:
+	case watch.KindPyPI, watch.KindGo:
 		s.osvAll(ctx, c, comps)
 		if p.Repo != "" && hasSelf {
 			as, err := s.ghsa.Repo(ctx, p.Repo, selfPkg)

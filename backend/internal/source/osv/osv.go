@@ -24,6 +24,7 @@ var ecosystems = map[string]string{
 	"pypi":      "PyPI",
 	"maven":     "Maven",
 	"packagist": "Packagist",
+	"go":        "Go",
 }
 
 // Client talks to the OSV API. BaseURL "" = https://api.osv.dev.
@@ -49,7 +50,7 @@ type queryResponse struct {
 
 // Package returns every OSV record for pkg, all pages (POST {base}/v1/query with {"package":{"name","ecosystem"},
 // "page_token"}; follow "next_page_token" until empty, at most 50 pages).
-// Only ecosystems OSV knows are valid here: PyPI, Maven, Packagist; anything else is an error.
+// Only ecosystems OSV knows are valid here: PyPI, Maven, Packagist, Go; anything else is an error.
 func (c Client) Package(ctx context.Context, pkg source.PackageRef) ([]source.Advisory, error) {
 	eco, ok := ecosystems[strings.ToLower(pkg.Ecosystem)]
 	if !ok {

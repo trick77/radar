@@ -17,7 +17,7 @@ const (
 	PEP440 Scheme = "pep440"
 	// Maven is the Maven Central scheme (ComparableVersion ordering).
 	Maven Scheme = "maven"
-	// Dotted covers PHP, Packagist and WordPress: dotted numbers with an optional pre-release tail.
+	// Dotted covers PHP, Packagist, WordPress and Go: dotted numbers with an optional pre-release tail.
 	Dotted Scheme = "dotted"
 	// JDK is the OpenJDK scheme: up to five numeric fields, "+build" and "-suffix" ignored.
 	JDK Scheme = "jdk"
@@ -34,9 +34,10 @@ var ecosystems = map[string]Scheme{
 	"wordpress":        Dotted,
 	"wordpress-plugin": Dotted,
 	"jdk":              JDK,
+	"go":               Dotted,
 }
 
-// ForEcosystem maps an ecosystem name (PyPI, Maven, Packagist, JDK, PHP, WordPress, WordPress-plugin) to its scheme;
+// ForEcosystem maps an ecosystem name (PyPI, Maven, Packagist, JDK, PHP, WordPress, WordPress-plugin, Go) to its scheme;
 // ok is false for an unknown name.
 func ForEcosystem(ecosystem string) (s Scheme, ok bool) {
 	s, ok = ecosystems[strings.ToLower(ecosystem)]

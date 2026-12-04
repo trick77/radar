@@ -76,7 +76,7 @@ func (s Severity) String() string {
 }
 
 // PackageRef names a tracked package: Ecosystem is one of PyPI, Maven, Packagist, JDK, PHP, WordPress,
-// WordPress-plugin.
+// WordPress-plugin, Go.
 type PackageRef struct{ Ecosystem, Name string }
 
 // Affected is the part of an advisory about one tracked package.
