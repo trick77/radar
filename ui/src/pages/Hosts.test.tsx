@@ -58,7 +58,7 @@ test("lists hosts with state, last report, agent, OS and images", async () => {
   const w = within(rowOf("web1"));
   expect(w.getByText("web1.lan")).toHaveClass("l2");
   expect(w.getByText("reporting")).toHaveClass("text-muted");
-  expect(w.getByText("12 min ago")).toBeInTheDocument();
+  expect(await w.findByText("12 min ago")).toBeInTheDocument();
   expect(w.getByText("0.3.0")).toBeInTheDocument();
   expect(w.getByText("debian 12 · amd64")).toBeInTheDocument();
   expect(w.getByText("3 of 5 assigned")).toBeInTheDocument();

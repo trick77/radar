@@ -62,8 +62,12 @@ test("header, meta and the three image statuses", async () => {
   await vi.waitFor(() =>
     expect(document.title).toBe(`Radar${ensp}·${ensp}web1`),
   );
-  expect(screen.getByText("reporting").closest(".l2")).toHaveTextContent(
-    "reporting · last report 12 min ago · agent 0.3.0 · debian 12 · amd64",
+  // A relative time settles one render after the data: RelTime renders with
+  // the clock as last read and refreshes it once subscribed.
+  await vi.waitFor(() =>
+    expect(screen.getByText("reporting").closest(".l2")).toHaveTextContent(
+      "reporting · last report 12 min ago · agent 0.3.0 · debian 12 · amd64",
+    ),
   );
   expect(screen.queryByRole("status")).toBeNull();
   expect(

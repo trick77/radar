@@ -8,6 +8,10 @@ import type {
   RunningRow,
 } from "../api/types";
 
+// hoursAgo is a time h hours before now. Relative times floor to their unit,
+// so fixtures shown as one sit mid-unit (0.21 h reads "12 min ago"): exactly
+// on a boundary, a clock read a millisecond before the fixture was made
+// floors to the unit below.
 export const hoursAgo = (h: number) =>
   new Date(Date.now() - h * 3_600_000).toISOString();
 
@@ -89,14 +93,14 @@ export function finding(over: Partial<FindingRow> = {}): FindingRow {
 
 export function overview(over: Partial<Overview> = {}): Overview {
   return {
-    generatedAt: hoursAgo(0.1),
+    generatedAt: hoursAgo(0.11),
     version: "dev",
     counts: { now: 1, soon: 2, watch: 0 },
     products: [product()],
     trend: [{ week: "2026-11-30", now: 1, soon: 2, watch: 0 }],
     activity: [
       {
-        at: hoursAgo(2),
+        at: hoursAgo(2.5),
         kind: "finding-new",
         productId: "php",
         vulnId: "CVE-2026-1",
@@ -106,7 +110,7 @@ export function overview(over: Partial<Overview> = {}): Overview {
     sources: [
       {
         source: "osv",
-        lastOk: hoursAgo(1),
+        lastOk: hoursAgo(1.5),
         lastErr: null,
         error: "",
         healthy: true,
@@ -124,7 +128,7 @@ export function host(over: Partial<HostRow> = {}): HostRow {
     os: "debian 12",
     arch: "amd64",
     error: "",
-    lastSeen: hoursAgo(0.2),
+    lastSeen: hoursAgo(0.21),
     state: "ok",
     images: 3,
     assigned: 2,
@@ -146,7 +150,7 @@ export function hostImage(over: Partial<HostImageRow> = {}): HostImageRow {
     versionSource: "tag",
     product: { id: "litellm", name: "LiteLLM" },
     status: "assigned",
-    lastSeen: hoursAgo(0.2),
+    lastSeen: hoursAgo(0.21),
     ...over,
   };
 }
