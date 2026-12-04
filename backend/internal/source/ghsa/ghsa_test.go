@@ -490,3 +490,104 @@ func TestParseRange(t *testing.T) {
 		}
 	}
 }
+
+// gotenbergAdvisory lists one range per module major, as gotenberg/gotenberg's repository advisory does.
+const gotenbergAdvisory = `{"ghsa_id":"GHSA-2m5g-g83x-jqp7","vulnerabilities":[
+  {"package":{"ecosystem":"go","name":"github.com/gotenberg/gotenberg/v9"},"vulnerable_version_range":">= 9.0.0, <= 9.9.1","patched_versions":"9.9.2"},
+  {"package":{"ecosystem":"go","name":"github.com/gotenberg/gotenberg/v8"},"vulnerable_version_range":">= 8.0.0, <= 8.40.0","patched_versions":null},
+  {"package":{"ecosystem":"go","name":"github.com/gotenberg/gotenberg/v7"},"vulnerable_version_range":">= 7.0.0","patched_versions":null}]}`
+
+// An entry naming another major of the product's module does not count against it.
+func TestOtherModuleMajorSkipped(t *testing.T) {
+	v9 := source.PackageRef{Ecosystem: "Go", Name: "github.com/gotenberg/gotenberg/v9"}
+	v8 := source.PackageRef{Ecosystem: "Go", Name: "github.com/gotenberg/gotenberg/v8"}
+	a, err := convert(json.RawMessage(gotenbergAdvisory), v9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	match(t, a, v9, "9.12.0", source.NotAffected, "")
+	match(t, a, v9, "9.9.0", source.AffectedYes, "9.9.2")
+	if a, err = convert(json.RawMessage(gotenbergAdvisory), v8); err != nil {
+		t.Fatal(err)
+	}
+	match(t, a, v8, "8.30.0", source.AffectedYes, "")
+	match(t, a, v8, "8.41.0", source.NotAffected, "")
+}
+
+// Traefik lists "/v3" and "/v2" in one advisory and the unsuffixed (v1) module in others.
+func TestTraefikModuleMajors(t *testing.T) {
+	v3 := source.PackageRef{Ecosystem: "Go", Name: "github.com/traefik/traefik/v3"}
+	a, err := convert(json.RawMessage(`{"ghsa_id":"GHSA-tr01","vulnerabilities":[
+	  {"package":{"ecosystem":"go","name":"github.com/traefik/traefik/v3"},"vulnerable_version_range":"<= 3.6.6","patched_versions":"3.6.7"},
+	  {"package":{"ecosystem":"go","name":"github.com/traefik/traefik/v2"},"vulnerable_version_range":"<= 2.11.34","patched_versions":"2.11.35"}]}`), v3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []vercmp.Range{{LastAffected: "3.6.6", Fixed: "3.6.7"}}; len(a.Affected) != 1 || !slices.Equal(a.Affected[0].Ranges, want) {
+		t.Errorf("affected = %+v", a.Affected)
+	}
+	match(t, a, v3, "3.6.5", source.AffectedYes, "3.6.7")
+	match(t, a, v3, "3.6.7", source.NotAffected, "")
+
+	v1 := `{"ghsa_id":"GHSA-tr02","vulnerabilities":[
+	  {"package":{"ecosystem":"Go","name":"github.com/traefik/traefik"},"vulnerable_version_range":"<= v1.7.34","patched_versions":null}]}`
+	if a, err = convert(json.RawMessage(v1), v3); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Affected) != 0 {
+		t.Errorf("v1-only advisory for v3 = %+v, want no affected entry", a.Affected)
+	}
+	match(t, a, v3, "3.6.5", source.NotAffected, "")
+
+	unsuffixed := source.PackageRef{Ecosystem: "Go", Name: "github.com/traefik/traefik"}
+	if a, err = convert(json.RawMessage(v1), unsuffixed); err != nil {
+		t.Fatal(err)
+	}
+	match(t, a, unsuffixed, "1.7.30", source.AffectedYes, "")
+}
+
+// Entries without a module path of the product's family keep applying; so does every entry of a non-Go product.
+func TestFreeTextPackageApplies(t *testing.T) {
+	v3 := source.PackageRef{Ecosystem: "Go", Name: "github.com/traefik/traefik/v3"}
+	for _, pkgJSON := range []string{
+		`{"ecosystem":"go","name":"traefik"}`, `{"ecosystem":"go","name":""}`, `{"ecosystem":"other","name":"github.com/traefik/traefik/v2"}`,
+		`{"ecosystem":"go","name":"github.com/other/traefik/v2"}`, `{"ecosystem":"go","name":"github.com/traefik/traefik/v3"}`, `null`,
+	} {
+		raw := `{"ghsa_id":"GHSA-tr03","vulnerabilities":[{"package":` + pkgJSON + `,"vulnerable_version_range":"< 3.6.7"}]}`
+		a, err := convert(json.RawMessage(raw), v3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		match(t, a, v3, "3.6.5", source.AffectedYes, "3.6.7")
+	}
+	gh := source.PackageRef{Ecosystem: "GitHub", Name: "gotenberg/gotenberg"}
+	a, err := convert(json.RawMessage(gotenbergAdvisory), gh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Affected) != 1 || len(a.Affected[0].Ranges) != 3 {
+		t.Errorf("github product affected = %+v, want all three ranges", a.Affected)
+	}
+}
+
+func TestModulePath(t *testing.T) {
+	tests := []struct {
+		in    string
+		base  string
+		major int
+	}{
+		{"github.com/a/b", "github.com/a/b", 1},
+		{"github.com/a/b/v2", "github.com/a/b", 2},
+		{"github.com/a/b/v12", "github.com/a/b", 12},
+		{"github.com/a/b/v1", "github.com/a/b/v1", 1},
+		{"github.com/a/b/vx", "github.com/a/b/vx", 1},
+		{"gopkg.in/yaml.v3", "gopkg.in/yaml", 3},
+		{"gopkg.in/yaml", "gopkg.in/yaml", 1},
+		{"", "", 1},
+	}
+	for _, tt := range tests {
+		if base, major := modulePath(tt.in); base != tt.base || major != tt.major {
+			t.Errorf("modulePath(%q) = %q %d, want %q %d", tt.in, base, major, tt.base, tt.major)
+		}
+	}
+}
