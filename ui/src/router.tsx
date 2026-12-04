@@ -14,6 +14,8 @@ export type Route =
   | { name: "product"; id: string }
   | { name: "vuln"; id: string }
   | { name: "mute"; token: string }
+  | { name: "hosts" }
+  | { name: "host"; id: string }
   | { name: "notfound" };
 
 const navEvent = "radar:navigate";
@@ -33,7 +35,8 @@ export function parseRoute(pathname: string, search = ""): Route {
   if (path === "/findings") {
     return { name: "findings", query: new URLSearchParams(search) };
   }
-  const m = /^\/(p|v|m)\/([^/]+)$/.exec(path);
+  if (path === "/hosts") return { name: "hosts" };
+  const m = /^\/(p|v|m|h)\/([^/]+)$/.exec(path);
   const value = m ? decode(m[2]) : null;
   if (!m || !value) return { name: "notfound" };
   switch (m[1]) {
@@ -41,6 +44,8 @@ export function parseRoute(pathname: string, search = ""): Route {
       return { name: "product", id: value };
     case "v":
       return { name: "vuln", id: value };
+    case "h":
+      return { name: "host", id: value };
     default:
       return { name: "mute", token: value };
   }

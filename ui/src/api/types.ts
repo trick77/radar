@@ -56,6 +56,8 @@ export type RunningRow = {
   // The checks of latestInLine and latest; null when not checked.
   latestInLineCheck: TargetCheck | null;
   latestCheck: TargetCheck | null;
+  // reported is true when a source other than the watchlist file lists the version.
+  reported: boolean;
 };
 
 // TargetCheck is how many stored advisories affect an upgrade target and how
@@ -179,6 +181,65 @@ export type ProductDetail = {
   findings: FindingRow[];
   resolved: FindingRow[];
   trend: TrendPoint[];
+  hosts: ProductHost[];
+};
+
+// ProductHost is a host that runs the product at a version ("" = unknown).
+export type ProductHost = {
+  name: string;
+  version: string;
+  state: HostState;
+};
+
+export type HostState = "never" | "ok" | "stale" | "dropped";
+
+// HostRow is an enrolled host with what its agent last reported.
+export type HostRow = {
+  name: string;
+  // reportedName is the hostname the agent reports; display only.
+  reportedName: string;
+  agentVersion: string;
+  os: string;
+  arch: string;
+  // error is the collection error of the last report, "" when none.
+  error: string;
+  lastSeen: string | null;
+  state: HostState;
+  images: number;
+  assigned: number;
+  unassigned: number;
+};
+
+export type ProductRef = { id: string; name: string };
+
+// HostImageRow is a container a host's agent saw; product is null when no
+// watchlist entry claims the image.
+export type HostImageRow = {
+  container: string;
+  runtime: string;
+  socket: string;
+  image: string;
+  digest: string;
+  versionLabel: string;
+  version: string;
+  product: ProductRef | null;
+  status: "assigned" | "version-unknown" | "unassigned";
+  lastSeen: string;
+};
+
+export type HostPackageRow = {
+  ecosystem: string;
+  name: string;
+  version: string;
+  product: ProductRef | null;
+};
+
+export type HostList = { hosts: HostRow[] };
+
+export type HostDetail = {
+  host: HostRow;
+  images: HostImageRow[];
+  packages: HostPackageRow[];
 };
 
 export type RecordRow = {

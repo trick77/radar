@@ -100,6 +100,7 @@ function detail(over: Partial<ProductDetail> = {}): ProductDetail {
     versions: [],
     versionVulns: {},
     trend: [{ week: "2026-11-30", now: 1, soon: 0, watch: 2 }],
+    hosts: [],
     ...over,
   };
 }
@@ -338,6 +339,40 @@ test("no Versions section before the first scan", async () => {
   expect(await screen.findByText("first scan running")).toBeInTheDocument();
   expect(screen.queryByRole("heading", { name: /^Versions/ })).toBeNull();
   expect(screen.queryByText("4.2.0", { selector: ".vtable *" })).toBeNull();
+});
+
+test("running rows link the hosts reported running them", async () => {
+  const d = detail({
+    hosts: [
+      { name: "db1", version: "3.4.0", state: "stale" },
+      { name: "h3", version: "3.4.0", state: "ok" },
+      { name: "h4", version: "3.4.0", state: "ok" },
+      { name: "h5", version: "3.4.0", state: "dropped" },
+      { name: "h6", version: "3.4.0", state: "ok" },
+      { name: "h7", version: "3.4.0", state: "ok" },
+      { name: "web 1", version: "3.4.0", state: "ok" },
+      { name: "other", version: "3.5.1", state: "ok" },
+    ],
+  });
+  d.product.running[0].hosts = 7;
+  d.product.running[0].reported = true;
+  getProductMock.mockResolvedValue(d);
+  render(<ProductPage id="spring-boot" />);
+
+  const db1 = await screen.findByRole("link", { name: "db1" });
+  expect(db1).toHaveAttribute("href", "/h/db1");
+  expect(db1).toHaveClass("text-faint");
+  expect(screen.getByRole("link", { name: "h3" })).not.toHaveClass(
+    "text-faint",
+  );
+  expect(screen.getByRole("link", { name: "h5" })).toHaveClass("text-faint");
+  // Five named, the rest counted; a host on another version is not listed.
+  expect(screen.queryByRole("link", { name: "h7" })).toBeNull();
+  expect(screen.queryByRole("link", { name: "other" })).toBeNull();
+  const l2 = db1.closest(".l2")!;
+  expect(l2).toHaveTextContent(
+    "line 3.4 · 7 hosts · db1, h3, h4, h5, h6 +2 more",
+  );
 });
 
 test("an unknown product shows Not found", async () => {
