@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	kitauth "github.com/trick77/ship/kit/auth"
 	"github.com/trick77/ship/kit/httpx"
 	"github.com/trick77/ship/kit/version"
 
@@ -33,19 +34,34 @@ type Deps struct {
 	Inventory *inventory.Service
 	// HostDropAfter is how long a host may stay silent before it shows as dropped; zero is 7 days.
 	HostDropAfter time.Duration
+	// AdminToken guards /api/v1/ and the UI, as a Bearer header or through the session cookie it signs; "" denies
+	// every request there.
+	AdminToken string
+	// OIDC is the browser sign-in through the identity provider; nil offers the admin token only.
+	OIDC *kitauth.OIDC
 }
 
 // api holds the handlers' dependencies.
 type api struct {
-	d Deps
+	d        Deps
+	sessions *kitauth.Sessions
 }
 
 // now is the current time in UTC.
 func (a *api) now() time.Time { return a.d.Now().UTC() }
 
-// New returns the server's root handler. The access log is outermost, so a panic's line and its 500 carry the request
-// id; the security headers sit outside Recover, so a 500 keeps them too. The probes are not logged. Every API answer
-// is JSON and never cached.
+// maxBodyBytes bounds every request body at the largest one a route takes, the agent report; routes that take less
+// tighten it (mute JSON, the login form).
+const maxBodyBytes = agentwire.MaxBody
+
+// New returns the server's root handler.
+//
+// Every route is reachable from the internet through Traefik, so the credential each one answers to is decided here:
+// the probes and the agent report sit outside the admin gate, the sign-in routes too (gating them would loop),
+// everything else needs a session or the admin token as Bearer.
+//
+// The access log is outermost, so a panic's line and its 500 carry the request id; the security headers sit outside
+// Recover, so a 500 keeps them too. The probes are not logged. Every API answer is JSON and never cached.
 func New(d Deps) http.Handler {
 	if d.Log == nil {
 		d.Log = slog.New(slog.DiscardHandler)
@@ -56,33 +72,56 @@ func New(d Deps) http.Handler {
 	if d.Events == nil {
 		d.Events = NewHub()
 	}
-	a := &api{d: d}
-	mux := http.NewServeMux()
-	httpx.Health(mux, d.Log)
-	mux.HandleFunc("GET /api/v1/version", func(w http.ResponseWriter, _ *http.Request) {
+	a := &api{d: d, sessions: NewSessions(d.AdminToken)}
+
+	apiMux := http.NewServeMux()
+	apiMux.HandleFunc("GET /api/v1/version", func(w http.ResponseWriter, _ *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"version": version.String()})
 	})
-	mux.HandleFunc("GET /api/v1/overview", a.overview)
-	mux.HandleFunc("GET /api/v1/findings", a.findings)
-	mux.HandleFunc("GET /api/v1/products/{id}", a.product)
-	mux.HandleFunc("GET /api/v1/hosts", a.hosts)
-	mux.HandleFunc("GET /api/v1/hosts/{name}", a.host)
-	mux.HandleFunc("GET /api/v1/vulns/{id}", a.vuln)
-	mux.HandleFunc("GET /api/v1/mute/{token}", a.getMute)
-	mux.HandleFunc("POST /api/v1/mute/{token}", a.postMute)
-	mux.HandleFunc("GET /api/v1/events", a.events)
+	apiMux.HandleFunc("GET /api/v1/me", a.me)
+	apiMux.HandleFunc("GET /api/v1/overview", a.overview)
+	apiMux.HandleFunc("GET /api/v1/findings", a.findings)
+	apiMux.HandleFunc("GET /api/v1/products/{id}", a.product)
+	apiMux.HandleFunc("GET /api/v1/hosts", a.hosts)
+	apiMux.HandleFunc("GET /api/v1/hosts/{name}", a.host)
+	apiMux.HandleFunc("GET /api/v1/vulns/{id}", a.vuln)
+	// GET only reads the mute state: chat apps prefetch a link with GET, the mutation is POST.
+	apiMux.HandleFunc("GET /api/v1/mute/{token}", a.getMute)
+	apiMux.HandleFunc("POST /api/v1/mute/{token}", a.postMute)
+	apiMux.HandleFunc("GET /api/v1/events", a.events)
 
-	// Agent API: the only routes under /api/agent/, authenticated by the host's own token. A user login layer (OIDC)
-	// wraps /api/v1/ and the UI, never /api/agent/: an agent has no browser session.
+	mux := http.NewServeMux()
+	// The probes take no credential: the container healthcheck has none. kit answers them to a local caller only.
+	httpx.Health(mux, d.Log)
+
+	// Agent API: the only routes under /api/agent/, authenticated by the host's own token. The admin gate wraps
+	// /api/v1/ and the UI, never /api/agent/: an agent has no browser session.
 	if d.Inventory != nil {
 		mux.HandleFunc("POST "+agentwire.Path, a.postReport)
 	}
 
-	mux.Handle("/", web.Handler(d.Dist))
+	// Sign-in, outside the gate: this is where an unauthenticated browser is sent. /login-cover.webp is registered
+	// here rather than left to the UI below, which would answer a signed-out browser's image request with a redirect.
+	login := NewLoginHandler(d.AdminToken, d.OIDC)
+	for _, route := range []string{"GET /login", "POST /login", "POST /logout", "GET /auth/login", "GET /auth/callback",
+		"GET /login-cover.webp"} {
+		mux.Handle(route, login)
+	}
+
+	// The API answers 401 to a caller without a credential; the UI sends the browser to the sign-in page, which
+	// returns it to the page it asked for (a mute link included).
+	mux.Handle("/api/v1/", RequireAdmin(d.AdminToken, false, apiMux))
+	mux.Handle("/", RequireAdmin(d.AdminToken, true, web.Handler(d.Dist)))
+
+	// CrossOrigin: SameSite=Lax still sends the session cookie on a form POST from a sibling subdomain, so a
+	// cross-origin browser mutation is refused everywhere, /login and /logout included. An agent sends neither
+	// Sec-Fetch-Site nor Origin and passes. MaxBody bounds body reads at the largest body a route takes.
 	return httpx.Chain(mux,
 		httpx.AccessLog(d.Log, httpx.AccessLogOptions{RoutineLevel: slog.LevelInfo}),
 		httpx.SecurityHeaders(httpx.DefaultCSP),
 		httpx.Recover(d.Log),
+		httpx.CrossOrigin,
+		httpx.MaxBody(maxBodyBytes),
 	)
 }
 

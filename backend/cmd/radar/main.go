@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	kitauth "github.com/trick77/ship/kit/auth"
 	"github.com/trick77/ship/kit/httpx"
 	"github.com/trick77/ship/kit/logging"
 	"github.com/trick77/ship/kit/run"
@@ -130,6 +131,37 @@ func llmSummariser(cfg config.Config, st *store.Store, log *slog.Logger, onChang
 	return llm.New(llm.Options{Store: st, Chat: chat, Log: llmLog, OnChange: onChange}), nil
 }
 
+// oidcDiscoveryTimeout bounds the provider's discovery at start: an issuer that drops packets would otherwise hang the
+// start forever, never binding and never logging why.
+const oidcDiscoveryTimeout = 15 * time.Second
+
+// browserSignIn sets up the OIDC sign-in, nil when no issuer is configured. Discovery happens once here rather than at
+// the first sign-in: an unreachable provider stops the start instead of surfacing as a broken button. The admin token
+// signs in either way.
+func browserSignIn(ctx context.Context, cfg config.Config, log *slog.Logger) (*kitauth.OIDC, error) {
+	if !cfg.OIDC.Enabled() {
+		log.Info("browser sign-in: admin token only")
+		return nil, nil
+	}
+	discovery, cancel := context.WithTimeout(ctx, oidcDiscoveryTimeout)
+	defer cancel()
+	svc, err := kitauth.NewOIDC(discovery, kitauth.OIDCConfig{
+		Issuer:       cfg.OIDC.Issuer,
+		ClientID:     cfg.OIDC.ClientID,
+		ClientSecret: cfg.OIDC.ClientSecret,
+		RedirectURL:  cfg.RedirectURL(),
+		// No "groups": everyone who gets in is an admin, the claim would be requested and ignored.
+		Scopes:       []string{"openid", "profile", "email"},
+		CookiePrefix: "radar_",
+		Secure:       true,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("oidc init: %w", err)
+	}
+	log.Info("browser sign-in: OIDC", "issuer", cfg.OIDC.Issuer, "redirect", cfg.RedirectURL())
+	return svc, nil
+}
+
 func serve(log *slog.Logger) error {
 	log.Info("starting radar", "version", version.String())
 	cfg, err := config.Load(os.Getenv)
@@ -138,6 +170,10 @@ func serve(log *slog.Logger) error {
 	}
 	ctx, stop := run.Context(context.Background())
 	defer stop()
+	oidcSvc, err := browserSignIn(ctx, cfg, log)
+	if err != nil {
+		return err
+	}
 	wl, err := watch.Load(filepath.Join(cfg.ConfDir, "watchlist.yaml"))
 	if err != nil {
 		return err
@@ -230,7 +266,8 @@ func serve(log *slog.Logger) error {
 		}
 	})
 	srv := httpx.NewServer(cfg.Addr, httpapi.New(httpapi.Deps{Log: log, Dist: web.Dist(), Store: st, Secret: secret,
-		Events: events, Inventory: inv, HostDropAfter: cfg.HostDropAfter}))
+		Events: events, Inventory: inv, HostDropAfter: cfg.HostDropAfter, AdminToken: cfg.AdminToken,
+		OIDC: oidcSvc}))
 	// An open event stream is never idle: without this, shutdown would wait out its timeout.
 	srv.RegisterOnShutdown(events.Close)
 	log.Info("listening", "addr", cfg.Addr)

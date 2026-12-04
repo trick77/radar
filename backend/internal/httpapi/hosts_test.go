@@ -157,9 +157,9 @@ func TestHosts_dropAfterFromDeps(t *testing.T) {
 	fx := newFixture(t)
 	fx.seedHosts(t)
 	h := New(Deps{Log: quiet(), Dist: built, Store: fx.st, Now: func() time.Time { return now },
-		HostDropAfter: 4 * time.Hour})
+		HostDropAfter: 4 * time.Hour, AdminToken: adminToken})
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/hosts/web2", nil))
+	h.ServeHTTP(rec, asAdmin(httptest.NewRequest(http.MethodGet, "/api/v1/hosts/web2", nil)))
 	var d HostDetail
 	decode(t, rec, &d)
 	if d.Host.State != "dropped" {
