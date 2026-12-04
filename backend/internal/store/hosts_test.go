@@ -504,3 +504,55 @@ func TestPutHostReport_ageOutKeepsAbsenceGrace(t *testing.T) {
 		t.Errorf("inside the absence grace: images %+v, packages %+v", ims, pkgs)
 	}
 }
+
+func TestHostImages_versionEnvRoundTrip(t *testing.T) {
+	s := hostStore(t)
+	ctx := t.Context()
+	h := addHost(t, s, "a")
+	withEnv := img("web", "php", "8.3.30")
+	withEnv.VersionEnv = map[string]string{"PHP_VERSION": "8.3.30", "NGINX_VERSION": "1.31.10"}
+	withEnv.VersionSource = "env"
+	plain := img("llm", "litellm", "1.5")
+	plain.VersionSource = "tag"
+	put(t, s, h.ID, HostReport{HasImages: true, Images: []HostImage{withEnv, plain}}, hostT0, hostOld, hostOld)
+	ims, err := s.HostImages(ctx, h.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ims) != 2 {
+		t.Fatalf("images = %+v", ims)
+	}
+	byName := map[string]HostImage{ims[0].Container: ims[0], ims[1].Container: ims[1]}
+	if got := byName["web"]; !reflect.DeepEqual(got.VersionEnv, withEnv.VersionEnv) || got.VersionSource != "env" {
+		t.Errorf("web = %+v", got)
+	}
+	if got := byName["llm"]; got.VersionEnv != nil || got.VersionSource != "tag" {
+		t.Errorf("llm = %+v, want no variables, source tag", got)
+	}
+	var raw string
+	if err := s.DB().QueryRowContext(ctx, `SELECT version_env FROM host_image WHERE container = 'llm'`).
+		Scan(&raw); err != nil || raw != "" {
+		t.Errorf("version_env without variables = %q, %v; want ''", raw, err)
+	}
+
+	// Reassign sets the source; the variables stay.
+	if _, err := s.Reassign(ctx, []HostImage{{HostID: h.ID, Socket: "/run/docker.sock", Container: "web",
+		ProductID: "php", Version: "8.3.29", VersionSource: "label"}}, nil, hostT0, hostOld); err != nil {
+		t.Fatal(err)
+	}
+	ims, _ = s.HostImages(ctx, h.ID)
+	for _, im := range ims {
+		if im.Container == "web" && (im.VersionSource != "label" || im.Version != "8.3.29" ||
+			!reflect.DeepEqual(im.VersionEnv, withEnv.VersionEnv)) {
+			t.Errorf("web after reassign = %+v", im)
+		}
+	}
+
+	// A broken stored value is an error, not a silent empty map.
+	if _, err := s.DB().ExecContext(ctx, `UPDATE host_image SET version_env = '{' WHERE container = 'web'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.HostImages(ctx, h.ID); err == nil {
+		t.Error("broken version_env: no error")
+	}
+}

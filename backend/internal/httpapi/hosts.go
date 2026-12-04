@@ -55,16 +55,18 @@ type ProductRef struct {
 
 // HostImageRow is a container a host's agent saw.
 type HostImageRow struct {
-	Container    string      `json:"container"`
-	Runtime      string      `json:"runtime"`
-	Socket       string      `json:"socket"`
-	Image        string      `json:"image"`
-	Digest       string      `json:"digest"`
-	VersionLabel string      `json:"versionLabel"`
-	Version      string      `json:"version"`
-	Product      *ProductRef `json:"product"` // null = not assigned
-	Status       string      `json:"status"`  // assigned | version-unknown | unassigned
-	LastSeen     string      `json:"lastSeen"`
+	Container    string `json:"container"`
+	Runtime      string `json:"runtime"`
+	Socket       string `json:"socket"`
+	Image        string `json:"image"`
+	Digest       string `json:"digest"`
+	VersionLabel string `json:"versionLabel"`
+	Version      string `json:"version"`
+	// VersionSource is where Version came from: "tag", "label" or "env" (an image variable); "" = version unknown.
+	VersionSource string      `json:"versionSource"`
+	Product       *ProductRef `json:"product"` // null = not assigned
+	Status        string      `json:"status"`  // assigned | version-unknown | unassigned
+	LastSeen      string      `json:"lastSeen"`
 }
 
 // HostPackageRow is a package a host's agent saw installed.
@@ -218,7 +220,7 @@ func (a *api) host(w http.ResponseWriter, r *http.Request) {
 	for _, im := range images {
 		d.Images = append(d.Images, HostImageRow{Container: im.Container, Runtime: im.Runtime, Socket: im.Socket,
 			Image: im.Image, Digest: im.Digest, VersionLabel: im.VersionLabel, Version: im.Version,
-			Product: productRef(im.ProductID, names), Status: imageStatus(im), LastSeen: ts(im.LastSeen)})
+			VersionSource: im.VersionSource, Product: productRef(im.ProductID, names), Status: imageStatus(im), LastSeen: ts(im.LastSeen)})
 	}
 	for _, p := range pkgs {
 		d.Packages = append(d.Packages, HostPackageRow{Ecosystem: p.Ecosystem, Name: p.Name, Version: p.Version,

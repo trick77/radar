@@ -103,6 +103,11 @@ type HostImage struct {
 	ProductID string
 	// Version is "" while the version is unknown.
 	Version string
+	// VersionEnv holds the image variables the agent reported (name ending in _VERSION → value), nil when none;
+	// stored as a JSON object, '' for none.
+	VersionEnv map[string]string
+	// VersionSource is where Version came from: "tag", "label" or "env"; "" while the version is unknown.
+	VersionSource string
 	// LastSeen is the last report that listed the container.
 	LastSeen time.Time
 }

@@ -151,6 +151,36 @@ func TestReport_oddEntrySkipped(t *testing.T) {
 	}
 }
 
+// Odd version variables are dropped without refusing the report; the rest are stored with the image.
+func TestReport_versionEnvCleaned(t *testing.T) {
+	fx := newFixture(t)
+	rep := reportOf("1.99.0")
+	rep.Containers = []agentwire.Container{{Runtime: "docker", Socket: "/run/docker.sock", Name: "web",
+		Image: "nginx:latest", VersionEnv: map[string]string{
+			"NGINX_VERSION":                      "1.31.10",
+			"njs_version":                        "0.9.1",
+			"EMPTY_VERSION":                      "",
+			"LONG_VERSION":                       strings.Repeat("1", 65),
+			"PATH":                               "/usr/bin",
+			strings.Repeat("A", 57) + "_VERSION": "1.0.0",
+		}}}
+	body, err := json.Marshal(rep)
+	must(t, err)
+	if rec := fx.post("Bearer "+hostToken, "", body); rec.Code != http.StatusNoContent {
+		t.Fatalf("report with odd version variables = %d %s", rec.Code, rec.Body.String())
+	}
+	ims, err := fx.st.HostImages(ctx, fx.host.ID)
+	must(t, err)
+	if len(ims) != 1 || len(ims[0].VersionEnv) != 1 || ims[0].VersionEnv["NGINX_VERSION"] != "1.31.10" {
+		t.Errorf("images = %+v", ims)
+	}
+	h, _, err := fx.st.HostByName(ctx, "web1")
+	must(t, err)
+	if h.CollectError != "" {
+		t.Errorf("collect error = %q, want dropped variables unnoted", h.CollectError)
+	}
+}
+
 func TestReport_routeOnlyWithInventory(t *testing.T) {
 	fx := newFixture(t)
 	h := New(Deps{Log: quiet(), Dist: built, Store: fx.st})

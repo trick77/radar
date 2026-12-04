@@ -253,6 +253,8 @@ Go types:
 | `product_id` | TEXT | yes |  |  |
 | `version` | TEXT | no | `''` |  |
 | `last_seen` | INTEGER | no |  |  |
+| `version_env` | TEXT | no | `''` |  |
+| `version_source` | TEXT | no | `''` |  |
 
 Foreign keys:
 
@@ -641,6 +643,8 @@ erDiagram
         TEXT product_id FK
         TEXT version
         INTEGER last_seen
+        TEXT version_env
+        TEXT version_source
     }
     host_package {
         INTEGER host_id PK, FK

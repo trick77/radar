@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -32,6 +33,27 @@ type HostReport struct {
 	Packages []HostPackage
 	// HasPackages is false when the report carried no package section: stored packages stay untouched.
 	HasPackages bool
+}
+
+// encodeEnv is m as a JSON object for host_image.version_env; "" when m is empty.
+func encodeEnv(m map[string]string) (string, error) {
+	if len(m) == 0 {
+		return "", nil
+	}
+	b, err := json.Marshal(m)
+	return string(b), err
+}
+
+// decodeEnv reads host_image.version_env; nil for "".
+func decodeEnv(s string) (map[string]string, error) {
+	if s == "" {
+		return nil, nil
+	}
+	var m map[string]string
+	if err := json.Unmarshal([]byte(s), &m); err != nil {
+		return nil, err
+	}
+	return m, nil
 }
 
 // nullString is s, NULL when empty.
@@ -148,8 +170,8 @@ func (s *Store) HostByToken(ctx context.Context, tokenHash []byte) (Host, bool, 
 // HostImages lists a host's images, or every host's for hostID 0, by host, socket and container.
 func (s *Store) HostImages(ctx context.Context, hostID int64) ([]HostImage, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT host_id, socket, container, runtime, image, digest, image_id,
-		version_label, product_id, version, last_seen FROM host_image WHERE ? = 0 OR host_id = ?
-		ORDER BY host_id, socket, container`, hostID, hostID)
+		version_label, product_id, version, version_env, version_source, last_seen FROM host_image
+		WHERE ? = 0 OR host_id = ? ORDER BY host_id, socket, container`, hostID, hostID)
 	if err != nil {
 		return nil, err
 	}
@@ -159,11 +181,15 @@ func (s *Store) HostImages(ctx context.Context, hostID int64) ([]HostImage, erro
 		var (
 			im       HostImage
 			product  sql.NullString
+			env      string
 			lastSeen int64
 		)
 		if err := rows.Scan(&im.HostID, &im.Socket, &im.Container, &im.Runtime, &im.Image, &im.Digest, &im.ImageID,
-			&im.VersionLabel, &product, &im.Version, &lastSeen); err != nil {
+			&im.VersionLabel, &product, &im.Version, &env, &im.VersionSource, &lastSeen); err != nil {
 			return nil, err
+		}
+		if im.VersionEnv, err = decodeEnv(env); err != nil {
+			return nil, fmt.Errorf("host_image %d/%s/%s: version_env: %w", im.HostID, im.Socket, im.Container, err)
 		}
 		im.ProductID = product.String
 		im.LastSeen = unixTime(lastSeen)
@@ -248,13 +274,19 @@ func (s *Store) PutHostReport(ctx context.Context, hostID int64, r HostReport, n
 func putImages(ctx context.Context, tx *sql.Tx, hostID int64, images []HostImage, keepSockets []string, now,
 	goneBefore time.Time) error {
 	for _, im := range images {
+		env, err := encodeEnv(im.VersionEnv)
+		if err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO host_image (host_id, socket, container, runtime, image, digest,
-			image_id, version_label, product_id, version, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			image_id, version_label, product_id, version, version_env, version_source, last_seen)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (host_id, socket, container) DO UPDATE SET runtime = excluded.runtime, image = excluded.image,
 				digest = excluded.digest, image_id = excluded.image_id, version_label = excluded.version_label,
-				product_id = excluded.product_id, version = excluded.version, last_seen = excluded.last_seen`,
+				product_id = excluded.product_id, version = excluded.version, version_env = excluded.version_env,
+				version_source = excluded.version_source, last_seen = excluded.last_seen`,
 			hostID, im.Socket, im.Container, im.Runtime, im.Image, im.Digest, im.ImageID, im.VersionLabel,
-			nullString(im.ProductID), im.Version, now.Unix()); err != nil {
+			nullString(im.ProductID), im.Version, env, im.VersionSource, now.Unix()); err != nil {
 			return err
 		}
 	}
@@ -283,15 +315,15 @@ func putPackages(ctx context.Context, tx *sql.Tx, hostID int64, pkgs []HostPacka
 	return err
 }
 
-// Reassign sets the product and version of the given images and packages, each found by its primary key, and
-// recomputes the agent running versions, in one transaction.
+// Reassign sets the product, version and version source of the given images and the product and version of the
+// given packages, each found by its primary key, and recomputes the agent running versions, in one transaction.
 func (s *Store) Reassign(ctx context.Context, images []HostImage, pkgs []HostPackage, now,
 	dropBefore time.Time) (versionsChanged bool, err error) {
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		for _, im := range images {
-			if _, err := tx.ExecContext(ctx, `UPDATE host_image SET product_id = ?, version = ?
+			if _, err := tx.ExecContext(ctx, `UPDATE host_image SET product_id = ?, version = ?, version_source = ?
 				WHERE host_id = ? AND socket = ? AND container = ?`,
-				nullString(im.ProductID), im.Version, im.HostID, im.Socket, im.Container); err != nil {
+				nullString(im.ProductID), im.Version, im.VersionSource, im.HostID, im.Socket, im.Container); err != nil {
 				return err
 			}
 		}

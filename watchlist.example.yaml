@@ -29,6 +29,7 @@ products:
     running: ["1.98.1"]
     # images: container repository globs ("**/" = any registry); agents feed the running version through them. Optional.
     images: ["**/litellm", "**/litellm-non_root"]
+    # version_env: an image variable holding the version, for images without a version tag or label (NGINX_VERSION). Needs images.
     # note: a free-text remark the UI shows. Optional, every kind. (icon: likewise optional.)
     note: proxy
 
@@ -80,6 +81,13 @@ products:
     kind: github
     repo: Sonarr/Sonarr
     images: ["**/sonarr"]
+
+  - id: nginx
+    name: nginx
+    kind: github
+    repo: nginx/nginx
+    version_env: NGINX_VERSION
+    images: ["**/nginx"]
 
 # intervals: poll interval per source as a Go duration, at least 1m. Optional.
 # intervals:

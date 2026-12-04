@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/trick77/radar/internal/agentwire"
 	"github.com/trick77/radar/internal/store"
+	"github.com/trick77/radar/internal/watch"
 )
 
 // How long a report counts.
@@ -33,6 +35,9 @@ const (
 	maxString        = 512
 	maxCollectErr    = 1000
 	maxFailedSockets = 64
+	// maxEnvVars and maxEnvString bound a container's version variables; the rest are dropped silently.
+	maxEnvVars   = 16
+	maxEnvString = 64
 )
 
 // sweepEvery is how often Run recomputes the agent running versions, so a silent host drops out without a report and
@@ -137,6 +142,29 @@ func shortOnly(ss []string, limit int) []string {
 	return out
 }
 
+// versionEnv is the reported image variables an image may take its version from: entries whose name does not match
+// watch.VersionEnvPattern, or whose name or value is empty or over maxEnvString bytes, are dropped; of the rest the
+// first maxEnvVars by name are kept. nil when none is left. Never a reason to skip the container.
+func versionEnv(in map[string]string) map[string]string {
+	keys := make([]string, 0, len(in))
+	for k, v := range in {
+		if len(k) > maxEnvString || !watch.VersionEnvPattern.MatchString(k) || v == "" || len(v) > maxEnvString {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	slices.Sort(keys)
+	keys = keys[:min(len(keys), maxEnvVars)]
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		out[k] = in[k]
+	}
+	return out
+}
+
 // skipped counts the entries mapReport left out and keeps the first reason.
 type skipped struct {
 	n     int
@@ -229,11 +257,12 @@ func (s *Service) mapReport(rep agentwire.Report) store.HostReport {
 			c.VersionLabel = ""
 		}
 		c.RepoDigests = shortOnly(c.RepoDigests, 0)
+		env := versionEnv(c.VersionEnv)
 		// The stored digest is the one of the repo digest that gave the product, else the first.
-		a, matched := s.o.Mapper.ImageDigest(c.Image, c.RepoDigests, c.VersionLabel)
+		a, matched := s.o.Mapper.ImageDigest(c.Image, c.RepoDigests, c.VersionLabel, env)
 		out.Images = append(out.Images, store.HostImage{Socket: c.Socket, Container: c.Name, Runtime: c.Runtime,
 			Image: c.Image, Digest: repoDigest(c.RepoDigests, matched), ImageID: c.ImageID, VersionLabel: c.VersionLabel,
-			ProductID: a.ProductID, Version: a.Version})
+			ProductID: a.ProductID, Version: a.Version, VersionEnv: env, VersionSource: a.Source})
 	}
 	seenP := map[[2]string]bool{}
 	for i, p := range rep.Packages {
@@ -347,11 +376,11 @@ func (s *Service) Remap(ctx context.Context) error {
 		if _, ok := ParseRef(im.Image); !ok {
 			continue
 		}
-		a := s.o.Mapper.Image(im.Image, nil, im.VersionLabel)
-		if a.ProductID == im.ProductID && a.Version == im.Version {
+		a := s.o.Mapper.Image(im.Image, nil, im.VersionLabel, im.VersionEnv)
+		if a.ProductID == im.ProductID && a.Version == im.Version && a.Source == im.VersionSource {
 			continue
 		}
-		im.ProductID, im.Version = a.ProductID, a.Version
+		im.ProductID, im.Version, im.VersionSource = a.ProductID, a.Version, a.Source
 		reImages = append(reImages, im)
 		if err := first(a.ProductID, a.Version); err != nil {
 			return err

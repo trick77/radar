@@ -87,25 +87,27 @@ func TestMapper_Image(t *testing.T) {
 		label       string
 		want        Assignment
 	}{
-		{"ghcr", "ghcr.io/berriai/litellm:v1.105.1", nil, "", Assignment{"litellm", "1.105.1"}},
-		{"own registry", "docker.litellm.ai/berriai/litellm-non_root:v1.105.1", nil, "", Assignment{"litellm", "1.105.1"}},
-		{"deep path", "harbor.example.com/a/b/litellm-non_root:v1.105.1", nil, "", Assignment{"litellm", "1.105.1"}},
+		{"ghcr", "ghcr.io/berriai/litellm:v1.105.1", nil, "", Assignment{"litellm", "1.105.1", SourceTag}},
+		{"own registry", "docker.litellm.ai/berriai/litellm-non_root:v1.105.1", nil, "",
+			Assignment{"litellm", "1.105.1", SourceTag}},
+		{"deep path", "harbor.example.com/a/b/litellm-non_root:v1.105.1", nil, "",
+			Assignment{"litellm", "1.105.1", SourceTag}},
 		{"other repo", "ghcr.io/berriai/litellm-database:v1", nil, "", Assignment{}},
 		{"star does not cross slash", "ghcr.io/a/b:1.0.0", nil, "", Assignment{}},
-		{"star in one segment", "ghcr.io/x:1.0.0", nil, "", Assignment{"php", "1.0.0"}},
-		{"first product wins", "php:8.3.30-apache", nil, "", Assignment{"php", "8.3.30"}},
-		{"second product", "wordpress:6.8.1", nil, "", Assignment{"wp", "6.8.1"}},
-		{"floating tag", "php:8.3", nil, "", Assignment{"php", ""}},
-		{"label fallback", "php:latest", nil, "8.3.29", Assignment{"php", "8.3.29"}},
-		{"jdk", "eclipse-temurin:25.0.4_7-jre", nil, "", Assignment{"java", "25.0.4"}},
-		{"no self package", "boot-app:3.4.0", nil, "", Assignment{"noself", ""}},
+		{"star in one segment", "ghcr.io/x:1.0.0", nil, "", Assignment{"php", "1.0.0", SourceTag}},
+		{"first product wins", "php:8.3.30-apache", nil, "", Assignment{"php", "8.3.30", SourceTag}},
+		{"second product", "wordpress:6.8.1", nil, "", Assignment{"wp", "6.8.1", SourceTag}},
+		{"floating tag", "php:8.3", nil, "", Assignment{"php", "", ""}},
+		{"label fallback", "php:latest", nil, "8.3.29", Assignment{"php", "8.3.29", SourceLabel}},
+		{"jdk", "eclipse-temurin:25.0.4_7-jre", nil, "", Assignment{"java", "25.0.4", SourceTag}},
+		{"no self package", "boot-app:3.4.0", nil, "", Assignment{"noself", "", ""}},
 		{"bare id with digests", digest, []string{"garbage@@", "ghcr.io/berriai/litellm@" + digest}, "1.98.4",
-			Assignment{"litellm", "1.98.4"}},
+			Assignment{"litellm", "1.98.4", SourceLabel}},
 		{"bare id without digests", digest, nil, "1.98.4", Assignment{}},
 		{"unmatched", "redis:7.4.1", nil, "", Assignment{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := m.Image(tc.image, tc.digests, tc.label); got != tc.want {
+			if got := m.Image(tc.image, tc.digests, tc.label, nil); got != tc.want {
 				t.Fatalf("Image(%q) = %+v, want %+v", tc.image, got, tc.want)
 			}
 		})
@@ -123,15 +125,15 @@ func TestMapper_ImageGo(t *testing.T) {
 		name, image, label string
 		want               Assignment
 	}{
-		{"v tag", "docker.io/library/traefik:v3.8.0", "", Assignment{"traefik", "3.8.0"}},
-		{"major tag with label", "traefik:v3", "v3.8.0", Assignment{"traefik", "3.8.0"}},
-		{"minor tag with label", "ghcr.io/authelia/authelia:4.39", "4.39.28", Assignment{"authelia", "4.39.28"}},
-		{"latest without label", "traefik:latest", "", Assignment{"traefik", ""}},
+		{"v tag", "docker.io/library/traefik:v3.8.0", "", Assignment{"traefik", "3.8.0", SourceTag}},
+		{"major tag with label", "traefik:v3", "v3.8.0", Assignment{"traefik", "3.8.0", SourceLabel}},
+		{"minor tag with label", "ghcr.io/authelia/authelia:4.39", "4.39.28", Assignment{"authelia", "4.39.28", SourceLabel}},
+		{"latest without label", "traefik:latest", "", Assignment{"traefik", "", ""}},
 		{"other major", "traefik:v2.11.5", "", Assignment{}},
 		{"other major in the label", "traefik:latest", "v2.11.5", Assignment{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := m.Image(tc.image, nil, tc.label); got != tc.want {
+			if got := m.Image(tc.image, nil, tc.label, nil); got != tc.want {
 				t.Fatalf("Image(%q, label %q) = %+v, want %+v", tc.image, tc.label, got, tc.want)
 			}
 		})
@@ -148,15 +150,77 @@ func TestMapper_ImageGitHub(t *testing.T) {
 		name, image, label string
 		want               Assignment
 	}{
-		{"linuxserver label", "lscr.io/linuxserver/sonarr:latest", "4.0.20.3014-ls7", Assignment{"sonarr", "4.0.20.3014"}},
-		{"linuxserver v label", "lscr.io/linuxserver/bazarr:latest", "v1.6.2-ls375", Assignment{"bazarr", "1.6.2"}},
-		{"any major", "lscr.io/linuxserver/sonarr:5.0.0.3041", "", Assignment{"sonarr", "5.0.0.3041"}},
+		{"linuxserver label", "lscr.io/linuxserver/sonarr:latest", "4.0.20.3014-ls7",
+			Assignment{"sonarr", "4.0.20.3014", SourceLabel}},
+		{"linuxserver v label", "lscr.io/linuxserver/bazarr:latest", "v1.6.2-ls375",
+			Assignment{"bazarr", "1.6.2", SourceLabel}},
+		{"any major", "lscr.io/linuxserver/sonarr:5.0.0.3041", "", Assignment{"sonarr", "5.0.0.3041", SourceTag}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := m.Image(tc.image, nil, tc.label); got != tc.want {
+			if got := m.Image(tc.image, nil, tc.label, nil); got != tc.want {
 				t.Fatalf("Image(%q, label %q) = %+v, want %+v", tc.image, tc.label, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestMapper_ImageVersionEnv(t *testing.T) {
+	m := NewMapper(watch.Watchlist{Products: []watch.Product{
+		{ID: "nginx", Name: "nginx", Kind: watch.KindGitHub, Repo: "nginx/nginx", VersionEnv: "NGINX_VERSION",
+			Images: []string{"**/nginx"}},
+		{ID: "php", Name: "PHP", Kind: watch.KindPHP, Images: []string{"**/php"}},
+	}})
+	env := map[string]string{"NGINX_VERSION": "1.31.10"}
+	for _, tc := range []struct {
+		name, image, label string
+		env                map[string]string
+		want               Assignment
+	}{
+		{"env only", "nginx:latest", "", env, Assignment{"nginx", "1.31.10", SourceEnv}},
+		{"tag wins", "nginx:1.31.9", "", env, Assignment{"nginx", "1.31.9", SourceTag}},
+		{"label wins", "nginx:latest", "1.31.8", env, Assignment{"nginx", "1.31.8", SourceLabel}},
+		{"variable absent", "nginx:latest", "", map[string]string{"OTHER_VERSION": "1.2.3"}, Assignment{"nginx", "", ""}},
+		{"no variables", "nginx:latest", "", nil, Assignment{"nginx", "", ""}},
+		{"two fields", "nginx:latest", "", map[string]string{"NGINX_VERSION": "1.31"}, Assignment{"nginx", "", ""}},
+		{"v prefix", "nginx:latest", "", map[string]string{"NGINX_VERSION": "v1.31.10"},
+			Assignment{"nginx", "1.31.10", SourceEnv}},
+		{"not a version", "nginx:latest", "", map[string]string{"NGINX_VERSION": "mainline"}, Assignment{"nginx", "", ""}},
+		{"product without version_env", "php:latest", "", map[string]string{"PHP_VERSION": "8.3.30"},
+			Assignment{"php", "", ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := m.Image(tc.image, nil, tc.label, tc.env); got != tc.want {
+				t.Fatalf("Image(%q, label %q, env %v) = %+v, want %+v", tc.image, tc.label, tc.env, got, tc.want)
+			}
+		})
+	}
+}
+
+// The major guard reads the product's version variable when tag and label name no major.
+func TestMapper_ImageVersionEnvMajor(t *testing.T) {
+	gomod := func(id, module string) watch.Product {
+		return watch.Product{ID: id, Name: id, Kind: watch.KindGo, Package: module, VersionEnv: "TRAEFIK_VERSION",
+			Images: []string{"**/traefik"}}
+	}
+	m := NewMapper(watch.Watchlist{Products: []watch.Product{
+		gomod("traefik3", "github.com/traefik/traefik/v3"),
+		gomod("traefik2", "github.com/traefik/traefik/v2"),
+	}})
+	for _, tc := range []struct {
+		image, label string
+		env          map[string]string
+		want         Assignment
+	}{
+		{"traefik:latest", "", map[string]string{"TRAEFIK_VERSION": "v2.11.5"}, Assignment{"traefik2", "2.11.5", SourceEnv}},
+		{"traefik:latest", "", map[string]string{"TRAEFIK_VERSION": "3.8.0"}, Assignment{"traefik3", "3.8.0", SourceEnv}},
+		// A major from the tag or label picks the product over the variable's, as the tag's does over the label's.
+		{"traefik:v3", "", map[string]string{"TRAEFIK_VERSION": "2.11.5"}, Assignment{"traefik3", "2.11.5", SourceEnv}},
+		{"traefik:latest", "v3.8.0", map[string]string{"TRAEFIK_VERSION": "2.11.5"},
+			Assignment{"traefik3", "3.8.0", SourceLabel}},
+	} {
+		if got := m.Image(tc.image, nil, tc.label, tc.env); got != tc.want {
+			t.Errorf("Image(%q, label %q, env %v) = %+v, want %+v", tc.image, tc.label, tc.env, got, tc.want)
+		}
 	}
 }
 
@@ -172,23 +236,23 @@ func TestMapper_ImageGoMajor(t *testing.T) {
 		image, label string
 		want         Assignment
 	}{
-		{"traefik:v2.11.5", "", Assignment{"traefik2", "2.11.5"}},
-		{"traefik:v3.8.0", "", Assignment{"traefik3", "3.8.0"}},
-		{"traefik:v3", "v3.8.0", Assignment{"traefik3", "3.8.0"}},
-		{"traefik:latest", "", Assignment{"traefik3", ""}},
+		{"traefik:v2.11.5", "", Assignment{"traefik2", "2.11.5", SourceTag}},
+		{"traefik:v3.8.0", "", Assignment{"traefik3", "3.8.0", SourceTag}},
+		{"traefik:v3", "v3.8.0", Assignment{"traefik3", "3.8.0", SourceLabel}},
+		{"traefik:latest", "", Assignment{"traefik3", "", ""}},
 	} {
-		if got := m.Image(tc.image, nil, tc.label); got != tc.want {
+		if got := m.Image(tc.image, nil, tc.label, nil); got != tc.want {
 			t.Errorf("Image(%q, label %q) = %+v, want %+v", tc.image, tc.label, got, tc.want)
 		}
 	}
 	// Without a /vN suffix a module covers majors 0 and 1.
 	m = NewMapper(watch.Watchlist{Products: []watch.Product{gomod("old", "github.com/traefik/traefik")}})
 	for image, want := range map[string]Assignment{
-		"traefik:v0.9.0":  {"old", "0.9.0"},
-		"traefik:v1.7.34": {"old", "1.7.34"},
+		"traefik:v0.9.0":  {"old", "0.9.0", SourceTag},
+		"traefik:v1.7.34": {"old", "1.7.34", SourceTag},
 		"traefik:v2.11.5": {},
 	} {
-		if got := m.Image(image, nil, ""); got != want {
+		if got := m.Image(image, nil, "", nil); got != want {
 			t.Errorf("Image(%q) = %+v, want %+v", image, got, want)
 		}
 	}
@@ -204,15 +268,15 @@ func TestMapper_Package(t *testing.T) {
 		eco, name, version string
 		want               Assignment
 	}{
-		{"PyPI", "lite-llm-proxy", "1.98.4", Assignment{"lite", "1.98.4"}},
-		{"PyPI", "LITE__llm-.proxy", "1.98.4", Assignment{"lite", "1.98.4"}},
-		{"PyPI", "lite-llm-proxy", "not a version", Assignment{"lite", ""}},
+		{"PyPI", "lite-llm-proxy", "1.98.4", Assignment{ProductID: "lite", Version: "1.98.4"}},
+		{"PyPI", "LITE__llm-.proxy", "1.98.4", Assignment{ProductID: "lite", Version: "1.98.4"}},
+		{"PyPI", "lite-llm-proxy", "not a version", Assignment{ProductID: "lite"}},
 		{"PyPI", "litellm", "1.0", Assignment{}},
-		{"Maven", "org.springframework.boot:spring-boot", "3.4.0", Assignment{"boot", "3.4.0"}},
+		{"Maven", "org.springframework.boot:spring-boot", "3.4.0", Assignment{ProductID: "boot", Version: "3.4.0"}},
 		{"Maven", "org.springframework:spring-core", "6.2.0", Assignment{}},
 		{"npm", "lite-llm-proxy", "1.0.0", Assignment{}},
-		{"Go", "github.com/traefik/traefik/v3", "v3.8.0", Assignment{"traefik", "3.8.0"}},
-		{"Go", "github.com/traefik/traefik/v3", "3.8.0", Assignment{"traefik", "3.8.0"}},
+		{"Go", "github.com/traefik/traefik/v3", "v3.8.0", Assignment{ProductID: "traefik", Version: "3.8.0"}},
+		{"Go", "github.com/traefik/traefik/v3", "3.8.0", Assignment{ProductID: "traefik", Version: "3.8.0"}},
 		{"Go", "github.com/Traefik/traefik/v3", "v3.8.0", Assignment{}},
 	} {
 		if got := m.Package(tc.eco, tc.name, tc.version); got != tc.want {
@@ -231,20 +295,20 @@ func TestMapper_ImageJDKMajor(t *testing.T) {
 		image, label string
 		want         Assignment
 	}{
-		{"eclipse-temurin:21.0.5_11-jre", "", Assignment{"java21", "21.0.5"}},
-		{"eclipse-temurin:25.0.1_8-jdk", "", Assignment{"java25", "25.0.1"}},
-		{"eclipse-temurin:21-jre", "", Assignment{"java21", ""}},
-		{"eclipse-temurin:v25-jre", "", Assignment{"java25", ""}},
-		{"eclipse-temurin:latest", "", Assignment{"java21", ""}},
-		{"eclipse-temurin:latest", "25.0.1+8", Assignment{"java25", "25.0.1"}},
+		{"eclipse-temurin:21.0.5_11-jre", "", Assignment{"java21", "21.0.5", SourceTag}},
+		{"eclipse-temurin:25.0.1_8-jdk", "", Assignment{"java25", "25.0.1", SourceTag}},
+		{"eclipse-temurin:21-jre", "", Assignment{"java21", "", ""}},
+		{"eclipse-temurin:v25-jre", "", Assignment{"java25", "", ""}},
+		{"eclipse-temurin:latest", "", Assignment{"java21", "", ""}},
+		{"eclipse-temurin:latest", "25.0.1+8", Assignment{"java25", "25.0.1", SourceLabel}},
 		{"eclipse-temurin:17.0.9_9-jre", "", Assignment{}},
 	} {
-		if got := both.Image(tc.image, nil, tc.label); got != tc.want {
+		if got := both.Image(tc.image, nil, tc.label, nil); got != tc.want {
 			t.Errorf("Image(%q, label %q) = %+v, want %+v", tc.image, tc.label, got, tc.want)
 		}
 	}
 	only25 := NewMapper(watch.Watchlist{Products: []watch.Product{temurin("java25", 25)}})
-	if got := only25.Image("eclipse-temurin:21.0.5_11-jre", nil, ""); got != (Assignment{}) {
+	if got := only25.Image("eclipse-temurin:21.0.5_11-jre", nil, "", nil); got != (Assignment{}) {
 		t.Errorf("a jdk-25 product took a 21 image: %+v", got)
 	}
 }
@@ -253,15 +317,15 @@ func TestMapper_ImageDigestTriesEveryRepoDigest(t *testing.T) {
 	m := NewMapper(watch.Watchlist{Products: []watch.Product{litellm("**/litellm")}})
 	mirror := "mirror.local/cache/app@" + digest
 	upstream := "ghcr.io/org/litellm@" + digest
-	a, i := m.ImageDigest(digest, []string{"garbage@@", mirror, upstream}, "1.98.4")
-	if a != (Assignment{"litellm", "1.98.4"}) || i != 2 {
+	a, i := m.ImageDigest(digest, []string{"garbage@@", mirror, upstream}, "1.98.4", nil)
+	if a != (Assignment{"litellm", "1.98.4", SourceLabel}) || i != 2 {
 		t.Errorf("ImageDigest = %+v, %d, want litellm from digest 2", a, i)
 	}
-	if a, i := m.ImageDigest(digest, []string{mirror, "registry.local/other@" + digest}, "1.98.4"); a != (Assignment{}) ||
+	if a, i := m.ImageDigest(digest, []string{mirror, "registry.local/other@" + digest}, "1.98.4", nil); a != (Assignment{}) ||
 		i != -1 {
 		t.Errorf("no digest matches: %+v, %d", a, i)
 	}
-	if a, i := m.ImageDigest("ghcr.io/org/litellm:v1.98.4", []string{mirror, upstream}, ""); a.ProductID != "litellm" ||
+	if a, i := m.ImageDigest("ghcr.io/org/litellm:v1.98.4", []string{mirror, upstream}, "", nil); a.ProductID != "litellm" ||
 		i != -1 {
 		t.Errorf("normal reference: %+v, %d, want index -1", a, i)
 	}

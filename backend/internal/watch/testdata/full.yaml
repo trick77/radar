@@ -26,6 +26,7 @@ products:
     kind: github
     repo: nginx/nginx
     eol: nginx
+    version_env: NGINX_VERSION
     images: ["**/nginx"]
 intervals:
   osv: 30m

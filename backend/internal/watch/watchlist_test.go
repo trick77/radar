@@ -26,7 +26,8 @@ func TestLoad_example(t *testing.T) {
 	for _, p := range w.Products {
 		ids = append(ids, p.ID)
 	}
-	if want := []string{"litellm", "spring-boot", "java", "php", "moodle", "wordpress", "traefik", "sonarr"}; !reflect.DeepEqual(ids, want) {
+	if want := []string{"litellm", "spring-boot", "java", "php", "moodle", "wordpress", "traefik", "sonarr",
+		"nginx"}; !reflect.DeepEqual(ids, want) {
 		t.Fatalf("ids = %v, want %v", ids, want)
 	}
 	if p := w.Products[0]; p.Kind != KindPyPI || p.Package != "litellm" || p.Repo != "BerriAI/litellm" || p.Note != "proxy" ||
@@ -53,6 +54,10 @@ func TestLoad_example(t *testing.T) {
 		!reflect.DeepEqual(p.Images, []string{"**/sonarr"}) {
 		t.Errorf("sonarr = %+v", p)
 	}
+	if p := w.Products[8]; p.Kind != KindGitHub || p.Repo != "nginx/nginx" || p.VersionEnv != "NGINX_VERSION" ||
+		!reflect.DeepEqual(p.Images, []string{"**/nginx"}) {
+		t.Errorf("nginx = %+v", p)
+	}
 }
 
 func TestLoad_keepsGivenValues(t *testing.T) {
@@ -73,6 +78,7 @@ func TestLoad_keepsGivenValues(t *testing.T) {
 		t.Errorf("go = %+v", g)
 	}
 	if g := w.Products[3]; g.Kind != KindGitHub || g.Repo != "nginx/nginx" || g.EOL != "nginx" ||
+		g.VersionEnv != "NGINX_VERSION" ||
 		!reflect.DeepEqual(g.Images, []string{"**/nginx"}) {
 		t.Errorf("github = %+v", g)
 	}
@@ -164,6 +170,14 @@ func TestValidate_faults(t *testing.T) {
 			{ID: "a", Name: "A", Kind: KindGitHub, Repo: "Sonarr/Sonarr", Images: []string{"**/sonarr"}},
 			{ID: "b", Name: "B", Kind: KindGitHub, Repo: "Sonarr/Sonarr", Images: []string{"**/sonarr"}},
 		}}, `product b: image pattern "**/sonarr" is also listed by product a`},
+		{"version_env without images", ok(func(p *Product) { p.VersionEnv = "PHP_VERSION" }), "version_env: needs images"},
+		{"version_env in lower case", ok(func(p *Product) { p.VersionEnv, p.Images = "php_version", []string{"**/php"} }),
+			`version_env: want an image variable ending in _VERSION, got "php_version"`},
+		{"version_env without the suffix", ok(func(p *Product) { p.VersionEnv, p.Images = "PHP", []string{"**/php"} }),
+			`version_env: want an image variable ending in _VERSION, got "PHP"`},
+		{"version_env on maven-boot", Watchlist{Products: []Product{{ID: "boot", Name: "Boot", Kind: KindMavenBoot,
+			Components: DefaultBootComponents(), VersionEnv: "BOOT_VERSION"}}},
+			"version_env does not belong to kind maven-boot"},
 		{"pypi with eol", ok(func(p *Product) { p.Kind, p.Package, p.EOL = KindPyPI, "x", "x" }),
 			"eol does not belong to kind pypi"},
 		{"jdk without major", ok(func(p *Product) { p.Kind = KindJDK }), "kind jdk needs a positive major"},
@@ -272,7 +286,9 @@ func TestValidate_acceptsEveryKind(t *testing.T) {
 			Images: []string{"**/traefik"}},
 		{ID: "tailscale", Name: "Tailscale", Kind: KindGo, Package: "tailscale.com"},
 		{ID: "sonarr", Name: "Sonarr", Kind: KindGitHub, Repo: "Sonarr/Sonarr", Images: []string{"**/sonarr"}},
-		{ID: "nginx", Name: "nginx", Kind: KindGitHub, Repo: "nginx/nginx", EOL: "nginx"},
+		{ID: "nginx", Name: "nginx", Kind: KindGitHub, Repo: "nginx/nginx", EOL: "nginx", VersionEnv: "NGINX_VERSION",
+			Images: []string{"**/nginx"}},
+		{ID: "php-env", Name: "PHP env", Kind: KindPHP, VersionEnv: "PHP_VERSION", Images: []string{"**/php-fpm"}},
 	}, Intervals: map[string]string{"osv": "1m"}}
 	if err := w.Validate(); err != nil {
 		t.Fatal(err)
@@ -318,6 +334,17 @@ func TestLoad_goRunningLosesTheV(t *testing.T) {
 		"    package: github.com/traefik/traefik/v3\n    running: [\"v3.8.0\", \"3.8.0\"]\n"))
 	if err == nil || !strings.Contains(err.Error(), `running version "3.8.0" listed twice`) {
 		t.Errorf("err = %v, want the duplicate found", err)
+	}
+}
+
+func TestLoad_githubRunningLosesTheV(t *testing.T) {
+	w, err := Load(write(t, "products:\n  - id: sonarr\n    name: Sonarr\n    kind: github\n"+
+		"    repo: Sonarr/Sonarr\n    running: [\"v4.0.1.2\", \"4.0.0.1\"]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := w.Products[0].Running, []string{"4.0.1.2", "4.0.0.1"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("github running = %v, want %v", got, want)
 	}
 }
 

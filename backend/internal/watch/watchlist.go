@@ -61,6 +61,9 @@ type Product struct {
 	Icon         string      `yaml:"icon,omitempty"`
 	Note         string      `yaml:"note,omitempty"`
 	EOL          string      `yaml:"eol,omitempty"` // endoflife.date product slug; kinds go and github only
+	// VersionEnv names an image variable holding the version (NGINX_VERSION), read when an image's tag and label give
+	// none; needs Images.
+	VersionEnv string `yaml:"version_env,omitempty"`
 }
 
 // Watchlist is conf/watchlist.yaml.
@@ -78,6 +81,8 @@ var (
 	// "github.com/traefik/traefik/v3" or "tailscale.com".
 	goModulePattern = regexp.MustCompile(`^[A-Za-z0-9_~-]+(?:\.[A-Za-z0-9_~-]+)+(?:/[A-Za-z0-9._~-]+)*$`)
 	eolPattern      = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*$`)
+	// VersionEnvPattern is the name of an image variable that may carry a version; the agent reports only those.
+	VersionEnvPattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]*_VERSION$`)
 )
 
 // Load reads and checks path, then fills the defaults. Unknown keys are an error, so a typo cannot silently drop a
@@ -109,11 +114,11 @@ func Load(path string) (Watchlist, error) {
 }
 
 // normalize rewrites values into the form they are stored and compared in, ahead of Validate so a duplicate shows:
-// a go product's running versions lose one leading "v", as its releases are stored without it.
+// a go or github product's running versions lose one leading "v", as its releases are stored without it.
 func (w *Watchlist) normalize() {
 	for i := range w.Products {
 		p := &w.Products[i]
-		if p.Kind != KindGo {
+		if p.Kind != KindGo && p.Kind != KindGitHub {
 			continue
 		}
 		for j, v := range p.Running {
@@ -350,6 +355,16 @@ func checkKind(p Product, fault func(string, ...any)) {
 		fault("unknown kind %q", p.Kind)
 		return
 	}
+	// version_env goes with images, which every kind but maven-boot takes.
+	allowed["version_env"] = p.Kind != KindMavenBoot
+	if p.VersionEnv != "" && allowed["version_env"] {
+		if len(p.Images) == 0 {
+			fault("version_env: needs images")
+		}
+		if !VersionEnvPattern.MatchString(p.VersionEnv) {
+			fault("version_env: want an image variable ending in _VERSION, got %q", p.VersionEnv)
+		}
+	}
 	set := map[string]bool{
 		"package":      p.Package != "",
 		"major":        p.Major != 0,
@@ -357,8 +372,9 @@ func checkKind(p Product, fault func(string, ...any)) {
 		"components":   len(p.Components) > 0,
 		"plugins":      len(p.Plugins) > 0,
 		"eol":          p.EOL != "",
+		"version_env":  p.VersionEnv != "",
 	}
-	for _, field := range []string{"package", "major", "distribution", "components", "plugins", "eol"} {
+	for _, field := range []string{"package", "major", "distribution", "components", "plugins", "eol", "version_env"} {
 		if set[field] && !allowed[field] {
 			fault("%s does not belong to kind %s", field, p.Kind)
 		}
