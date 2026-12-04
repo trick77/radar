@@ -320,7 +320,7 @@ func TestSyncWatchlist(t *testing.T) {
 	if len(rv) != 3 {
 		t.Errorf("litellm running = %v, want 1.1, 1.2 from the file and 1.0 from the inventory", rv)
 	}
-	if v := rv["1.1/file"]; !v.Since.Equal(t0) || v.Hosts != 1 {
+	if v := rv["1.1/file"]; !v.Since.Equal(t0) || v.Hosts != 0 {
 		t.Errorf("kept version = %+v, want since %v", v, t0)
 	}
 	if v := rv["1.2/file"]; !v.Since.Equal(t1) {
@@ -406,5 +406,19 @@ func TestQueries_closedStore(t *testing.T) {
 	}
 	if _, err := s.Running(ctx, "x"); err == nil {
 		t.Error("Running on a closed store succeeded")
+	}
+}
+
+// Rows written before file rows counted no host said 1; the start-up sync rewrites them to 0 and keeps since.
+func TestSyncWatchlist_fileRowCountsNoHost(t *testing.T) {
+	s := hostStore(t)
+	if _, err := s.DB().ExecContext(t.Context(), `UPDATE running_version SET hosts = 1 WHERE source = 'file'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SyncWatchlist(t.Context(), load(t, hostsWatchlist), hostT0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if rv := running(t, s, "litellm")["1.0/"+SourceFile]; rv.Hosts != 0 || !rv.Since.Equal(hostT0) {
+		t.Errorf("file row after sync = %+v, want 0 hosts since t0", rv)
 	}
 }

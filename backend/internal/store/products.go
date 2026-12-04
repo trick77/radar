@@ -301,9 +301,12 @@ func syncRunning(ctx context.Context, tx *sql.Tx, productID string, versions []s
 			return err
 		}
 	}
+	// hosts = 0: no host reports a watchlist version. The update corrects rows written before with the column's
+	// default 1; since stays.
 	for _, v := range versions {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO running_version (product_id, version, source, since)
-			VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`, productID, v, SourceFile, now.Unix()); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO running_version (product_id, version, source, hosts, since)
+			VALUES (?, ?, ?, 0, ?) ON CONFLICT (product_id, version, source) DO UPDATE SET hosts = 0`,
+			productID, v, SourceFile, now.Unix()); err != nil {
 			return err
 		}
 	}

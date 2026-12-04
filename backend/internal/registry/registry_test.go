@@ -1,10 +1,12 @@
 package registry
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -150,6 +152,8 @@ func (s *tokenState) rotateIfArmed() {
 type fakeToken struct {
 	state  *tokenState
 	status int
+	// rejectLogin answers a request with Authorization this status (401 or 403), an anonymous one with the token.
+	rejectLogin int
 
 	mu      sync.Mutex
 	authz   []string
@@ -161,6 +165,10 @@ func (f *fakeToken) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.authz = append(f.authz, r.Header.Get("Authorization"))
 	f.queries = append(f.queries, r.URL.Query())
 	f.mu.Unlock()
+	if f.rejectLogin != 0 && r.Header.Get("Authorization") != "" {
+		w.WriteHeader(f.rejectLogin)
+		return
+	}
 	if f.status != 0 {
 		w.WriteHeader(f.status)
 		_, _ = w.Write([]byte(`{"token":"` + f.state.current() + `"}`))
@@ -655,5 +663,102 @@ func TestParseChallenge(t *testing.T) {
 	}
 	if s, p := parseChallenge(`Basic realm="x\"y"`); s != "Basic" || p["realm"] != `x"y` {
 		t.Errorf("parseChallenge basic = %q %v", s, p)
+	}
+}
+
+// captureLog sends slog's default logger into a buffer for the test.
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &buf
+}
+
+func TestRejectedLoginFallsBackToAnonymous(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			logs := captureLog(t)
+			login := Login{User: "bot", Token: secretToken}
+			state := &tokenState{tok: secretBearer}
+			tok := &fakeToken{state: state, rejectLogin: status}
+			tokSrv := httptest.NewTLSServer(tok)
+			t.Cleanup(tokSrv.Close)
+			reg := &fakeRegistry{tags: []string{"1.0.0"}, digests: map[string]string{"1.0.0": wantDigest},
+				realm: "https://ghcr.io/token", token: state}
+			regSrv := serve(t, reg)
+			c := newPlainClient(tlsTokenClient(t, tokSrv), Creds{"ghcr.io": login})
+
+			// Two repositories: each needs its own token, so the login is rejected twice.
+			for _, repo := range []string{"/library/app", "/library/other"} {
+				got, err := c.Resolve(context.Background(), hostOf(regSrv)+repo, wantDigest, validTag, olderVersion)
+				if err != nil || got != "1.0.0" {
+					t.Fatalf("Resolve %s = %q, %v", repo, got, err)
+				}
+			}
+			basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("bot:"+secretToken))
+			if want := []string{basic, "", basic, ""}; !slices.Equal(tok.authz, want) {
+				t.Errorf("token requests = %q, want login then anonymous, twice", tok.authz)
+			}
+			out := logs.String()
+			if n := strings.Count(out, "registry login rejected, continuing anonymously"); n != 1 {
+				t.Errorf("warnings = %d, want 1: %q", n, out)
+			}
+			if !strings.Contains(out, "level=WARN") || !strings.Contains(out, "registry="+hostOf(regSrv)) {
+				t.Errorf("log = %q", out)
+			}
+			for _, s := range []string{secretToken, secretBearer, basic, "bot"} {
+				if strings.Contains(out, s) {
+					t.Errorf("log %q contains %q", out, s)
+				}
+			}
+		})
+	}
+}
+
+func TestAcceptedLoginNoFallback(t *testing.T) {
+	logs := captureLog(t)
+	login := Login{User: "bot", Token: secretToken}
+	state := &tokenState{tok: secretBearer}
+	tok := &fakeToken{state: state}
+	tokSrv := httptest.NewTLSServer(tok)
+	t.Cleanup(tokSrv.Close)
+	reg := &fakeRegistry{tags: []string{"1.0.0"}, digests: map[string]string{"1.0.0": wantDigest},
+		realm: "https://ghcr.io/token", token: state}
+	got, err := resolve(t, newPlainClient(tlsTokenClient(t, tokSrv), Creds{"ghcr.io": login}), serve(t, reg))
+	if err != nil || got != "1.0.0" {
+		t.Fatalf("Resolve = %q, %v", got, err)
+	}
+	if len(tok.authz) != 1 || !strings.HasPrefix(tok.authz[0], "Basic ") {
+		t.Errorf("token requests = %q, want one with the login", tok.authz)
+	}
+	if logs.Len() != 0 {
+		t.Errorf("log = %q, want nothing", logs.String())
+	}
+}
+
+func TestBasicRegistryRejectedLoginStaysAnError(t *testing.T) {
+	logs := captureLog(t)
+	var mu sync.Mutex
+	var authz []string
+	regSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		authz = append(authz, r.Header.Get("Authorization"))
+		mu.Unlock()
+		w.Header().Set("WWW-Authenticate", `Basic realm="fake"`)
+		w.WriteHeader(http.StatusUnauthorized) // every login is rejected
+	}))
+	t.Cleanup(regSrv.Close)
+	c := New(regSrv.Client(), Creds{hostOf(regSrv): {User: "bot", Token: secretToken}}, "")
+	_, err := resolve(t, c, regSrv)
+	if err == nil || !strings.Contains(err.Error(), "status 401") {
+		t.Fatalf("err = %v, want the rejected login's 401", err)
+	}
+	if len(authz) != 2 || authz[0] != "" || !strings.HasPrefix(authz[1], "Basic ") {
+		t.Errorf("requests = %q, want one anonymous challenge, one login, no anonymous retry", authz)
+	}
+	if logs.Len() != 0 {
+		t.Errorf("log = %q, want no anonymous fallback", logs.String())
 	}
 }

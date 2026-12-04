@@ -173,9 +173,9 @@ func TestVersionRows(t *testing.T) {
 	want := []VersionRow{
 		{Version: "8.3.31", Line: "8.3", Latest: true, LatestInLine: true, Checked: true, Complete: true,
 			Affected: []string{}, Unknown: []string{"PYSEC-2026-1"}},
-		{Version: "8.3.30", Line: "8.3", Running: true, Hosts: 1, Checked: true, Complete: true,
+		{Version: "8.3.30", Line: "8.3", Running: true, Checked: true, Complete: true,
 			Affected: []string{"PYSEC-2026-1"}, Unknown: []string{}},
-		{Version: "8.1.2", Line: "8.1", Running: true, Hosts: 1, LatestInLine: true, Affected: []string{},
+		{Version: "8.1.2", Line: "8.1", Running: true, LatestInLine: true, Affected: []string{},
 			Unknown: []string{}},
 		{Version: "nightly", Checked: true, Affected: []string{"GHSA-XXXX-YYYY-ZZZZ", "PYSEC-2026-1"},
 			Unknown: []string{}},

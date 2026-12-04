@@ -66,7 +66,7 @@ type RunningVersion struct {
 	ProductID string
 	Version   string
 	Source    string
-	// Hosts counts the hosts running the version; 1 for the watchlist.
+	// Hosts counts the hosts reporting the version; 0 for the watchlist, which no host reports.
 	Hosts int
 	// Since is when the version was first seen in use.
 	Since time.Time

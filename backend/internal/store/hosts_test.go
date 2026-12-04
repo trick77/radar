@@ -171,7 +171,7 @@ func TestPutHostReport_runningVersions(t *testing.T) {
 	if got := agentRows(t, s, "litellm"); !reflect.DeepEqual(got, []string{"1.5:1"}) {
 		t.Errorf("agent rows = %v", got)
 	}
-	if rv := running(t, s, "litellm")["1.0/"+SourceFile]; rv.Hosts != 1 || !rv.Since.Equal(hostT0) {
+	if rv := running(t, s, "litellm")["1.0/"+SourceFile]; rv.Hosts != 0 || !rv.Since.Equal(hostT0) {
 		t.Errorf("file row = %+v", rv)
 	}
 
@@ -184,7 +184,7 @@ func TestPutHostReport_runningVersions(t *testing.T) {
 	if rv.Hosts != 2 || !rv.Since.Equal(hostT0) {
 		t.Errorf("agent row = %+v, want hosts 2 since t0", rv)
 	}
-	if rv := running(t, s, "litellm")["1.0/"+SourceFile]; rv.Hosts != 1 || !rv.Since.Equal(hostT0) {
+	if rv := running(t, s, "litellm")["1.0/"+SourceFile]; rv.Hosts != 0 || !rv.Since.Equal(hostT0) {
 		t.Errorf("file row touched: %+v", rv)
 	}
 

@@ -3,7 +3,9 @@ package registry
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -83,6 +85,48 @@ func (c *Client) fetchToken(ctx context.Context, r repo, params map[string]strin
 	realm.RawQuery = q.Encode()
 	realmHost := strings.ToLower(realm.Host)
 
+	l, withLogin := c.loginForRealm(realmHost)
+	withLogin = withLogin && realm.Scheme == "https"
+	auth := ""
+	if withLogin {
+		auth = basicAuth(l)
+	}
+	tok, err := c.requestToken(ctx, r, realm, realmHost, auth)
+	var rejected *loginRejectedError
+	if withLogin && errors.As(err, &rejected) {
+		// A wrong or wrong-typed token (a fine-grained GitHub token on ghcr.io) must not be worse than none: public
+		// images still resolve anonymously.
+		c.warnRejected(r.host)
+		tok, err = c.requestToken(ctx, r, realm, realmHost, "")
+	}
+	return tok, err
+}
+
+// loginRejectedError is a token endpoint answering 401 or 403.
+type loginRejectedError struct{ msg string }
+
+func (e *loginRejectedError) Error() string { return e.msg }
+
+// rejectedMark is the c.auth value marking a host whose rejected login was logged. Its key has an empty path, which
+// no repository has (parseRepository), so it never stands in for an Authorization value.
+const rejectedMark = "login-rejected"
+
+// warnRejected logs a rejected login once per registry host for the Client's lifetime, through slog's default logger;
+// host only, never the login.
+func (c *Client) warnRejected(host string) {
+	key := authKey{host: host}
+	c.mu.Lock()
+	first := c.auth[key] != rejectedMark
+	c.auth[key] = rejectedMark
+	c.mu.Unlock()
+	if first {
+		slog.Warn("registry login rejected, continuing anonymously", "registry", host)
+	}
+}
+
+// requestToken asks the token endpoint once, with auth as Authorization unless "". A 401 or 403 is a
+// *loginRejectedError.
+func (c *Client) requestToken(ctx context.Context, r repo, realm *url.URL, realmHost, auth string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, realm.String(), nil)
 	if err != nil {
 		return "", fmt.Errorf("registry %s: %s: build token request", r.host, r.path)
@@ -90,8 +134,8 @@ func (c *Client) fetchToken(ctx context.Context, r repo, params map[string]strin
 	if c.userAgent != "" {
 		req.Header.Set("User-Agent", c.userAgent)
 	}
-	if l, ok := c.loginForRealm(realmHost); ok && realm.Scheme == "https" {
-		req.Header.Set("Authorization", basicAuth(l))
+	if auth != "" {
+		req.Header.Set("Authorization", auth)
 	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
@@ -99,7 +143,11 @@ func (c *Client) fetchToken(ctx context.Context, r repo, params map[string]strin
 	}
 	defer discard(resp)
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("registry %s: %s: token endpoint %s: status %d", r.host, r.path, realmHost, resp.StatusCode)
+		msg := fmt.Sprintf("registry %s: %s: token endpoint %s: status %d", r.host, r.path, realmHost, resp.StatusCode)
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return "", &loginRejectedError{msg: msg}
+		}
+		return "", errors.New(msg)
 	}
 	var body struct {
 		Token       string `json:"token"`
