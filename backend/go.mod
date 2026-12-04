@@ -3,7 +3,6 @@ module github.com/trick77/radar
 go 1.27.4
 
 require (
-	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/ncruces/go-sqlite3 v0.38.1
 	github.com/trick77/ship/kit v0.23.1
 	github.com/trick77/ship/kit/auth v0.4.4
@@ -13,6 +12,7 @@ require (
 
 require (
 	github.com/coreos/go-oidc/v3 v3.21.0 // indirect
+	github.com/go-jose/go-jose/v4 v4.1.9 // indirect
 	github.com/mattn/go-colorable v0.1.16 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/ncruces/go-sqlite3-wasm/v6 v6.7.35401 // indirect

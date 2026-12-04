@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	kitauth "github.com/trick77/ship/kit/auth"
@@ -37,8 +38,9 @@ type Deps struct {
 	// AdminToken guards /api/v1/ and the UI, as a Bearer header or through the session cookie it signs; "" denies
 	// every request there.
 	AdminToken string
-	// OIDC is the browser sign-in through the identity provider; nil offers the admin token only.
-	OIDC *kitauth.OIDC
+	// OIDC is the browser sign-in through the identity provider, read per request: discovery may succeed only after
+	// start. A nil pointer or an empty one offers the admin token only.
+	OIDC *atomic.Pointer[kitauth.OIDC]
 }
 
 // api holds the handlers' dependencies.
