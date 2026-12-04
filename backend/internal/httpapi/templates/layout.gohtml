@@ -44,17 +44,11 @@ body {
   justify-content: center;
   padding: 24px;
   overflow: hidden;
-  /* If the cover is missing or still loading, the UI's own ground shows, not white. */
-  background: var(--bg);
+  /* A background, not an <img>: a missing or still loading cover leaves the UI's own ground, without the broken-image
+     icon and border an <img> would show. */
+  background: var(--bg) url(/login-cover.webp) center / cover no-repeat;
   color: var(--ink);
   font: 15px/1.55 var(--font-sans);
-}
-.cover {
-  position: fixed;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
 }
 /* Seats the card and takes the art down a step; legibility is the card's opaque fill. */
 .wash {
@@ -191,7 +185,6 @@ summary:focus-visible {
 </style>
 </head>
 <body>
-<img class="cover" src="/login-cover.webp" alt="">
 <div class="wash"></div>
 {{template "content" .}}
 </body>

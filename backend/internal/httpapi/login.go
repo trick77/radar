@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	kitauth "github.com/trick77/ship/kit/auth"
@@ -39,14 +40,16 @@ type loginHandler struct {
 	sessions   *kitauth.Sessions
 	login      *template.Template
 	cover      []byte
-	// oidc is nil when BACKEND_OIDC_ISSUER is unset. Every OIDC route then answers 404: a server without sign-in
-	// configured should look like it has no such endpoint, not like it has a broken one.
-	oidc *kitauth.OIDC
+	// oidc holds the provider once discovery succeeded; nil, or empty while the provider is unreachable or when
+	// BACKEND_OIDC_ISSUER is unset. Every OIDC route then answers 404: a server without sign-in available should look
+	// like it has no such endpoint, not like it has a broken one.
+	oidc *atomic.Pointer[kitauth.OIDC]
 }
 
 // NewLoginHandler returns the sign-in routes. They sit outside RequireAdmin: this is where an unauthenticated
-// browser is sent, so gating them would loop.
-func NewLoginHandler(adminToken string, svc *kitauth.OIDC) http.Handler {
+// browser is sent, so gating them would loop. svc is read per request, so a provider stored after start shows up
+// without a restart.
+func NewLoginHandler(adminToken string, svc *atomic.Pointer[kitauth.OIDC]) http.Handler {
 	// No cover embedded is fine: nil, and its route answers 404.
 	cover, _ := fs.ReadFile(loginFS, coverPath)
 	h := &loginHandler{
@@ -79,31 +82,41 @@ func (h *loginHandler) serveCover(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, "login-cover.webp", time.Time{}, bytes.NewReader(h.cover))
 }
 
+// provider is the OIDC service, nil while browser sign-in is not available.
+func (h *loginHandler) provider() *kitauth.OIDC {
+	if h.oidc == nil {
+		return nil
+	}
+	return h.oidc.Load()
+}
+
 // oidcStart sends the browser to the provider, the flow's state, nonce and PKCE verifier in transient cookies
 // (radar_oidc_*).
 func (h *loginHandler) oidcStart(w http.ResponseWriter, r *http.Request) {
-	if h.oidc == nil {
+	svc := h.provider()
+	if svc == nil {
 		http.NotFound(w, r)
 		return
 	}
-	h.oidc.Start(w, r)
+	svc.Start(w, r)
 }
 
 // oidcCallback completes the flow and mints the session. Every failure renders the sign-in page with a generic
 // message; the detail goes to the log, because a caller who reached here with a bad state is as likely probing as
 // mistaken.
 func (h *loginHandler) oidcCallback(w http.ResponseWriter, r *http.Request) {
-	if h.oidc == nil {
+	svc := h.provider()
+	if svc == nil {
 		http.NotFound(w, r)
 		return
 	}
-	claims, err := h.oidc.Callback(w, r)
+	claims, err := svc.Callback(w, r)
 	if err == nil {
 		err = h.sessions.Issue(w, claims)
 	}
 	if err != nil {
 		slog.Warn("login: oidc callback", "err", err)
-		h.fail(w, r, http.StatusUnauthorized, "Sign-in did not complete.")
+		h.fail(w, r, http.StatusUnauthorized, "Sign-in did not complete.", false)
 		return
 	}
 	slog.Info("login: oidc sign-in", "user", claims.Username(), "subject", claims.Subject)
@@ -116,23 +129,26 @@ func (h *loginHandler) form(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, takeNext(w, r), http.StatusSeeOther)
 		return
 	}
-	h.render(w, r, http.StatusOK, map[string]any{"Title": "Sign in", "OIDC": h.oidc != nil})
+	h.render(w, r, http.StatusOK, map[string]any{"Title": "Sign in", "OIDC": h.provider() != nil})
 }
 
-// submit is the form post. The submitted value is never echoed back: a wrong token is often a right token for
-// something else.
+// submit is the form post. The submitted value is never echoed back or logged: a wrong token is often a right token
+// for something else. Both outcomes are logged with the peer, the same address the access log carries: the token
+// opens everything, so guessing at it should show.
 func (h *loginHandler) submit(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			h.fail(w, r, http.StatusRequestEntityTooLarge, "The form is too large.")
+			h.fail(w, r, http.StatusRequestEntityTooLarge, "The form is too large.", true)
 			return
 		}
-		h.fail(w, r, http.StatusBadRequest, "Could not read the form.")
+		h.fail(w, r, http.StatusBadRequest, "Could not read the form.", true)
 		return
 	}
+	remote := httpx.ClientIP(r, 0)
 	if !kitsecret.Match(r.PostFormValue("token"), h.adminToken) {
-		h.fail(w, r, http.StatusUnauthorized, "That is not the admin token.")
+		slog.Warn("login: wrong admin token", "remote", remote)
+		h.fail(w, r, http.StatusUnauthorized, "That is not the admin token.", true)
 		return
 	}
 	// Minted by the token, not by a person.
@@ -140,6 +156,7 @@ func (h *loginHandler) submit(w http.ResponseWriter, r *http.Request) {
 		httpx.ServerError(w, r, fmt.Errorf("login: issue session: %w", err), "could not sign in")
 		return
 	}
+	slog.Info("login: admin token sign-in", "remote", remote)
 	http.Redirect(w, r, takeNext(w, r), http.StatusSeeOther)
 }
 
@@ -148,9 +165,11 @@ func (h *loginHandler) logout(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
-// fail renders the sign-in page again with msg.
-func (h *loginHandler) fail(w http.ResponseWriter, r *http.Request, status int, msg string) {
-	h.render(w, r, status, map[string]any{"Title": "Sign in", "Error": msg, "OIDC": h.oidc != nil})
+// fail renders the sign-in page again with msg. tokenError marks a failed token submit: the token form is then
+// rendered open, where the user was typing, instead of folded behind the provider button.
+func (h *loginHandler) fail(w http.ResponseWriter, r *http.Request, status int, msg string, tokenError bool) {
+	h.render(w, r, status, map[string]any{"Title": "Sign in", "Error": msg, "OIDC": h.provider() != nil,
+		"TokenError": tokenError})
 }
 
 // render executes into a buffer before writing: executing straight to the ResponseWriter commits the status on the

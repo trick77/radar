@@ -2,24 +2,66 @@ package httpapi_test
 
 import (
 	"context"
+	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/go-jose/go-jose/v4"
-	"github.com/go-jose/go-jose/v4/jwt"
 	kitauth "github.com/trick77/ship/kit/auth"
 
 	"github.com/trick77/radar/internal/httpapi"
 )
+
+// b64 is JOSE's base64url without padding.
+var b64 = base64.RawURLEncoding
+
+// signJWT signs claims as an RS256 JWT under kid "test", built by hand to keep a JOSE library out of go.mod for tests.
+// It runs in the stub's handler goroutine, where t.Fatal must not be called, hence the error.
+func signJWT(key *rsa.PrivateKey, claims map[string]any) (string, error) {
+	header, err := json.Marshal(map[string]string{"alg": "RS256", "kid": "test", "typ": "JWT"})
+	if err != nil {
+		return "", err
+	}
+	payload, err := json.Marshal(claims)
+	if err != nil {
+		return "", err
+	}
+	input := b64.EncodeToString(header) + "." + b64.EncodeToString(payload)
+	sum := sha256.Sum256([]byte(input))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
+	if err != nil {
+		return "", err
+	}
+	return input + "." + b64.EncodeToString(sig), nil
+}
+
+// jwks is the JSON Web Key Set publishing key's public half under kid "test".
+func jwks(key *rsa.PrivateKey) map[string]any {
+	return map[string]any{"keys": []map[string]string{{
+		"kty": "RSA", "kid": "test", "alg": "RS256", "use": "sig",
+		"n": b64.EncodeToString(key.N.Bytes()),
+		"e": b64.EncodeToString(big.NewInt(int64(key.E)).Bytes()),
+	}}}
+}
+
+// provided wraps svc the way the server holds it.
+func provided(svc *kitauth.OIDC) *atomic.Pointer[kitauth.OIDC] {
+	p := new(atomic.Pointer[kitauth.OIDC])
+	p.Store(svc)
+	return p
+}
 
 // stubProvider is a minimal but genuine OpenID provider: real RSA signature, real JWKS, real discovery, so the
 // handler is pinned against tokens that actually verify.
@@ -48,20 +90,22 @@ func newStubProvider(t *testing.T, clientID string) *stubProvider {
 	})
 	mux.HandleFunc("/jwks", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{
-			Key: key.Public(), KeyID: "k", Algorithm: "RS256", Use: "sig",
-		}}})
+		_ = json.NewEncoder(w).Encode(jwks(key))
 	})
 	mux.HandleFunc("/token", func(w http.ResponseWriter, _ *http.Request) {
-		signer, _ := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key},
-			(&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", "k"))
-		raw, _ := jwt.Signed(signer).Claims(jwt.Claims{
-			Issuer:   p.server.URL,
-			Subject:  "subject-1",
-			Audience: jwt.Audience{clientID},
-			Expiry:   jwt.NewNumericDate(time.Now().Add(time.Hour)),
-			IssuedAt: jwt.NewNumericDate(time.Now()),
-		}).Claims(map[string]any{"nonce": p.nonce(), "preferred_username": "jan"}).Serialize()
+		raw, err := signJWT(key, map[string]any{
+			"iss":                p.server.URL,
+			"sub":                "subject-1",
+			"aud":                []string{clientID},
+			"exp":                time.Now().Add(time.Hour).Unix(),
+			"iat":                time.Now().Unix(),
+			"nonce":              p.nonce(),
+			"preferred_username": "jan",
+		})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "unused", "token_type": "Bearer", "id_token": raw})
 	})
@@ -83,7 +127,7 @@ func signInServer(t *testing.T, p *stubProvider) *httptest.Server {
 	if err != nil {
 		t.Fatalf("NewOIDC: %v", err)
 	}
-	srv := httptest.NewTLSServer(httpapi.NewLoginHandler("admin-token", svc))
+	srv := httptest.NewTLSServer(httpapi.NewLoginHandler("admin-token", provided(svc)))
 	t.Cleanup(srv.Close)
 	return srv
 }
@@ -275,5 +319,85 @@ func TestLoginPageOffersSignInWhenConfigured(t *testing.T) {
 	// The token form stays: it is the way back in when the provider is down.
 	if !strings.Contains(body, `name="token"`) {
 		t.Error("login page must keep the admin token form")
+	}
+}
+
+// getBody fetches u and returns status and body.
+func getBody(t *testing.T, client *http.Client, u string) (int, string) {
+	t.Helper()
+	resp, err := client.Get(u)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	return resp.StatusCode, string(raw)
+}
+
+// A provider unreachable at start leaves the pointer empty: token sign-in only, the OIDC routes absent. Once
+// discovery succeeds in the background the button appears without a restart.
+func TestSignInAppearsOnceTheProviderIsStored(t *testing.T) {
+	p := newStubProvider(t, "radar")
+	ptr := new(atomic.Pointer[kitauth.OIDC])
+	srv := httptest.NewTLSServer(httpapi.NewLoginHandler("admin-token", ptr))
+	t.Cleanup(srv.Close)
+	client := jarClient(t, srv)
+
+	status, body := getBody(t, client, srv.URL+"/login")
+	if status != http.StatusOK || strings.Contains(body, "/auth/login") {
+		t.Errorf("empty pointer: status %d, sign-in offered = %v", status, strings.Contains(body, "/auth/login"))
+	}
+	if !strings.Contains(body, `name="token"`) {
+		t.Error("empty pointer: token form missing")
+	}
+	for _, path := range []string{"/auth/login", "/auth/callback?code=x&state=y"} {
+		if status, _ := getBody(t, client, srv.URL+path); status != http.StatusNotFound {
+			t.Errorf("empty pointer: %s status = %d, want 404", path, status)
+		}
+	}
+
+	svc, err := kitauth.NewOIDC(context.Background(), kitauth.OIDCConfig{
+		Issuer: p.server.URL, ClientID: "radar", ClientSecret: "secret",
+		RedirectURL: "https://radar/auth/callback", Scopes: []string{"openid"},
+		CookiePrefix: "radar_", Secure: true,
+	})
+	if err != nil {
+		t.Fatalf("NewOIDC: %v", err)
+	}
+	ptr.Store(svc)
+
+	if _, body := getBody(t, client, srv.URL+"/login"); !strings.Contains(body, `href="/auth/login"`) {
+		t.Error("stored provider: sign-in not offered")
+	}
+	if status, _ := getBody(t, client, srv.URL+"/auth/login"); status != http.StatusFound {
+		t.Errorf("stored provider: /auth/login status = %d, want 302", status)
+	}
+}
+
+// A failed token submit opens the folded token form where the user was typing; a failed provider callback does not.
+func TestTokenErrorRendersTheTokenFormOpen(t *testing.T) {
+	p := newStubProvider(t, "radar")
+	srv := signInServer(t, p)
+	client := jarClient(t, srv)
+
+	resp, err := client.PostForm(srv.URL+"/login", url.Values{"token": {"wrong"}})
+	if err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized || !strings.Contains(string(raw), "<details open>") {
+		t.Errorf("wrong token: status %d, details open = %v", resp.StatusCode, strings.Contains(string(raw), "<details open>"))
+	}
+
+	status, body := getBody(t, client, srv.URL+"/auth/callback?error=access_denied")
+	if status != http.StatusUnauthorized || !strings.Contains(body, "<details>") || strings.Contains(body, "<details open>") {
+		t.Errorf("callback failure: status %d, token form must stay folded", status)
+	}
+	if _, body := getBody(t, client, srv.URL+"/login"); strings.Contains(body, "<details open>") {
+		t.Error("plain page renders the token form open")
 	}
 }

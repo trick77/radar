@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-const testToken = "admin-token"
+const testToken = "admin-token-admin-token-admin-token"
 
 // lookup serves m with BACKEND_ADMIN_TOKEN set to testToken unless m names it.
 func lookup(m map[string]string) func(string) string {
@@ -161,6 +161,26 @@ func TestLoad_adminTokenTooLong(t *testing.T) {
 	}
 }
 
+func TestLoad_adminTokenTooShort(t *testing.T) {
+	short := strings.Repeat("x", MinAdminTokenBytes-1)
+	_, err := Load(lookup(map[string]string{"BACKEND_ADMIN_TOKEN": short}))
+	if err == nil || !strings.Contains(err.Error(), "BACKEND_ADMIN_TOKEN must be at least 32 bytes") {
+		t.Fatalf("error %v", err)
+	}
+	if strings.Contains(err.Error(), short) {
+		t.Error("error quotes the token")
+	}
+	cfg, err := Load(lookup(map[string]string{"BACKEND_ADMIN_TOKEN": short + "x"}))
+	if err != nil || cfg.AdminToken != short+"x" {
+		t.Errorf("token of MinAdminTokenBytes: err %v", err)
+	}
+	// Unset is reported as required, not also as too short.
+	_, err = Load(lookup(map[string]string{"BACKEND_ADMIN_TOKEN": ""}))
+	if err == nil || strings.Contains(err.Error(), "at least") {
+		t.Errorf("unset: error %v", err)
+	}
+}
+
 func TestLoad_oidcOffByDefault(t *testing.T) {
 	cfg, err := Load(lookup(nil))
 	if err != nil {
@@ -195,6 +215,19 @@ func TestLoad_oidcIncomplete(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("issuer alone: error %v does not name %s", err, want)
 		}
+	}
+}
+
+// A malformed BACKEND_PUBLIC_URL is one fault: publicURL's, not also "required when BACKEND_OIDC_ISSUER is set".
+func TestLoad_oidcMalformedPublicURL(t *testing.T) {
+	m := oidcEnv()
+	m["BACKEND_PUBLIC_URL"] = "https://radar.example.org/sub"
+	_, err := Load(lookup(m))
+	if err == nil || !strings.Contains(err.Error(), "BACKEND_PUBLIC_URL") {
+		t.Fatalf("error %v", err)
+	}
+	if strings.Contains(err.Error(), "required when BACKEND_OIDC_ISSUER is set") {
+		t.Errorf("error %v also reports the URL as missing", err)
 	}
 }
 

@@ -31,6 +31,10 @@ const (
 // long still fits with every byte url-encoded as %XX. `openssl rand -hex 32`, the documented way to make one, is 64.
 const MaxAdminTokenBytes = 2 << 10
 
+// MinAdminTokenBytes is the shortest accepted BACKEND_ADMIN_TOKEN: it signs every session cookie and opens /api/v1 as
+// Bearer, so a guessable one hands out the whole UI.
+const MinAdminTokenBytes = 32
+
 // OIDCConfig holds the OpenID Connect settings for browser sign-in. No group or role field: everyone who gets in is
 // an admin; who may reach Radar at all is the identity provider's authorization policy on this client.
 type OIDCConfig struct {
@@ -112,6 +116,10 @@ func Load(lookup func(string) string) (Config, error) {
 	if len(cfg.AdminToken) > MaxAdminTokenBytes {
 		r.Fail("BACKEND_ADMIN_TOKEN is longer than %d bytes", MaxAdminTokenBytes)
 	}
+	// Unset is already Required's fault.
+	if cfg.AdminToken != "" && len(cfg.AdminToken) < MinAdminTokenBytes {
+		r.Fail("BACKEND_ADMIN_TOKEN must be at least %d bytes", MinAdminTokenBytes)
+	}
 	if cfg.OIDC.Enabled() {
 		if cfg.OIDC.ClientID == "" {
 			r.Fail("BACKEND_OIDC_CLIENT_ID is required when BACKEND_OIDC_ISSUER is set")
@@ -120,7 +128,8 @@ func Load(lookup func(string) string) (Config, error) {
 			r.Fail("BACKEND_OIDC_CLIENT_SECRET is required when BACKEND_OIDC_ISSUER is set")
 		}
 		// The redirect URI is derived from PublicURL; without it the provider would be sent to a bare "/auth/callback".
-		if cfg.PublicURL == "" {
+		// Only when unset: a malformed value is publicURL's fault already and is reported once.
+		if r.String("BACKEND_PUBLIC_URL", "") == "" {
 			r.Fail("BACKEND_PUBLIC_URL is required when BACKEND_OIDC_ISSUER is set (the OIDC redirect URI is derived from it)")
 		}
 	}

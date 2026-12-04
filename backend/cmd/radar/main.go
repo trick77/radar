@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	kitauth "github.com/trick77/ship/kit/auth"
@@ -131,21 +132,20 @@ func llmSummariser(cfg config.Config, st *store.Store, log *slog.Logger, onChang
 	return llm.New(llm.Options{Store: st, Chat: chat, Log: llmLog, OnChange: onChange}), nil
 }
 
-// oidcDiscoveryTimeout bounds the provider's discovery at start: an issuer that drops packets would otherwise hang the
-// start forever, never binding and never logging why.
+// oidcDiscoveryTimeout bounds one discovery attempt: an issuer that drops packets would otherwise hang it forever.
 const oidcDiscoveryTimeout = 15 * time.Second
 
-// browserSignIn sets up the OIDC sign-in, nil when no issuer is configured. Discovery happens once here rather than at
-// the first sign-in: an unreachable provider stops the start instead of surfacing as a broken button. The admin token
-// signs in either way.
-func browserSignIn(ctx context.Context, cfg config.Config, log *slog.Logger) (*kitauth.OIDC, error) {
-	if !cfg.OIDC.Enabled() {
-		log.Info("browser sign-in: admin token only")
-		return nil, nil
-	}
+// Retry backoff after a failed discovery, doubling from the first to the last.
+const (
+	oidcRetryFirst = 30 * time.Second
+	oidcRetryMax   = 5 * time.Minute
+)
+
+// discoverOIDC runs one discovery against the provider.
+func discoverOIDC(ctx context.Context, cfg config.Config) (*kitauth.OIDC, error) {
 	discovery, cancel := context.WithTimeout(ctx, oidcDiscoveryTimeout)
 	defer cancel()
-	svc, err := kitauth.NewOIDC(discovery, kitauth.OIDCConfig{
+	return kitauth.NewOIDC(discovery, kitauth.OIDCConfig{
 		Issuer:       cfg.OIDC.Issuer,
 		ClientID:     cfg.OIDC.ClientID,
 		ClientSecret: cfg.OIDC.ClientSecret,
@@ -155,11 +155,53 @@ func browserSignIn(ctx context.Context, cfg config.Config, log *slog.Logger) (*k
 		CookiePrefix: "radar_",
 		Secure:       true,
 	})
-	if err != nil {
-		return nil, fmt.Errorf("oidc init: %w", err)
+}
+
+// browserSignIn sets up the OIDC sign-in; the pointer stays empty when no issuer is configured. A provider down at
+// start must not take Radar down with it (poller, alerts, agent reports, token sign-in): the admin token signs in
+// while discovery retries in the background, and the Sign-in button appears once it succeeds. The retries stop with
+// ctx; wg waits for them.
+func browserSignIn(ctx context.Context, cfg config.Config, log *slog.Logger, wg *sync.WaitGroup) *atomic.Pointer[kitauth.OIDC] {
+	svc := new(atomic.Pointer[kitauth.OIDC])
+	if !cfg.OIDC.Enabled() {
+		log.Info("browser sign-in: admin token only")
+		return svc
 	}
-	log.Info("browser sign-in: OIDC", "issuer", cfg.OIDC.Issuer, "redirect", cfg.RedirectURL())
-	return svc, nil
+	ready := func(s *kitauth.OIDC) {
+		svc.Store(s)
+		log.Info("browser sign-in: OIDC", "issuer", cfg.OIDC.Issuer, "redirect", cfg.RedirectURL())
+	}
+	s, err := discoverOIDC(ctx, cfg)
+	if err == nil {
+		ready(s)
+		return svc
+	}
+	log.Warn("browser sign-in: OIDC discovery failed, admin token only until it succeeds", "issuer", cfg.OIDC.Issuer,
+		"err", err)
+	wg.Go(func() {
+		delay := oidcRetryFirst
+		for {
+			t := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return
+			case <-t.C:
+			}
+			s, err := discoverOIDC(ctx, cfg)
+			if err == nil {
+				ready(s)
+				return
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			delay = min(delay*2, oidcRetryMax)
+			log.Warn("browser sign-in: OIDC discovery failed again", "issuer", cfg.OIDC.Issuer, "retry_in", delay,
+				"err", err)
+		}
+	})
+	return svc
 }
 
 func serve(log *slog.Logger) error {
@@ -170,10 +212,6 @@ func serve(log *slog.Logger) error {
 	}
 	ctx, stop := run.Context(context.Background())
 	defer stop()
-	oidcSvc, err := browserSignIn(ctx, cfg, log)
-	if err != nil {
-		return err
-	}
 	wl, err := watch.Load(filepath.Join(cfg.ConfDir, "watchlist.yaml"))
 	if err != nil {
 		return err
@@ -253,6 +291,7 @@ func serve(log *slog.Logger) error {
 	if err := inv.Remap(ctx); err != nil {
 		return fmt.Errorf("remap inventory: %w", err)
 	}
+	oidcSvc := browserSignIn(ctx, cfg, log, &polling)
 	if poller != nil {
 		polling.Go(func() {
 			if err := poller.Run(ctx); err != nil {
