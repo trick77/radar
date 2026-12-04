@@ -30,6 +30,7 @@ products:
     # images: container repository globs ("**/" = any registry); agents feed the running version through them. Optional.
     images: ["**/litellm", "**/litellm-non_root"]
     # version_env: an image variable holding the version (NGINX_VERSION); when the image has it, it wins over tag and label. Needs images.
+    # A product naming version_env may share an image pattern with one product that does not: the image then feeds both.
     # note: a free-text remark the UI shows. Optional, every kind. (icon: likewise optional.)
     note: proxy
 
@@ -52,6 +53,10 @@ products:
     kind: php
     repo: php/php-src
     running: ["8.3.30"]
+    # The wordpress image carries PHP: with images: ["**/wordpress"] on the wordpress product as well, these two lines
+    # let it feed PHP's version too.
+    # version_env: PHP_VERSION
+    # images: ["**/wordpress", "**/php"]
 
   - id: moodle
     name: Moodle

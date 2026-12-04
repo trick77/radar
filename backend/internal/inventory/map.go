@@ -112,7 +112,8 @@ func NewMapper(wl watch.Watchlist) *Mapper {
 }
 
 // Image assigns a container image. A bare image id takes its repository from the first parsable repo digest that
-// matches a product, and then has no tag. The first product in watchlist order with a matching pattern wins; a jdk or
+// matches a product, and then has no tag. A matching product that names no version variable wins over one that does
+// (that one may still take a version from the image, see Also); among them the first in watchlist order wins; a jdk or
 // go product matches only when the image's major (the tag's leading number, else the label's, else that of the
 // product's version variable) is one of its own or unknown. env holds the image variables the agent reported; a
 // product with a version_env takes its version from that variable first, then from tag and label; a variable whose
@@ -142,12 +143,53 @@ func (m *Mapper) ImageDigest(image string, repoDigests []string, label string, e
 	return Assignment{}, -1
 }
 
-// assign is the first product in watchlist order with a pattern matching ref; zero when none.
+// Also is the image's secondary assignments: every product other than the primary one (ImageDigest) whose pattern
+// matches the image's repository and whose version variable the image reports with a version valid for it (the rule
+// and major guard of a variable read as primary), each with Source SourceEnv, in watchlist order. A product whose
+// variable is missing or gives no version yields nothing. nil when the image has no primary product.
+func (m *Mapper) Also(image string, repoDigests []string, label string, env map[string]string) []Assignment {
+	a, i := m.ImageDigest(image, repoDigests, label, env)
+	if a.ProductID == "" {
+		return nil
+	}
+	ref, ok := ParseRef(image)
+	if !ok {
+		if ref, ok = ParseRef(repoDigests[i]); !ok {
+			return nil
+		}
+	}
+	repo := strings.Split(ref.Repository(), "/")
+	var out []Assignment
+	for _, p := range m.products {
+		if p.id == a.ProductID || p.versionEnv == "" || !p.matches(repo) {
+			continue
+		}
+		if v, _, _ := p.envVersion(env); v != "" {
+			out = append(out, Assignment{ProductID: p.id, Version: v, Source: SourceEnv})
+		}
+	}
+	return out
+}
+
+// assign is the image's primary product: the first in watchlist order whose pattern matches ref and that reads no
+// version variable, else the first whose variable gives a version, else the first matching one; zero when none.
 func (m *Mapper) assign(ref Ref, label string, env map[string]string) Assignment {
 	repo := strings.Split(ref.Repository(), "/")
 	refMajor, refHasMajor := leadingMajor(ref.Tag, label)
-	// The variable the operator named decides first: a product whose variable gives a version of one of its majors
-	// takes the image whatever its tag or label say, wherever it stands in the watchlist.
+	// A matching product without a version variable is the image's own: a product reading a variable shares its
+	// pattern only to take a second version from the image (Also).
+	for _, p := range m.products {
+		if p.versionEnv != "" || refHasMajor && !p.fits(refMajor) || !p.matches(repo) {
+			continue
+		}
+		a := Assignment{ProductID: p.id}
+		if p.hasSch {
+			a.Version, a.Source = p.imageVersion(ref.Tag, label)
+		}
+		return a
+	}
+	// Else the variable the operator named decides first: a product whose variable gives a version of one of its
+	// majors takes the image whatever its tag or label say, wherever it stands in the watchlist.
 	for _, p := range m.products {
 		if envV, _, _ := p.envVersion(env); envV != "" && p.matches(repo) {
 			return Assignment{ProductID: p.id, Version: envV, Source: SourceEnv}

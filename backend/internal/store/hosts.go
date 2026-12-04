@@ -22,7 +22,8 @@ var (
 // HostReport is one accepted agent report, already mapped to products.
 type HostReport struct {
 	AgentVersion, ReportedName, OSID, OSVersion, Arch, CollectError string
-	// Images are the containers seen; HostID and LastSeen are ignored, set by PutHostReport.
+	// Images are the containers seen; HostID and LastSeen are ignored, set by PutHostReport. A stored container's
+	// further products (Extra) are replaced by the report's.
 	Images []HostImage
 	// HasImages is false when the report carried no container section: stored images stay untouched.
 	HasImages bool
@@ -195,7 +196,59 @@ func (s *Store) HostImages(ctx context.Context, hostID int64) ([]HostImage, erro
 		im.LastSeen = unixTime(lastSeen)
 		out = append(out, im)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	_ = rows.Close()
+	return out, s.attachExtra(ctx, hostID, out)
+}
+
+// attachExtra fills the Extra of images (one host's, or every host's for hostID 0) from host_image_product.
+func (s *Store) attachExtra(ctx context.Context, hostID int64, images []HostImage) error {
+	type key struct {
+		host              int64
+		socket, container string
+	}
+	at := make(map[key]int, len(images))
+	for i, im := range images {
+		at[key{im.HostID, im.Socket, im.Container}] = i
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT host_id, socket, container, product_id, version, version_source
+		FROM host_image_product WHERE ? = 0 OR host_id = ? ORDER BY host_id, socket, container, product_id`,
+		hostID, hostID)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var (
+			k key
+			x HostImageProduct
+		)
+		if err := rows.Scan(&k.host, &k.socket, &k.container, &x.ProductID, &x.Version, &x.VersionSource); err != nil {
+			return err
+		}
+		if i, ok := at[k]; ok {
+			images[i].Extra = append(images[i].Extra, x)
+		}
+	}
+	return rows.Err()
+}
+
+// putExtra replaces a container's further products with extra.
+func putExtra(ctx context.Context, tx *sql.Tx, hostID int64, socket, container string, extra []HostImageProduct) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM host_image_product WHERE host_id = ? AND socket = ? AND container = ?`,
+		hostID, socket, container); err != nil {
+		return err
+	}
+	for _, x := range extra {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO host_image_product (host_id, socket, container, product_id, version,
+			version_source) VALUES (?, ?, ?, ?, ?, ?)`, hostID, socket, container, x.ProductID, x.Version,
+			x.VersionSource); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // HostPackages lists a host's packages, or every host's for hostID 0, by host, ecosystem and name.
@@ -289,6 +342,9 @@ func putImages(ctx context.Context, tx *sql.Tx, hostID int64, images []HostImage
 			nullString(im.ProductID), im.Version, env, im.VersionSource, now.Unix()); err != nil {
 			return err
 		}
+		if err := putExtra(ctx, tx, hostID, im.Socket, im.Container, im.Extra); err != nil {
+			return err
+		}
 	}
 	// "[]", never "null": json_each('null') yields one NULL row, and NOT IN with a NULL keeps every row.
 	keep, err := json.Marshal(append([]string{}, keepSockets...))
@@ -315,8 +371,9 @@ func putPackages(ctx context.Context, tx *sql.Tx, hostID int64, pkgs []HostPacka
 	return err
 }
 
-// Reassign sets the product, version and version source of the given images and the product and version of the
-// given packages, each found by its primary key, and recomputes the agent running versions, in one transaction.
+// Reassign sets the product, version, version source and further products (Extra, replaced whole) of the given
+// images and the product and version of the given packages, each found by its primary key, and recomputes the agent
+// running versions, in one transaction.
 func (s *Store) Reassign(ctx context.Context, images []HostImage, pkgs []HostPackage, now,
 	dropBefore time.Time) (versionsChanged bool, err error) {
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
@@ -324,6 +381,9 @@ func (s *Store) Reassign(ctx context.Context, images []HostImage, pkgs []HostPac
 			if _, err := tx.ExecContext(ctx, `UPDATE host_image SET product_id = ?, version = ?, version_source = ?
 				WHERE host_id = ? AND socket = ? AND container = ?`,
 				nullString(im.ProductID), im.Version, im.VersionSource, im.HostID, im.Socket, im.Container); err != nil {
+				return err
+			}
+			if err := putExtra(ctx, tx, im.HostID, im.Socket, im.Container, im.Extra); err != nil {
 				return err
 			}
 		}
@@ -349,9 +409,12 @@ func (s *Store) RecomputeAgentRunning(ctx context.Context, now, dropBefore time.
 	return versionsChanged, err
 }
 
-// liveAgent is the set of (product_id, version, hosts) the hosts seen since :drop_before observe.
+// liveAgent is the set of (product_id, version, hosts) the hosts seen since :drop_before observe, through a
+// container's primary product, a further one (host_image_product) or a package.
 const liveAgent = `WITH obs AS (
 		SELECT product_id, version, host_id FROM host_image   WHERE product_id IS NOT NULL AND version <> ''
+		UNION
+		SELECT product_id, version, host_id FROM host_image_product WHERE version <> ''
 		UNION
 		SELECT product_id, version, host_id FROM host_package WHERE product_id IS NOT NULL AND version <> ''
 	), live AS (

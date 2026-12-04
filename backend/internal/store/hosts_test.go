@@ -556,3 +556,105 @@ func TestHostImages_versionEnvRoundTrip(t *testing.T) {
 		t.Error("broken version_env: no error")
 	}
 }
+
+// extraRows is every host_image_product row as "host/container/product/version".
+func extraRows(t *testing.T, s *Store) []string {
+	t.Helper()
+	rows, err := s.DB().QueryContext(t.Context(), `SELECT host_id, container, product_id, version FROM host_image_product
+		ORDER BY host_id, container, product_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := []string{}
+	for rows.Next() {
+		var (
+			h                   int64
+			c, product, version string
+		)
+		if err := rows.Scan(&h, &c, &product, &version); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, strconv.FormatInt(h, 10)+"/"+c+"/"+product+"/"+version)
+	}
+	return out
+}
+
+// wpImage is a container whose primary product is php and that feeds litellm as a further product.
+func wpImage(container, version string) HostImage {
+	im := img(container, "php", "8.3.0")
+	im.Extra = []HostImageProduct{{ProductID: "litellm", Version: version, VersionSource: "env"}}
+	return im
+}
+
+func TestHostImageProduct_roundTripAndRunning(t *testing.T) {
+	s := hostStore(t)
+	ctx := t.Context()
+	a, b := addHost(t, s, "web1"), addHost(t, s, "web2")
+	if !put(t, s, a.ID, HostReport{HasImages: true, Images: []HostImage{wpImage("wp", "1.7.0")}}, hostT0, hostOld,
+		hostOld) {
+		t.Error("first further version: versionsChanged = false")
+	}
+	ims, err := s.HostImages(ctx, a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []HostImageProduct{{ProductID: "litellm", Version: "1.7.0", VersionSource: "env"}}
+	if len(ims) != 1 || ims[0].ProductID != "php" || !reflect.DeepEqual(ims[0].Extra, want) {
+		t.Fatalf("images = %+v", ims)
+	}
+	if got := agentRows(t, s, "litellm"); !reflect.DeepEqual(got, []string{"1.7.0:1"}) {
+		t.Errorf("litellm agent rows = %v", got)
+	}
+	if got := agentRows(t, s, "php"); !reflect.DeepEqual(got, []string{"8.3.0:1"}) {
+		t.Errorf("php agent rows = %v", got)
+	}
+	put(t, s, b.ID, HostReport{HasImages: true, Images: []HostImage{wpImage("wp", "1.7.0")}}, hostT0, hostOld, hostOld)
+	if got := agentRows(t, s, "litellm"); !reflect.DeepEqual(got, []string{"1.7.0:2"}) {
+		t.Errorf("two hosts: litellm agent rows = %v", got)
+	}
+
+	// A report replaces the container's further products.
+	none := img("wp", "php", "8.3.0")
+	put(t, s, a.ID, HostReport{HasImages: true, Images: []HostImage{none}}, hostT0, hostOld, hostOld)
+	if got := extraRows(t, s); !reflect.DeepEqual(got, []string{strconv.FormatInt(b.ID, 10) + "/wp/litellm/1.7.0"}) {
+		t.Errorf("after a report without them = %v", got)
+	}
+
+	// Reassign replaces them as well.
+	re := wpImage("wp", "1.8.0")
+	re.HostID = b.ID
+	if _, err := s.Reassign(ctx, []HostImage{re}, nil, hostT0, hostOld); err != nil {
+		t.Fatal(err)
+	}
+	if got := agentRows(t, s, "litellm"); !reflect.DeepEqual(got, []string{"1.8.0:1"}) {
+		t.Errorf("after reassign: litellm agent rows = %v", got)
+	}
+}
+
+func TestHostImageProduct_cascades(t *testing.T) {
+	s := hostStore(t)
+	ctx := t.Context()
+	h := addHost(t, s, "web1")
+	put(t, s, h.ID, HostReport{HasImages: true, Images: []HostImage{wpImage("wp", "1.7.0"), wpImage("gone", "1.7.0")}},
+		hostT0, hostOld, hostOld)
+
+	// The container "gone" ages out of the next report: its further products go with it.
+	t1 := hostT0.Add(time.Hour)
+	put(t, s, h.ID, HostReport{HasImages: true, Images: []HostImage{wpImage("wp", "1.7.0")}}, t1, t1, hostOld)
+	if got := extraRows(t, s); !reflect.DeepEqual(got, []string{strconv.FormatInt(h.ID, 10) + "/wp/litellm/1.7.0"}) {
+		t.Errorf("after the container went = %v", got)
+	}
+
+	// The product leaves the watchlist: its rows go, the container keeps its primary product.
+	if err := s.SyncWatchlist(ctx, load(t, hostsWatchlistNoLiteLLM), t1); err != nil {
+		t.Fatal(err)
+	}
+	if got := extraRows(t, s); len(got) != 0 {
+		t.Errorf("after the product went = %v", got)
+	}
+	ims, err := s.HostImages(ctx, h.ID)
+	if err != nil || len(ims) != 1 || ims[0].ProductID != "php" || ims[0].Extra != nil {
+		t.Errorf("images = %+v, %v", ims, err)
+	}
+}

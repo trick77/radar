@@ -228,3 +228,43 @@ func TestProduct_hosts(t *testing.T) {
 		}
 	}
 }
+
+// A container feeding a further product lists it under also, and that product's hosts name the host.
+func TestHost_alsoProducts(t *testing.T) {
+	fx := newFixture(t)
+	fx.seedHosts(t)
+	web4, err := fx.st.AddHost(ctx, "web4", []byte("hash-web4-0123456789abcdef"), now)
+	must(t, err)
+	_, err = fx.st.PutHostReport(ctx, web4.ID, store.HostReport{HasImages: true, Images: []store.HostImage{{
+		Socket: "/run/docker.sock", Container: "wp", Runtime: "docker", Image: "ghcr.io/berriai/litellm:1.98.4",
+		ProductID: "litellm", Version: "1.98.4", VersionSource: "tag",
+		Extra: []store.HostImageProduct{{ProductID: "php", Version: "8.3.37", VersionSource: "env"}},
+	}}}, now, time.Time{}, now.Add(-7*24*time.Hour))
+	must(t, err)
+
+	var d HostDetail
+	fx.getJSON(t, "/api/v1/hosts/web4", &d)
+	want := []AlsoRow{{Product: ProductRef{ID: "php", Name: "PHP"}, Version: "8.3.37", VersionSource: "env"}}
+	if len(d.Images) != 1 || !reflect.DeepEqual(d.Images[0].Also, want) || d.Images[0].Product.ID != "litellm" ||
+		d.Images[0].Status != "assigned" {
+		t.Errorf("images = %+v", d.Images)
+	}
+	if d.Host.Assigned != 1 || d.Host.Unassigned != 0 {
+		t.Errorf("host counts = %+v, want the container counted once by its primary", d.Host)
+	}
+	if body := fx.do(http.MethodGet, "/api/v1/hosts/web1", nil).Body.String(); strings.Contains(body, `"also"`) {
+		t.Errorf("a host without further products serves also: %s", body)
+	}
+
+	var pd ProductDetail
+	fx.getJSON(t, "/api/v1/products/php", &pd)
+	found := false
+	for _, h := range pd.Hosts {
+		if h.Name == "web4" && h.Version == "8.3.37" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("php hosts = %+v, want web4 at 8.3.37", pd.Hosts)
+	}
+}
