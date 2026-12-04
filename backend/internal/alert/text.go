@@ -11,6 +11,7 @@ import (
 	"github.com/trick77/toolkit/notify"
 
 	"github.com/trick77/radar/internal/level"
+	"github.com/trick77/radar/internal/patch"
 	"github.com/trick77/radar/internal/store"
 )
 
@@ -96,6 +97,10 @@ type findingInput struct {
 	signal  store.Signal
 	// escalated lists the new triggers of a finding pushed before (or unmuted); nil on a first push.
 	escalated []string
+	// noFix is true when no stable release carries the fix yet.
+	noFix bool
+	// released is the stable release that now carries the fix of a finding pushed before without one; "" otherwise.
+	released string
 }
 
 // links is where a message points to: empty strings leave a link out.
@@ -117,7 +122,10 @@ func findingLinks(publicURL string, secret []byte, f store.Finding) links {
 func findingMessage(in findingInput, l links) (title, body string) {
 	f := in.finding
 	prefix := "Patch soon: "
-	if f.Level == store.LevelNow {
+	switch {
+	case in.noFix:
+		prefix = "No fix yet: "
+	case f.Level == store.LevelNow:
 		prefix = "Patch now: "
 	}
 	title = prefix + in.product.Name + " " + f.Running + titleSep + notify.Plain(f.VulnID, maxID)
@@ -129,10 +137,13 @@ func findingMessage(in findingInput, l links) (title, body string) {
 		affected += " (running " + f.Running + ")"
 	}
 	rest = append(rest, affected)
-	if f.FixedIn != "" {
-		rest = append(rest, fixLine(f))
-	} else {
+	switch {
+	case f.FixedIn == "":
 		rest = append(rest, "No fixed version known yet")
+	case in.noFix:
+		rest = append(rest, "No stable release with the fix yet (fixed in "+notify.Plain(f.FixedIn, maxVersion)+")")
+	default:
+		rest = append(rest, fixLine(f))
 	}
 	if f.Verdict == store.VerdictUnknown {
 		rest = append(rest, "Affectedness could not be verified")
@@ -144,6 +155,9 @@ func findingMessage(in findingInput, l links) (title, body string) {
 		rest = append(rest, "Mute: "+l.mute)
 	}
 	var head []string
+	if in.released != "" {
+		head = append(head, "Stable fix released: "+notify.Plain(in.released, maxVersion))
+	}
 	if len(in.escalated) > 0 {
 		head = append(head, "Escalated: "+reasons(in.escalated, in.signal))
 	}
@@ -183,21 +197,27 @@ func fixLine(f store.Finding) string {
 	return "Fix: upgrade to " + fixed + " or later (it has " + n + " other known " + noun + ")"
 }
 
-// levelCounts counts open findings per level.
-type levelCounts struct{ now, soon, watch int }
+// levelCounts counts open findings per action.
+type levelCounts struct{ now, soon, noFix, watch int }
 
-func (c *levelCounts) add(lvl string) {
-	switch lvl {
+func (c *levelCounts) add(action string) {
+	switch action {
 	case store.LevelNow:
 		c.now++
 	case store.LevelSoon:
 		c.soon++
+	case patch.ActionNoFix:
+		c.noFix++
 	default:
 		c.watch++
 	}
 }
 
+// String lists the counts; "no fix yet" only when there are such findings.
 func (c levelCounts) String() string {
+	if c.noFix > 0 {
+		return fmt.Sprintf("%d now, %d soon, %d no fix yet, %d watch", c.now, c.soon, c.noFix, c.watch)
+	}
 	return fmt.Sprintf("%d now, %d soon, %d watch", c.now, c.soon, c.watch)
 }
 

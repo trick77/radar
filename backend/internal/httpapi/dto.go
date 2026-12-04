@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/trick77/radar/internal/patch"
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
 	"github.com/trick77/radar/internal/vercmp"
-	"github.com/trick77/radar/internal/watch"
 )
 
 // Product levels beyond the finding levels.
@@ -36,20 +36,24 @@ const (
 	resolvedLimit = 20
 )
 
-// Counts is a number of open findings per level.
+// Counts is a number of open findings per action: a now or soon finding without a stable fix release counts as
+// NoFix, not under its level.
 type Counts struct {
 	Now   int `json:"now"`
 	Soon  int `json:"soon"`
+	NoFix int `json:"nofix"`
 	Watch int `json:"watch"`
 }
 
-// add counts one finding of level.
-func (c *Counts) add(level string) {
-	switch level {
+// add counts one finding of action.
+func (c *Counts) add(action string) {
+	switch action {
 	case store.LevelNow:
 		c.Now++
 	case store.LevelSoon:
 		c.Soon++
+	case patch.ActionNoFix:
+		c.NoFix++
 	case store.LevelWatch:
 		c.Watch++
 	}
@@ -68,25 +72,27 @@ type Signals struct {
 
 // FindingRow is a finding with its vuln's summary and signals.
 type FindingRow struct {
-	ID          int64    `json:"id"`
-	VulnID      string   `json:"vulnId"`
-	Summary     string   `json:"summary"`
-	ProductID   string   `json:"productId"`
-	ProductName string   `json:"productName"`
-	Component   string   `json:"component"`
-	Version     string   `json:"version"`
-	Running     string   `json:"running"`
-	Verdict     string   `json:"verdict"`
-	FixedIn     string   `json:"fixedIn"`
-	CleanIn     string   `json:"cleanIn"`
-	FixKnown    *int     `json:"fixKnown"`
-	Level       string   `json:"level"`
-	Triggers    []string `json:"triggers"`
-	Signals     Signals  `json:"signals"`
-	Needs       string   `json:"needs"`
-	FirstSeen   string   `json:"firstSeen"`
-	ResolvedAt  *string  `json:"resolvedAt"`
-	Muted       bool     `json:"muted"`
+	ID          int64  `json:"id"`
+	VulnID      string `json:"vulnId"`
+	Summary     string `json:"summary"`
+	ProductID   string `json:"productId"`
+	ProductName string `json:"productName"`
+	Component   string `json:"component"`
+	Version     string `json:"version"`
+	Running     string `json:"running"`
+	Verdict     string `json:"verdict"`
+	FixedIn     string `json:"fixedIn"`
+	CleanIn     string `json:"cleanIn"`
+	FixKnown    *int   `json:"fixKnown"`
+	Level       string `json:"level"`
+	// Action is Level, except "nofix" for a now or soon finding without a stable release to patch to.
+	Action     string   `json:"action"`
+	Triggers   []string `json:"triggers"`
+	Signals    Signals  `json:"signals"`
+	Needs      string   `json:"needs"`
+	FirstSeen  string   `json:"firstSeen"`
+	ResolvedAt *string  `json:"resolvedAt"`
+	Muted      bool     `json:"muted"`
 }
 
 // RunningRow is a product version in use with where it stands against the releases and its line's support.
@@ -124,23 +130,25 @@ const (
 
 // NewestFinding is a product's most urgent recent finding.
 type NewestFinding struct {
-	VulnID    string `json:"vulnId"`
-	Summary   string `json:"summary"`
+	VulnID  string `json:"vulnId"`
+	Summary string `json:"summary"`
+	// Level is the finding's action: its level, or nofix.
 	Level     string `json:"level"`
 	FirstSeen string `json:"firstSeen"`
 }
 
 // ProductRow is a product with its running versions and open findings at a glance.
 type ProductRow struct {
-	ID        string         `json:"id"`
-	Name      string         `json:"name"`
-	Kind      string         `json:"kind"`
-	Icon      string         `json:"icon"`
-	Note      string         `json:"note"`
-	Running   []RunningRow   `json:"running"`
-	Latest    string         `json:"latest"`
-	LatestAt  *string        `json:"latestAt"`
-	Counts    Counts         `json:"counts"`
+	ID       string       `json:"id"`
+	Name     string       `json:"name"`
+	Kind     string       `json:"kind"`
+	Icon     string       `json:"icon"`
+	Note     string       `json:"note"`
+	Running  []RunningRow `json:"running"`
+	Latest   string       `json:"latest"`
+	LatestAt *string      `json:"latestAt"`
+	Counts   Counts       `json:"counts"`
+	// Level is the highest action of the open findings (now, soon, nofix, watch), clear when none is open.
 	Level     string         `json:"level"`
 	Newest    *NewestFinding `json:"newest"`
 	Baselined bool           `json:"baselined"`
@@ -378,26 +386,6 @@ func signals(v store.Vuln, sg store.Signal) Signals {
 	return out
 }
 
-// schemeFor is the version scheme of a product kind.
-func schemeFor(kind string) vercmp.Scheme {
-	switch watch.Kind(kind) {
-	case watch.KindPyPI:
-		return vercmp.PEP440
-	case watch.KindMavenBoot:
-		return vercmp.Maven
-	case watch.KindJDK:
-		return vercmp.JDK
-	case watch.KindGo:
-		// Go module versions are semver with a "v" prefix, which Dotted reads.
-		return vercmp.Dotted
-	case watch.KindGitHub:
-		// GitHub release tags are stored without their prefix ("v5.0.0.3041" → "5.0.0.3041").
-		return vercmp.Dotted
-	default:
-		return vercmp.Dotted
-	}
-}
-
 // newestFirst orders versions under sc, newest first; the unparsable ones follow, by text descending.
 func newestFirst(sc vercmp.Scheme, vs []string) []string {
 	sorted, invalid := vercmp.Sort(sc, vs)
@@ -528,6 +516,8 @@ type productFacts struct {
 	comps     []store.Component
 	// self is the self component's name, "" without one.
 	self string
+	// fix decides whether a finding of the product can be patched.
+	fix patch.Product
 	// checks is the self component's release checks by version, read by releaseChecks; a version without one was
 	// not checked.
 	checks map[string]store.ReleaseCheck
@@ -653,9 +643,26 @@ func (r *reader) watchedPackages() (map[source.PackageRef]bool, error) {
 	return out, nil
 }
 
+// action is f's action: its level, "nofix" for a now or soon finding its product has no stable fix release for.
+func (r *reader) action(f store.Finding) (string, error) {
+	p, ok := r.byID[f.ProductID]
+	if !ok {
+		return f.Level, nil
+	}
+	pf, err := r.productFacts(p)
+	if err != nil {
+		return "", err
+	}
+	return patch.Action(f.Level, pf.fix.Patchable(f)), nil
+}
+
 // findingRow builds a FindingRow.
 func (r *reader) findingRow(f store.Finding) (FindingRow, error) {
 	vi, err := r.vuln(f.VulnID)
+	if err != nil {
+		return FindingRow{}, err
+	}
+	action, err := r.action(f)
 	if err != nil {
 		return FindingRow{}, err
 	}
@@ -664,7 +671,7 @@ func (r *reader) findingRow(f store.Finding) (FindingRow, error) {
 		ID: f.ID, VulnID: f.VulnID, Summary: vi.vuln.Summary, ProductID: f.ProductID,
 		ProductName: r.byID[f.ProductID].Name, Component: f.Component, Version: f.Version, Running: f.Running,
 		Verdict: f.Verdict, FixedIn: f.FixedIn, CleanIn: f.CleanIn, FixKnown: f.FixKnown, Level: f.Level,
-		Triggers: list(f.Triggers), Signals: vi.signals, Needs: vi.needs, FirstSeen: ts(f.FirstSeen), ResolvedAt: tsPtr(f.ResolvedAt), Muted: muted,
+		Action: action, Triggers: list(f.Triggers), Signals: vi.signals, Needs: vi.needs, FirstSeen: ts(f.FirstSeen), ResolvedAt: tsPtr(f.ResolvedAt), Muted: muted,
 	}, nil
 }
 
@@ -700,7 +707,8 @@ func (r *reader) productFacts(p store.Product) (*productFacts, error) {
 	if pf, ok := r.facts[p.ID]; ok {
 		return pf, nil
 	}
-	pf := &productFacts{scheme: schemeFor(p.Kind), published: map[string]time.Time{}}
+	pf := &productFacts{scheme: patch.Scheme(p.Kind), published: map[string]time.Time{}}
+	pf.fix = patch.Product{Scheme: pf.scheme}
 	var err error
 	if pf.comps, err = r.st.Components(r.ctx, p.ID); err != nil {
 		return nil, err
@@ -748,15 +756,11 @@ func (r *reader) productFacts(p store.Product) (*productFacts, error) {
 		if err != nil {
 			return nil, err
 		}
-		var vs []string
 		for _, rel := range rels {
 			pf.published[rel.Version] = rel.Published
-			if rel.Prerelease || rel.Yanked || vercmp.Prerelease(pf.scheme, rel.Version) {
-				continue
-			}
-			vs = append(vs, rel.Version)
 		}
-		pf.stable, _ = vercmp.Sort(pf.scheme, vs)
+		pf.fix = patch.New(pf.scheme, c.Name, rels)
+		pf.stable = pf.fix.Stable
 		pf.self = c.Name
 		break
 	}
@@ -831,16 +835,29 @@ func (r *reader) productRow(p store.Product, open []store.Finding) (ProductRow, 
 			LatestInLineCheck: targetCheck(counts, inLine), LatestCheck: targetCheck(counts, latest),
 			Reported: pf.reported[rv.Version]})
 	}
-	for _, f := range open {
-		row.Counts.add(f.Level)
+	var (
+		top       *store.Finding
+		topAction string
+	)
+	for i := range open {
+		f := &open[i]
+		if f.ResolvedAt != nil {
+			continue
+		}
+		action := patch.Action(f.Level, pf.fix.Patchable(*f))
+		row.Counts.add(action)
+		if top == nil || cmp.Or(cmp.Compare(patch.ActionRank(action), patch.ActionRank(topAction)),
+			f.FirstSeen.Compare(top.FirstSeen)) > 0 {
+			top, topAction = f, action
+		}
 	}
-	if top := highest(open); top != nil {
+	if top != nil {
 		vi, err := r.vuln(top.VulnID)
 		if err != nil {
 			return ProductRow{}, err
 		}
-		row.Level = top.Level
-		row.Newest = &NewestFinding{VulnID: top.VulnID, Summary: vi.vuln.Summary, Level: top.Level,
+		row.Level = topAction
+		row.Newest = &NewestFinding{VulnID: top.VulnID, Summary: vi.vuln.Summary, Level: topAction,
 			FirstSeen: ts(top.FirstSeen)}
 	}
 	return row, nil
@@ -882,7 +899,7 @@ func (r *reader) componentRows(p store.Product, open []store.Finding) ([]Compone
 		}
 		for _, f := range open {
 			if f.Component == c.Name {
-				row.Counts.add(f.Level)
+				row.Counts.add(patch.Action(f.Level, pf.fix.Patchable(f)))
 			}
 		}
 		out = append(out, row)

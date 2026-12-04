@@ -11,6 +11,7 @@ import (
 
 	"github.com/trick77/ship/kit/logging"
 
+	"github.com/trick77/radar/internal/patch"
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
 	"github.com/trick77/radar/internal/vercmp"
@@ -184,7 +185,7 @@ func backfilled(prod store.Product, t Target, known []store.Release, r source.Re
 			newest = k.Published
 		}
 	}
-	stable := stableVersions(sc, known)
+	stable := patch.Stable(sc, known)
 	if newest.IsZero() || len(stable) == 0 || !r.Published.Before(newest.Add(-backfillAge)) {
 		return false
 	}

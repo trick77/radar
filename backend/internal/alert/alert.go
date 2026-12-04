@@ -16,6 +16,7 @@ import (
 	"github.com/trick77/ship/kit/version"
 	"github.com/trick77/toolkit/notify"
 
+	"github.com/trick77/radar/internal/patch"
 	"github.com/trick77/radar/internal/store"
 )
 
@@ -43,6 +44,16 @@ const (
 	coveredByEarlier   = "covered by an earlier alert at this level"
 	coveredBySibling   = "covered by the alert for another running version"
 	resolvedText       = "resolved before sending"
+	pushedNoFix        = "pushed without a stable fix release"
+	coveredByMute      = "covered by the mute"
+	coveredByThisPlan  = "covered by the alert queued with it"
+)
+
+// Dedup suffixes of a finding's rows besides its triggers: triggerNoFix marks a finding pushed without a stable
+// fix, triggerFixed the push once one is released.
+const (
+	triggerNoFix = "nofix"
+	triggerFixed = "fixed"
 )
 
 // Sender is the part of notify.Channels the alerter uses.
@@ -110,11 +121,15 @@ type planner struct {
 	st    *store.Store
 	now   time.Time
 	vulns map[string]store.Vuln
+	fixes map[string]patch.Product
+	// pushed holds the findings this plan queued a push for.
+	pushed map[int64]bool
 }
 
 // Plan queues the alerts the current findings call for; it sends nothing.
 func (a *Alerter) Plan(ctx context.Context) error {
-	p := &planner{a: a, st: a.o.Store, now: a.o.Now(), vulns: map[string]store.Vuln{}}
+	p := &planner{a: a, st: a.o.Store, now: a.o.Now(), vulns: map[string]store.Vuln{},
+		fixes: map[string]patch.Product{}, pushed: map[int64]bool{}}
 	prods, err := p.st.Products(ctx)
 	if err != nil {
 		return err
@@ -174,8 +189,114 @@ func (a *Alerter) Plan(ctx context.Context) error {
 		if err := p.finding(ctx, prod, f, m, muted, siblings, mutes); err != nil {
 			return err
 		}
+		_, muted = mutes[f.ID]
+		if err := p.fixAppeared(ctx, prod, f, muted); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// fix reads a product's patchability facts through the plan's cache.
+func (p *planner) fix(ctx context.Context, prod store.Product) (patch.Product, error) {
+	if fx, ok := p.fixes[prod.ID]; ok {
+		return fx, nil
+	}
+	fx, err := patch.Load(ctx, p.st, prod)
+	if err == nil {
+		p.fixes[prod.ID] = fx
+	}
+	return fx, err
+}
+
+// noFix reports whether f is a now or soon finding without a stable release to patch to.
+func (p *planner) noFix(ctx context.Context, prod store.Product, f store.Finding) (bool, error) {
+	fx, err := p.fix(ctx, prod)
+	if err != nil {
+		return false, err
+	}
+	return patch.Action(f.Level, fx.Patchable(f)) == patch.ActionNoFix, nil
+}
+
+// input is what a push of f is made of: its vuln, signals and whether it has no stable fix yet.
+func (p *planner) input(ctx context.Context, prod store.Product, f store.Finding) (findingInput, error) {
+	in := findingInput{finding: f, product: prod}
+	var err error
+	if in.vuln, err = p.vuln(ctx, f.VulnID); err != nil {
+		return in, err
+	}
+	if in.signal, err = p.st.Signal(ctx, f.VulnID); err != nil {
+		return in, err
+	}
+	in.noFix, err = p.noFix(ctx, prod, f)
+	return in, err
+}
+
+// push queues a finding's push made of in. A push without a stable fix also stores the covered row with dedup
+// suffix triggerNoFix: it is what makes fixAppeared push once that fix is released.
+func (p *planner) push(ctx context.Context, al *store.Alert, in findingInput) error {
+	queued, err := p.queue(ctx, al)
+	if err != nil || !queued {
+		return err
+	}
+	p.pushed[in.finding.ID] = true
+	if !in.noFix {
+		return nil
+	}
+	return p.covered(ctx, in.finding, triggerNoFix, pushedNoFix)
+}
+
+// fixAppeared pushes a finding that was pushed without a stable fix once a stable release carries it: once (dedup
+// "f<id>:fixed"), with the activity fix-available. A finding never pushed as "no fix yet" (a baseline finding, one
+// pushed with a fix to go to) never gets it. A muted finding, or one pushed in this plan already, records it as
+// covered instead.
+func (p *planner) fixAppeared(ctx context.Context, prod store.Product, f store.Finding, muted bool) error {
+	if f.Level != store.LevelNow && f.Level != store.LevelSoon {
+		return nil
+	}
+	fx, err := p.fix(ctx, prod)
+	if err != nil || !fx.Patchable(f) {
+		return err
+	}
+	rows, err := p.st.AlertsFor(ctx, f.ID)
+	if err != nil {
+		return err
+	}
+	have := map[string]bool{}
+	for _, r := range rows {
+		have[r.Dedup] = true
+	}
+	if !have[findingDedup(f.ID, triggerNoFix)] || have[findingDedup(f.ID, triggerFixed)] {
+		return nil
+	}
+	rel := fx.Release(f)
+	var queued bool
+	switch {
+	case muted:
+		queued, err = p.st.CoverAlert(ctx, &store.Alert{FindingID: f.ID, ProductID: f.ProductID,
+			Dedup: findingDedup(f.ID, triggerFixed), Level: f.Level, Title: coveredByMute, CreatedAt: p.now})
+	case p.pushed[f.ID]:
+		queued, err = p.st.CoverAlert(ctx, &store.Alert{FindingID: f.ID, ProductID: f.ProductID,
+			Dedup: findingDedup(f.ID, triggerFixed), Level: f.Level, Title: coveredByThisPlan, CreatedAt: p.now})
+	default:
+		in, ierr := p.input(ctx, prod, f)
+		if ierr != nil {
+			return ierr
+		}
+		in.released = rel
+		title, body := findingMessage(in, findingLinks(p.a.o.PublicURL, p.a.o.Secret, f))
+		queued, err = p.queue(ctx, &store.Alert{FindingID: f.ID, ProductID: f.ProductID,
+			Dedup: findingDedup(f.ID, triggerFixed), Level: f.Level, Title: title, Body: body, CreatedAt: p.now})
+	}
+	if err != nil || !queued {
+		return err
+	}
+	text := fmt.Sprintf("%s on %s %s can now be patched", f.VulnID, prod.Name, f.Running)
+	if rel != "" {
+		text += ": " + rel
+	}
+	return p.st.AddActivity(ctx, store.Activity{At: p.now, Kind: "fix-available", ProductID: f.ProductID,
+		VulnID: f.VulnID, Text: text})
 }
 
 // vuln reads a vuln through the plan's cache.
@@ -207,18 +328,23 @@ func findingDedup(findingID int64, trigger string) string {
 	return fmt.Sprintf("f%d:%s", findingID, trigger)
 }
 
-// summarised is what a summary says about findings: the counts per level and the `now` findings it lists, and the
-// covered rows of their triggers.
-func (p *planner) summarised(ctx context.Context, fs []store.Finding, title string) (counts levelCounts,
-	listed []listedFinding, cover []store.Alert, err error) {
+// summarised is what a summary says about findings of prod: the counts per action and the `now` findings with a
+// stable fix it lists, and the covered rows of their triggers.
+func (p *planner) summarised(ctx context.Context, prod store.Product, fs []store.Finding, title string) (
+	counts levelCounts, listed []listedFinding, cover []store.Alert, err error) {
+	fx, err := p.fix(ctx, prod)
+	if err != nil {
+		return levelCounts{}, nil, nil, err
+	}
 	for _, f := range fs {
-		counts.add(f.Level)
+		action := patch.Action(f.Level, fx.Patchable(f))
+		counts.add(action)
 		if f.Baseline {
 			for _, t := range f.Triggers {
 				cover = append(cover, p.coveredRow(f, t, title))
 			}
 		}
-		if f.Level != store.LevelNow {
+		if action != store.LevelNow {
 			continue
 		}
 		v, err := p.vuln(ctx, f.VulnID)
@@ -234,7 +360,7 @@ func (p *planner) summarised(ctx context.Context, fs []store.Finding, title stri
 // triggers as covered by it, in one transaction. The dedup key carries the baseline time: a product removed and
 // added again gets a summary of its own.
 func (p *planner) baseline(ctx context.Context, prod store.Product, open []store.Finding) error {
-	counts, listed, cover, err := p.summarised(ctx, open, coveredByBaseline)
+	counts, listed, cover, err := p.summarised(ctx, prod, open, coveredByBaseline)
 	if err != nil {
 		return err
 	}
@@ -269,7 +395,7 @@ func (p *planner) components(ctx context.Context, prod store.Product, compBase m
 			}
 			continue
 		}
-		counts, listed, cover, err := p.summarised(ctx, fs, fmt.Sprintf(coveredByComponent, name))
+		counts, listed, cover, err := p.summarised(ctx, prod, fs, fmt.Sprintf(coveredByComponent, name))
 		if err != nil {
 			return err
 		}
@@ -357,19 +483,17 @@ func (p *planner) finding(ctx context.Context, prod store.Product, f store.Findi
 		}
 		return nil
 	}
-	in := findingInput{finding: f, product: prod}
-	if in.vuln, err = p.vuln(ctx, f.VulnID); err != nil {
-		return err
-	}
-	if in.signal, err = p.st.Signal(ctx, f.VulnID); err != nil {
+	in, err := p.input(ctx, prod, f)
+	if err != nil {
 		return err
 	}
 	if len(rows) > 0 {
 		in.escalated = fresh
 	}
 	title, body := findingMessage(in, findingLinks(p.a.o.PublicURL, p.a.o.Secret, f))
-	if err := p.queue(ctx, &store.Alert{FindingID: f.ID, ProductID: f.ProductID,
-		Dedup: findingDedup(f.ID, fresh[0]), Level: f.Level, Title: title, Body: body, CreatedAt: p.now}); err != nil {
+	if err := p.push(ctx, &store.Alert{FindingID: f.ID, ProductID: f.ProductID,
+		Dedup: findingDedup(f.ID, fresh[0]), Level: f.Level, Title: title, Body: body, CreatedAt: p.now},
+		in); err != nil {
 		return err
 	}
 	for _, t := range fresh[1:] {
@@ -475,7 +599,11 @@ func (p *planner) siblingHistory(ctx context.Context, f store.Finding, siblings 
 // with "Now exploited".
 func (p *planner) escalation(ctx context.Context, prod store.Product, f store.Finding, m store.Mute,
 	fresh, strong []string) error {
-	in := findingInput{finding: f, product: prod, escalated: fresh}
+	in, err := p.input(ctx, prod, f)
+	if err != nil {
+		return err
+	}
+	in.escalated = fresh
 	if len(strong) > 0 {
 		in.escalated = strong
 	}
@@ -484,13 +612,6 @@ func (p *planner) escalation(ctx context.Context, prod store.Product, f store.Fi
 	}
 	if len(in.escalated) == 0 {
 		in.escalated = []string{"level " + f.Level}
-	}
-	var err error
-	if in.vuln, err = p.vuln(ctx, f.VulnID); err != nil {
-		return err
-	}
-	if in.signal, err = p.st.Signal(ctx, f.VulnID); err != nil {
-		return err
 	}
 	l := findingLinks(p.a.o.PublicURL, p.a.o.Secret, f)
 	var title, body, dedup, cover, text string
@@ -506,8 +627,8 @@ func (p *planner) escalation(ctx context.Context, prod store.Product, f store.Fi
 		cover = fmt.Sprintf(coveredByPush, "the escalation")
 		text = escalatedText(f, m)
 	}
-	if err := p.queue(ctx, &store.Alert{FindingID: f.ID, ProductID: f.ProductID, Dedup: dedup, Level: f.Level,
-		Title: title, Body: body, CreatedAt: p.now}); err != nil {
+	if err := p.push(ctx, &store.Alert{FindingID: f.ID, ProductID: f.ProductID, Dedup: dedup, Level: f.Level,
+		Title: title, Body: body, CreatedAt: p.now}, in); err != nil {
 		return err
 	}
 	for _, t := range fresh {
@@ -556,15 +677,12 @@ func exploitedMessage(in findingInput, l links) (title, body string) {
 }
 
 // queue queues a push; without a channel it is stored as covered instead, so a channel configured later does not
-// send a backlog.
-func (p *planner) queue(ctx context.Context, al *store.Alert) error {
-	var err error
+// send a backlog. queued is false when its dedup existed already.
+func (p *planner) queue(ctx context.Context, al *store.Alert) (queued bool, err error) {
 	if p.a.o.Sender == nil {
-		_, err = p.st.CoverAlert(ctx, al)
-	} else {
-		_, err = p.st.QueueAlert(ctx, al)
+		return p.st.CoverAlert(ctx, al)
 	}
-	return err
+	return p.st.QueueAlert(ctx, al)
 }
 
 // Send delivers pending alerts, each on its own: one failing does not hold up the next. At most MaxSends go out per

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/trick77/radar/internal/level"
+	"github.com/trick77/radar/internal/patch"
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
 	"github.com/trick77/radar/internal/vercmp"
@@ -330,14 +331,14 @@ func (r *targetReleases) all(ctx context.Context) ([]store.Release, error) {
 	return r.rels, nil
 }
 
-// stableSorted is stableVersions of the target's releases under sc, the target's scheme.
+// stableSorted is patch.Stable of the target's releases under sc, the target's scheme.
 func (r *targetReleases) stableSorted(ctx context.Context, sc vercmp.Scheme) ([]string, error) {
 	if !r.stableDone {
 		rels, err := r.all(ctx)
 		if err != nil {
 			return nil, err
 		}
-		r.stable, r.stableDone = stableVersions(sc, rels), true
+		r.stable, r.stableDone = patch.Stable(sc, rels), true
 	}
 	return r.stable, nil
 }
@@ -394,16 +395,11 @@ func (p *Poller) latestRelease(ctx context.Context, productID string, t Target) 
 	if err != nil {
 		return "", err
 	}
-	best := ""
-	for _, r := range rows {
-		if r.Prerelease || r.Yanked || vercmp.Prerelease(sc, r.Version) || !vercmp.Valid(sc, r.Version) {
-			continue
-		}
-		if c, err := vercmp.Compare(sc, r.Version, best); best == "" || err == nil && c > 0 {
-			best = r.Version
-		}
+	stable := patch.Stable(sc, rows)
+	if len(stable) == 0 {
+		return "", nil
 	}
-	return best, nil
+	return stable[len(stable)-1], nil
 }
 
 // judgeComponent matches every candidate record of the component's packages against ver. A vuln is affected when
