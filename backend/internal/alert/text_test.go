@@ -136,6 +136,18 @@ func TestFitLines(t *testing.T) {
 	if got := fitLines(strings.Repeat("t", maxText-3), []string{"aaaa", "b"}); got != "…a…" {
 		t.Errorf("overfull = %q", got)
 	}
+	// 100 lines of 19 characters under a 1-character title: 49 fit beside the "…and 51 more" line.
+	var lines []string
+	for i := range 100 {
+		lines = append(lines, fmt.Sprintf("line %014d", i))
+	}
+	got := fitLines("t", lines)
+	if want := strings.Join(lines[:49], "\n") + "\n…and 51 more"; got != want {
+		t.Errorf("overflow = %q, want %q", got, want)
+	}
+	if runes("t")+runes(got) > maxText {
+		t.Errorf("overflow length %d", runes("t")+runes(got))
+	}
 	if got := clip("abc", 0); got != "" {
 		t.Errorf("clip 0 = %q", got)
 	}
