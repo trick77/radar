@@ -17,6 +17,12 @@ import { SeverityChip } from "./SignalChips";
 import { knownCount } from "./Upgrade";
 import { compareVersions } from "./VersionBar";
 
+// hostsOn is the hosts reported running a version, without the dropped ones:
+// silent past the drop age, they no longer count, as in the hub's own count.
+export function hostsOn(hosts: ProductHost[], version: string): ProductHost[] {
+  return hosts.filter((h) => h.version === version && h.state !== "dropped");
+}
+
 export type LineItem =
   | { kind: "row"; row: VersionRow }
   // A gap holds versions equal to same, the version shown right above it;
@@ -329,7 +335,7 @@ function VersionLine({
 }) {
   const ids = row.affected.length + row.unknown.length;
   const cmp = row.running || compareWithRunning(row, running) !== null;
-  const on = row.running ? hosts.filter((h) => h.version === row.version) : [];
+  const on = row.running ? hostsOn(hosts, row.version) : [];
   return (
     <>
       <tr className={row.running ? "row-you" : undefined}>

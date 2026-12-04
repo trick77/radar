@@ -15,14 +15,19 @@ import { Empty, SkeletonRows } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
 import { FindingsTable } from "../components/FindingsTable";
 import { HostLinks } from "../components/HostLinks";
-import { ActionBadge, levelLabel, levels } from "../components/LevelBadge";
+import {
+  ActionBadge,
+  countsKnown,
+  levelLabel,
+  levels,
+} from "../components/LevelBadge";
 import { isNotFound, NotFound } from "../components/NotFound";
 import { ProductIcon } from "../components/ProductIcon";
 import { Count, SupportText } from "../components/Support";
 import { TrendChart } from "../components/TrendChart";
 import { knownText } from "../components/Upgrade";
 import { compareVersions } from "../components/VersionBar";
-import { VersionsTable } from "../components/VersionsTable";
+import { hostsOn, VersionsTable } from "../components/VersionsTable";
 import { useApi } from "../data";
 import { Link, sep, usePageTitle } from "../router";
 
@@ -41,7 +46,7 @@ function Header({ d }: { d: ProductDetail }) {
       </div>
       <div className="phead-side">
         <ActionBadge level={p.level} baselined={p.baselined} />
-        {p.baselined &&
+        {countsKnown(p) &&
           levels.map((lv) => (
             <span key={lv} className="phead-cnt">
               <Count n={p.counts[lv]} level={lv} />
@@ -88,9 +93,9 @@ function RunningTable({
         </thead>
         <tbody>
           {rows.map((r) => {
-            // Only hosts that report the version count; the watchlist's own
-            // row carries no real host count.
-            const on = hosts.filter((h) => h.version === r.version);
+            // Only live hosts that report the version count; the watchlist's
+            // own row carries no real host count.
+            const on = hostsOn(hosts, r.version);
             return (
               <tr key={r.version}>
                 <Cell className="cell-head">
