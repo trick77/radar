@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,7 +42,7 @@ type Sources interface {
 	// Advisories fetches a product's advisories, keyed by source name ("osv", "ghsa", "nvd", "openjdk", "wpvuln").
 	// since zero asks the fast sources (osv, ghsa, openjdk, wpvuln); since set asks NVD for the CVEs modified from
 	// since on (jdk and php only). A source that failed is reported through the returned *SourceErrors, the others
-	// still count.
+	// still count; so is a failed Target.Window version, which fails no source.
 	Advisories(ctx context.Context, p store.Product, comps []Target, since time.Time) (map[string][]source.Advisory, error)
 	// Releases lists the published versions of one component; nil, nil when no release source serves it.
 	Releases(ctx context.Context, p store.Product, t Target) ([]source.Release, error)
@@ -65,21 +66,26 @@ type Target struct {
 	Packages  []source.PackageRef
 	// Running lists the product's running versions, for sources asked per version (WPVulnerability core).
 	Running []string
+	// Window lists further versions of the self component asked per version (WPVulnerability core, the checked
+	// versions around the running ones); a failure there is reported in SourceErrors.Window, not as a source failure.
+	Window []string
 }
 
-// SourceErrors carries per-source failures of one Advisories call.
-type SourceErrors struct{ Errs map[string]error }
+// SourceErrors carries per-source failures of one Advisories call, and the Target.Window versions whose fetch
+// failed.
+type SourceErrors struct {
+	Errs   map[string]error
+	Window map[string]error
+}
 
-// Error lists the failed sources with their errors, by source name.
+// Error lists the failed sources with their errors, by source name, then the failed window versions.
 func (e *SourceErrors) Error() string {
-	names := make([]string, 0, len(e.Errs))
-	for n := range e.Errs {
-		names = append(names, n)
-	}
-	slices.Sort(names)
-	parts := make([]string, 0, len(names))
-	for _, n := range names {
+	parts := make([]string, 0, len(e.Errs)+len(e.Window))
+	for _, n := range slices.Sorted(maps.Keys(e.Errs)) {
 		parts = append(parts, n+": "+e.Errs[n].Error())
+	}
+	for _, v := range slices.Sorted(maps.Keys(e.Window)) {
+		parts = append(parts, SrcWPVuln+" "+v+": "+e.Window[v].Error())
 	}
 	return strings.Join(parts, "; ")
 }
@@ -269,8 +275,9 @@ func (s *realSources) remember(productID string, pkg source.PackageRef) {
 
 // collector gathers one Advisories call's answers and failures.
 type collector struct {
-	out  map[string][]source.Advisory
-	errs map[string]error
+	out    map[string][]source.Advisory
+	errs   map[string]error
+	window map[string]error
 }
 
 func (c *collector) add(src string, as []source.Advisory, err error) {
@@ -283,15 +290,15 @@ func (c *collector) add(src string, as []source.Advisory, err error) {
 }
 
 func (c *collector) result() (map[string][]source.Advisory, error) {
-	if len(c.errs) > 0 {
-		return c.out, &SourceErrors{Errs: c.errs}
+	if len(c.errs) > 0 || len(c.window) > 0 {
+		return c.out, &SourceErrors{Errs: c.errs, Window: c.window}
 	}
 	return c.out, nil
 }
 
 // Advisories implements Sources.
 func (s *realSources) Advisories(ctx context.Context, p store.Product, comps []Target, since time.Time) (map[string][]source.Advisory, error) {
-	c := &collector{out: map[string][]source.Advisory{}, errs: map[string]error{}}
+	c := &collector{out: map[string][]source.Advisory{}, errs: map[string]error{}, window: map[string]error{}}
 	self, selfPkg, hasSelf := selfTarget(comps)
 	if hasSelf {
 		s.remember(p.ID, selfPkg)
@@ -334,6 +341,14 @@ func (s *realSources) Advisories(ctx context.Context, p store.Product, comps []T
 			for _, v := range self.Running {
 				as, err := s.wpvuln.Core(ctx, v)
 				c.add(SrcWPVuln, as, s.scrub(err))
+			}
+			for _, v := range self.Window {
+				as, err := s.wpvuln.Core(ctx, v)
+				if err != nil {
+					c.window[v] = s.scrub(err)
+					continue
+				}
+				c.add(SrcWPVuln, as, nil)
 			}
 		}
 		for _, t := range comps {
