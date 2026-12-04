@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net"
 	"net/http"
@@ -40,15 +41,17 @@ type Runtime struct {
 	socket string
 	hc     *http.Client
 
+	log *slog.Logger // nil: slog.Default(), which the agent's logging setup sets
+
 	mu   sync.Mutex
-	envs map[string]imageEnv // image id → filtered version variables of a successful inspect
+	envs map[string]map[string]string // image id → filtered version variables of a successful inspect
 }
 
-// imageEnv is what one image inspect yielded: the kept variables and how many valid ones the image had before the
-// cap.
-type imageEnv struct {
-	env   map[string]string
-	valid int
+func (r *Runtime) logger() *slog.Logger {
+	if r.log != nil {
+		return r.log
+	}
+	return slog.Default()
 }
 
 // New builds the Runtime for socket. Its one http.Client lives as long as the Runtime: a transport per call would
@@ -63,7 +66,7 @@ func New(socket string) *Runtime {
 		IdleConnTimeout: 30 * time.Second,
 	}
 	return &Runtime{socket: socket, hc: &http.Client{Transport: tr, Timeout: requestTimeout},
-		envs: map[string]imageEnv{}}
+		envs: map[string]map[string]string{}}
 }
 
 // Socket is the socket path as configured.
@@ -92,7 +95,7 @@ type apiImageInspect struct {
 
 // Containers lists the running containers, sorted by name; one without a name is left out, the hub refuses it.
 // The error names the socket and means the socket failed. Warnings are faults that cost only part of the data (an
-// image inspect that failed leaves that image's containers without VersionEnv), one line each.
+// image inspect that failed leaves that image's containers without VersionEnv), one line per image.
 func (r *Runtime) Containers(ctx context.Context) ([]agentwire.Container, []string, error) {
 	var cs []apiContainer
 	if err := r.get(ctx, apiBase+"/containers/json", &cs); err != nil {
@@ -139,7 +142,8 @@ func (r *Runtime) Containers(ctx context.Context) ([]agentwire.Container, []stri
 // addVersionEnv inspects each distinct image of cs once and sets the containers' VersionEnv from the image's
 // configured environment. An image's configuration never changes under its id, so a successful inspect is kept for
 // as long as a listed container uses the image; a failed one leaves its containers without VersionEnv, adds one
-// warning and is retried next collection. An image whose list was cut adds one warning per collection.
+// warning and is retried next collection. An image whose list was cut is logged once, when it is inspected: nothing
+// failed, so it is no warning.
 func (r *Runtime) addVersionEnv(ctx context.Context, cs []agentwire.Container) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -152,7 +156,7 @@ func (r *Runtime) addVersionEnv(ctx context.Context, cs []agentwire.Container) [
 		}
 		first := !used[id]
 		used[id] = true
-		ie, cached := r.envs[id]
+		env, cached := r.envs[id]
 		if !cached {
 			if !first {
 				continue // inspect failed earlier in this collection
@@ -162,16 +166,17 @@ func (r *Runtime) addVersionEnv(ctx context.Context, cs []agentwire.Container) [
 				warnings = append(warnings, fmt.Sprintf("image %s: %v", shortID(id), err))
 				continue
 			}
-			ie.env, ie.valid = versionEnv(ins.Config.Env)
-			r.envs[id] = ie
+			var valid int
+			env, valid = versionEnv(ins.Config.Env)
+			r.envs[id] = env
+			if valid > maxVersionEnv {
+				r.logger().Warn("version variables cut", "socket", r.socket, "image", shortID(id),
+					"found", valid, "reported", maxVersionEnv)
+			}
 		}
-		if first && ie.valid > maxVersionEnv {
-			warnings = append(warnings, fmt.Sprintf("image %s: %d version variables, %d reported", shortID(id),
-				ie.valid, maxVersionEnv))
-		}
-		cs[i].VersionEnv = ie.env
+		cs[i].VersionEnv = env
 	}
-	maps.DeleteFunc(r.envs, func(id string, _ imageEnv) bool { return !used[id] })
+	maps.DeleteFunc(r.envs, func(id string, _ map[string]string) bool { return !used[id] })
 	return warnings
 }
 

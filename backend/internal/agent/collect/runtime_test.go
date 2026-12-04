@@ -1,9 +1,11 @@
 package collect
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net"
 	"net/http"
@@ -300,7 +302,7 @@ func TestContainers_cacheEvicted(t *testing.T) {
 		t.Fatal(err)
 	}
 	rt.mu.Lock()
-	rt.envs["sha256:gone"] = imageEnv{}
+	rt.envs["sha256:gone"] = nil
 	rt.mu.Unlock()
 	if _, _, err := rt.Containers(context.Background()); err != nil {
 		t.Fatal(err)
@@ -312,10 +314,10 @@ func TestContainers_cacheEvicted(t *testing.T) {
 	}
 }
 
-// A cut list is reported once per collection, cached or not.
-func TestContainers_capWarning(t *testing.T) {
+// A cut list is no fault: no warning, one WARN log line when the image is inspected, none from the cache.
+func TestContainers_capLogged(t *testing.T) {
 	var env []string
-	for i := range 18 {
+	for i := range 17 {
 		env = append(env, fmt.Sprintf("P%02d_VERSION=1.0", i))
 	}
 	b, err := json.Marshal(env)
@@ -324,18 +326,21 @@ func TestContainers_capWarning(t *testing.T) {
 	}
 	sock, _ := envAPI(t, string(b))
 	rt := New(sock)
+	var buf bytes.Buffer
+	rt.log = slog.New(slog.NewTextHandler(&buf, nil))
 	for i := range 2 {
 		got, warnings, err := rt.Containers(context.Background())
-		if err != nil {
-			t.Fatal(err)
+		if err != nil || warnings != nil {
+			t.Fatalf("collection %d: %v, warnings %q", i, err, warnings)
 		}
 		if len(got[0].VersionEnv) != 16 {
 			t.Errorf("collection %d: %d variables, want 16", i, len(got[0].VersionEnv))
 		}
-		want := []string{"image 0123456789ab: 18 version variables, 16 reported"}
-		if !reflect.DeepEqual(warnings, want) {
-			t.Errorf("collection %d: warnings = %q, want %q", i, warnings, want)
-		}
+	}
+	out := buf.String()
+	if strings.Count(out, "level=WARN") != 1 || !strings.Contains(out, "image=0123456789ab") ||
+		!strings.Contains(out, "found=17") || !strings.Contains(out, "reported=16") {
+		t.Errorf("log = %q, want one WARN on image 0123456789ab, 17 found, 16 reported", out)
 	}
 }
 
