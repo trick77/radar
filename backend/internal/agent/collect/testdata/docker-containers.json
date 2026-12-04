@@ -1,0 +1,8 @@
+[
+  {"Id": "c2", "Names": ["/web"], "Image": "nginx:1.27", "ImageID": "sha256:aaa", "Labels": {}},
+  {"Id": "c1", "Names": ["/app"], "Image": "ghcr.io/acme/app:2.1", "ImageID": "sha256:bbb",
+   "Labels": {"org.opencontainers.image.version": "2.1.0-container"}},
+  {"Id": "c4", "Names": [], "Image": "busybox", "ImageID": "sha256:ccc", "Labels": null},
+  {"Id": "c5", "Names": ["/"], "Image": "busybox", "ImageID": "sha256:ccc", "Labels": null},
+  {"Id": "c3", "Names": ["/db"], "Image": "sha256:ccc", "ImageID": "sha256:ccc", "Labels": null}
+]

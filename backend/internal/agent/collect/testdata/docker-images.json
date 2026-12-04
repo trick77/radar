@@ -1,0 +1,5 @@
+[
+  {"Id": "sha256:aaa", "RepoDigests": ["nginx@sha256:1111"], "Labels": {"org.opencontainers.image.version": "1.27.3"}},
+  {"Id": "sha256:bbb", "RepoDigests": ["ghcr.io/acme/app@sha256:2222"], "Labels": {"org.opencontainers.image.version": "2.1.0"}},
+  {"Id": "sha256:ccc", "RepoDigests": null, "Labels": null}
+]
