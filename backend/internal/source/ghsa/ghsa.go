@@ -31,7 +31,7 @@ type Client struct {
 
 // Repo returns the published advisories of a repository ("owner/name"), all pages, every entry attributed to pkg
 // whatever package name the advisory itself uses (repos name their packages freely: `php`/`sapi-fpm`,
-// `other`/`WordPress`).
+// `other`/`WordPress`). The one exception is an entry naming another major of pkg's Go module, which is skipped.
 // GET {base}/repos/{repo}/security-advisories?per_page=100&state=published. The endpoint ignores &page=N: it is
 // cursor-paged, so the pages follow the Link header's rel="next" (an after= cursor) until there is none, at most
 // 20 pages.
@@ -132,6 +132,10 @@ type advisory struct {
 	UpdatedAt       *string `json:"updated_at"`
 	WithdrawnAt     *string `json:"withdrawn_at"`
 	Vulnerabilities []struct {
+		Package *struct {
+			Ecosystem string `json:"ecosystem"`
+			Name      string `json:"name"`
+		} `json:"package"`
 		VulnerableVersionRange string  `json:"vulnerable_version_range"`
 		PatchedVersions        *string `json:"patched_versions"`
 	} `json:"vulnerabilities"`
@@ -179,8 +183,12 @@ func convert(raw json.RawMessage, pkg source.PackageRef) (source.Advisory, error
 		Modified:  modified,
 		Severity:  source.ParseSeverity(g.Severity),
 		Withdrawn: g.WithdrawnAt != nil,
-		Affected:  []source.Affected{{Package: pkg, Ranges: affectedRanges(g, pkg)}},
 		Raw:       append(json.RawMessage(nil), raw...),
+	}
+	// An advisory whose every entry names another major of pkg's module carries nothing for pkg: no Affected entry,
+	// so it matches nothing (an entry without ranges would read as "unknown").
+	if ranges, ok := affectedRanges(g, pkg); ok {
+		a.Affected = []source.Affected{{Package: pkg, Ranges: ranges}}
 	}
 	score := g.CVSS
 	if scored(g.CVSSSeverities.V3) {
@@ -204,10 +212,18 @@ func convert(raw json.RawMessage, pkg source.PackageRef) (source.Advisory, error
 // patched_versions as Fixed when that is a single version above the range. A free-text range that does not parse
 // ("5.0.7, 5.1.3, 5.2.4, and 5.3.0") falls back to one open range per patched version (Fixed only), which
 // source.Match reads per release line; with no patched version either the text is skipped.
-func affectedRanges(g advisory, pkg source.PackageRef) []vercmp.Range {
+//
+// An entry naming another major of pkg's Go module (see otherMajor) is skipped: a repository advisory may list
+// "/v7", "/v8" and "/v9" side by side, and the open "/v7" range would otherwise hold every "/v9" release. ok is false
+// when every entry was skipped that way; an advisory without entries stays ok, as before.
+func affectedRanges(g advisory, pkg source.PackageRef) (out []vercmp.Range, ok bool) {
 	scheme, known := vercmp.ForEcosystem(pkg.Ecosystem)
-	var out []vercmp.Range
+	skipped := 0
 	for _, v := range g.Vulnerabilities {
+		if v.Package != nil && otherMajor(pkg, v.Package.Ecosystem, v.Package.Name) {
+			skipped++
+			continue
+		}
 		rs, err := ParseRange(v.VulnerableVersionRange)
 		if err != nil {
 			if v.PatchedVersions != nil {
@@ -230,7 +246,54 @@ func affectedRanges(g advisory, pkg source.PackageRef) []vercmp.Range {
 			out = append(out, r)
 		}
 	}
-	return out
+	return out, skipped == 0 || skipped < len(g.Vulnerabilities)
+}
+
+// otherMajor reports whether an advisory entry's package (ecosystem, name) is a different major of pkg's Go module:
+// pkg and the entry are both Go, the entry's name is a module path of the same family (equal up to the major suffix)
+// and its major differs. A blank or free-text name ("traefik") is no module path of the family and is kept.
+func otherMajor(pkg source.PackageRef, ecosystem, name string) bool {
+	if !strings.EqualFold(pkg.Ecosystem, "go") || !strings.EqualFold(strings.TrimSpace(ecosystem), "go") {
+		return false
+	}
+	base, major := modulePath(pkg.Name)
+	eBase, eMajor := modulePath(name)
+	return base != "" && strings.EqualFold(base, eBase) && major != eMajor
+}
+
+// modulePath splits a Go module path into its family path and major: "/vN" (N >= 2) and gopkg.in's ".vN" are
+// stripped and give N; a path without a suffix is major 1 (0 and 1 need none).
+func modulePath(path string) (base string, major int) {
+	path = strings.TrimSpace(path)
+	if strings.HasPrefix(path, "gopkg.in/") {
+		if i := strings.LastIndex(path, ".v"); i > 0 {
+			if n, ok := majorNumber(path[i+2:]); ok {
+				return path[:i], n
+			}
+		}
+		return path, 1
+	}
+	if i := strings.LastIndex(path, "/v"); i > 0 {
+		if n, ok := majorNumber(path[i+2:]); ok && n >= 2 {
+			return path[:i], n
+		}
+	}
+	return path, 1
+}
+
+// majorNumber parses a major version's digits.
+func majorNumber(s string) (int, bool) {
+	if s == "" || len(s) > 6 {
+		return 0, false
+	}
+	n := 0
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n, true
 }
 
 // patchedAbove reports whether patched can close r: r is not a single exact version, and patched lies above
