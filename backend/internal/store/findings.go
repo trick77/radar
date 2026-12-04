@@ -260,6 +260,51 @@ func (s *Store) SetMute(ctx context.Context, m Mute) error {
 	return err
 }
 
+// openSiblingIDs selects the open findings of the same product, vuln and component as finding ?, other than it:
+// the same vuln at other running versions.
+const openSiblingIDs = `SELECT s.id FROM finding s JOIN finding f ON f.id = ?
+	WHERE s.id != f.id AND s.resolved_at IS NULL AND s.product_id = f.product_id AND s.vuln_id = f.vuln_id
+		AND s.component = f.component`
+
+// OpenSiblings lists the open findings of f's product, vuln and component other than f, oldest first_seen first.
+func (s *Store) OpenSiblings(ctx context.Context, f Finding) ([]Finding, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+findingCols+` FROM finding WHERE id IN (`+openSiblingIDs+`)
+		ORDER BY first_seen, id`, f.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Finding
+	for rows.Next() {
+		sf, err := scanFinding(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sf)
+	}
+	return out, rows.Err()
+}
+
+// SetMuteGroup mutes m's finding and its open siblings (OpenSiblings) alike: one mute per vuln on a component,
+// whichever running versions have it.
+func (s *Store) SetMuteGroup(ctx context.Context, m Mute) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO mute (finding_id, muted_at, level, note)
+		SELECT id, ?, ?, ? FROM finding WHERE id = ? OR id IN (`+openSiblingIDs+`)
+		ON CONFLICT (finding_id) DO UPDATE SET muted_at = excluded.muted_at, level = excluded.level,
+			note = excluded.note`, m.MutedAt.Unix(), m.Level, m.Note, m.FindingID, m.FindingID)
+	return err
+}
+
+// ClearMuteGroup unmutes a finding and its open siblings; n is the number of mutes removed.
+func (s *Store) ClearMuteGroup(ctx context.Context, findingID int64) (n int64, err error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM mute WHERE finding_id = ? OR finding_id IN (`+openSiblingIDs+`)`,
+		findingID, findingID)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // ClearMute unmutes a finding.
 func (s *Store) ClearMute(ctx context.Context, findingID int64) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM mute WHERE finding_id = ?`, findingID)

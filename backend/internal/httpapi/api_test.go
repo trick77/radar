@@ -445,6 +445,83 @@ func TestMute_linkOfReplacedFindingMutesSuccessor(t *testing.T) {
 	}
 }
 
+// sibling saves an open finding of f1's vuln at another running version.
+func (fx *fixture) sibling(t *testing.T, running string) store.Finding {
+	t.Helper()
+	nu := fx.f1
+	nu.ID, nu.Running, nu.Version, nu.FirstSeen = 0, running, running, time.Time{}
+	_, _, err := fx.st.SaveFinding(ctx, &nu)
+	must(t, err)
+	return nu
+}
+
+// Mute and unmute act on every open running version of the vuln.
+func TestMute_actsOnOpenSiblings(t *testing.T) {
+	fx := newFixture(t)
+	b := fx.sibling(t, "1.98.5")
+	c := fx.sibling(t, "1.98.6")
+	path := "/api/v1/mute/" + alert.Token(secret, fx.f1.ID)
+	if rec := fx.do(http.MethodPost, path, map[string]string{"action": "mute", "note": "n"}); rec.Code != http.StatusOK {
+		t.Fatalf("mute = %d %s", rec.Code, rec.Body.String())
+	}
+	ms, err := fx.st.Mutes(ctx)
+	must(t, err)
+	for _, id := range []int64{fx.f1.ID, b.ID, c.ID} {
+		if m, ok := ms[id]; !ok || m.Note != "n" || m.Level != store.LevelNow {
+			t.Errorf("mute of %d = %+v %v", id, m, ok)
+		}
+	}
+	if rec := fx.do(http.MethodPost, path, map[string]string{"action": "unmute"}); rec.Code != http.StatusOK {
+		t.Fatalf("unmute = %d", rec.Code)
+	}
+	if ms, _ := fx.st.Mutes(ctx); len(ms) != 0 {
+		t.Errorf("mutes after unmute = %v", ms)
+	}
+	if acts, _ := fx.st.RecentActivity(ctx, 1); len(acts) != 1 || acts[0].Kind != "unmuted" {
+		t.Errorf("activity = %+v", acts)
+	}
+}
+
+// After a rolling upgrade the link of the resolved version acts on the open one; with none open, on the resolved one.
+func TestMute_linkOfResolvedFindingActsOnOpenSibling(t *testing.T) {
+	fx := newFixture(t)
+	b := fx.sibling(t, "1.98.5")
+	must(t, fx.st.ResolveFinding(ctx, fx.f1.ID, now))
+	path := "/api/v1/mute/" + alert.Token(secret, fx.f1.ID)
+
+	var st MuteState
+	fx.getJSON(t, path, &st)
+	if st.Finding.ID != b.ID || st.Muted {
+		t.Errorf("GET = %+v, want the open sibling %d", st, b.ID)
+	}
+	rec := fx.do(http.MethodPost, path, map[string]string{"action": "mute"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("mute = %d %s", rec.Code, rec.Body.String())
+	}
+	decode(t, rec, &st)
+	if !st.Muted || st.Finding.ID != b.ID {
+		t.Errorf("POST = %+v", st)
+	}
+	if _, ok, _ := fx.st.Mute(ctx, b.ID); !ok {
+		t.Error("open sibling not muted")
+	}
+	if _, ok, _ := fx.st.Mute(ctx, fx.f1.ID); ok {
+		t.Error("resolved finding muted")
+	}
+
+	must(t, fx.st.ResolveFinding(ctx, b.ID, now))
+	fx.getJSON(t, path, &st)
+	if st.Finding.ID != fx.f1.ID {
+		t.Errorf("GET = %+v, want the resolved finding %d", st, fx.f1.ID)
+	}
+	if rec := fx.do(http.MethodPost, path, map[string]string{"action": "mute"}); rec.Code != http.StatusOK {
+		t.Fatalf("mute = %d %s", rec.Code, rec.Body.String())
+	}
+	if _, ok, _ := fx.st.Mute(ctx, fx.f1.ID); !ok {
+		t.Error("resolved finding not muted")
+	}
+}
+
 func TestMute_refusals(t *testing.T) {
 	fx := newFixture(t)
 	good := "/api/v1/mute/" + alert.Token(secret, fx.f1.ID)
@@ -481,7 +558,7 @@ func TestRoutes_storeFailureIs500(t *testing.T) {
 	token := alert.Token(secret, fx.f1.ID)
 	must(t, fx.st.Close())
 	for _, path := range []string{"/api/v1/overview", "/api/v1/findings", "/api/v1/products/boot",
-		"/api/v1/vulns/CVE-2026-1111", "/api/v1/mute/" + token} {
+		"/api/v1/vulns/CVE-2026-1111", "/api/v1/mute/" + token, "/api/v1/hosts", "/api/v1/hosts/web1"} {
 		wantError(t, fx.do(http.MethodGet, path, nil), http.StatusInternalServerError, "internal error")
 	}
 	wantError(t, fx.do(http.MethodPost, "/api/v1/mute/"+token, map[string]string{"action": "mute"}),
@@ -571,5 +648,26 @@ func TestVuln_watchedPackagesAndNoCoveredAlerts(t *testing.T) {
 	}
 	if alerts != 1 {
 		t.Errorf("alert events = %d, want only the pushed one: %+v", alerts, v.Timeline)
+	}
+}
+
+func TestOverview_watchlistVersionReportedByAgent(t *testing.T) {
+	fx := newFixture(t)
+	other, err := fx.st.AddHost(ctx, "web2", []byte("other-hash"), now)
+	must(t, err)
+	must(t, fx.inv.Ingest(ctx, fx.host, reportOf("1.98.4")))
+	must(t, fx.inv.Ingest(ctx, other, reportOf("1.98.4")))
+
+	var ov Overview
+	fx.getJSON(t, "/api/v1/overview", &ov)
+	lite := ov.Products[0]
+	if len(lite.Running) != 1 || lite.Running[0].Version != "1.98.4" || lite.Running[0].Hosts != 2 ||
+		lite.Running[0].Since != "2026-10-01T00:00:00Z" || !lite.Running[0].Reported {
+		t.Errorf("litellm running = %+v, want the agent's 2 hosts, the watchlist's earlier since, reported",
+			lite.Running)
+	}
+	// A version only the watchlist lists keeps its host and is not reported.
+	if boot := ov.Products[1]; len(boot.Running) != 1 || boot.Running[0].Hosts != 1 || boot.Running[0].Reported {
+		t.Errorf("boot running = %+v", boot.Running)
 	}
 }

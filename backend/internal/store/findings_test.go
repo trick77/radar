@@ -185,6 +185,64 @@ func TestMute(t *testing.T) {
 	}
 }
 
+func TestMuteGroup(t *testing.T) {
+	s := open(t)
+	ctx := t.Context()
+	addProduct(t, s, "p")
+	v, _ := upsert(t, s, source.Advisory{Source: "nvd", ID: "CVE-2026-1"}, t0)
+	save := func(component, running string, seen time.Time) Finding {
+		f := Finding{VulnID: v, ProductID: "p", Component: component, Running: running, Version: running,
+			Verdict: VerdictAffected, Level: LevelSoon, FirstSeen: seen, LastSeen: seen}
+		if _, _, err := s.SaveFinding(ctx, &f); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	a := save("c", "1", t0.Add(time.Hour))
+	b := save("c", "2", t0)
+	c := save("c", "3", t0.Add(2*time.Hour))
+	other := save("d", "1", t0)
+	gone := save("c", "4", t0)
+	if err := s.ResolveFinding(ctx, gone.ID, t0); err != nil {
+		t.Fatal(err)
+	}
+	sibs, err := s.OpenSiblings(ctx, a)
+	if err != nil || len(sibs) != 2 || sibs[0].ID != b.ID || sibs[1].ID != c.ID {
+		t.Fatalf("siblings = %+v, %v", sibs, err)
+	}
+	m := Mute{FindingID: a.ID, MutedAt: t0, Level: LevelSoon, Note: "n"}
+	if err := s.SetMuteGroup(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	ms, err := s.Mutes(ctx)
+	if err != nil || len(ms) != 3 {
+		t.Fatalf("mutes = %v, %v", ms, err)
+	}
+	for _, id := range []int64{a.ID, b.ID, c.ID} {
+		want := m
+		want.FindingID = id
+		if ms[id] != want {
+			t.Errorf("mute of %d = %+v", id, ms[id])
+		}
+	}
+	if err := s.SetMute(ctx, Mute{FindingID: other.ID, MutedAt: t0, Level: LevelSoon}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.ClearMuteGroup(ctx, b.ID); err != nil || n != 3 {
+		t.Errorf("cleared = %d, %v", n, err)
+	}
+	if ms, _ := s.Mutes(ctx); len(ms) != 1 || ms[other.ID].Level != LevelSoon {
+		t.Errorf("mutes after clear = %v", ms)
+	}
+	// A missing finding mutes nothing.
+	if err := s.SetMuteGroup(ctx, Mute{FindingID: 999, MutedAt: t0, Level: LevelNow}); err != nil {
+		t.Errorf("mute of a missing finding = %v", err)
+	}
+	if ms, _ := s.Mutes(ctx); len(ms) != 1 {
+		t.Errorf("mute of a missing finding stored: %v", ms)
+	}
+}
+
 func TestSnapshots(t *testing.T) {
 	s := open(t)
 	ctx := t.Context()

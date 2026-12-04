@@ -41,6 +41,7 @@ const (
 	coveredByComponent = "covered by the summary for %s"
 	coveredByPush      = "covered by the alert for %s"
 	coveredByEarlier   = "covered by an earlier alert at this level"
+	coveredBySibling   = "covered by the alert for another running version"
 	resolvedText       = "resolved before sending"
 )
 
@@ -147,6 +148,14 @@ func (a *Alerter) Plan(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// Open findings of one vuln on one component of a product, one per running version: a vuln told for one version
+	// is not pushed again for another (second host, rolling upgrade).
+	type siblingKey struct{ product, vuln, component string }
+	same := map[siblingKey][]store.Finding{}
+	for _, f := range open {
+		k := siblingKey{f.ProductID, f.VulnID, f.Component}
+		same[k] = append(same[k], f)
+	}
 	for _, f := range open {
 		prod, ok := baselined[f.ProductID]
 		if !ok {
@@ -156,7 +165,13 @@ func (a *Alerter) Plan(ctx context.Context) error {
 			continue // a component added later still waits for its first complete scan, and then its summary
 		}
 		m, muted := mutes[f.ID]
-		if err := p.finding(ctx, prod, f, m, muted); err != nil {
+		var siblings []store.Finding
+		for _, s := range same[siblingKey{f.ProductID, f.VulnID, f.Component}] {
+			if s.ID != f.ID {
+				siblings = append(siblings, s)
+			}
+		}
+		if err := p.finding(ctx, prod, f, m, muted, siblings, mutes); err != nil {
 			return err
 		}
 	}
@@ -267,8 +282,12 @@ func (p *planner) components(ctx context.Context, prod store.Product, compBase m
 	return nil
 }
 
-// finding queues the push an open finding of a baselined product calls for, if any.
-func (p *planner) finding(ctx context.Context, prod store.Product, f store.Finding, m store.Mute, muted bool) error {
+// finding queues the push an open finding of a baselined product calls for, if any. siblings are the other open
+// findings of the same vuln on the same component of the product (other running versions): what was told for them
+// counts as told for f, and a sibling's mute covering f's level is copied to f. mutes is kept current as mutes are
+// copied and cleared.
+func (p *planner) finding(ctx context.Context, prod store.Product, f store.Finding, m store.Mute, muted bool,
+	siblings []store.Finding, mutes map[int64]store.Mute) error {
 	if f.Level != store.LevelNow && f.Level != store.LevelSoon {
 		return nil
 	}
@@ -276,38 +295,57 @@ func (p *planner) finding(ctx context.Context, prod store.Product, f store.Findi
 	if err != nil {
 		return err
 	}
+	if !muted && len(rows) == 0 {
+		// A version that just appeared joins its siblings' mute; copied, not just honoured, so the mute outlives the
+		// sibling's version (a resolve deletes its mute). Mutes are set and cleared for the whole group, so a
+		// sibling never holds a mute the user lifted.
+		if sm, ok := siblingMute(f, siblings, mutes); ok {
+			sm.FindingID = f.ID
+			if err := p.st.SetMute(ctx, sm); err != nil {
+				return err
+			}
+			mutes[f.ID] = sm
+			return nil
+		}
+	}
 	have := map[string]bool{}
 	topRank := 0
 	for _, r := range rows {
 		have[r.Dedup] = true
 		topRank = max(topRank, store.LevelRank(r.Level))
 	}
-	var fresh []string
-	for _, t := range f.Triggers {
-		if !have[findingDedup(f.ID, t)] && !slices.Contains(fresh, t) {
-			fresh = append(fresh, t)
-		}
+	told, sibTop, sibRows, err := p.siblingHistory(ctx, f, siblings)
+	if err != nil {
+		return err
 	}
-	slices.SortStableFunc(fresh, func(x, y string) int { return triggerRank(x) - triggerRank(y) })
 	if muted {
-		if store.LevelRank(f.Level) > store.LevelRank(m.Level) {
-			return p.escalation(ctx, prod, f, m, fresh, nil)
+		fresh := freshTriggers(f, have)
+		unmuted, err := p.mutedFinding(ctx, prod, f, m, fresh, told, sibTop)
+		if err != nil || !unmuted {
+			return err
 		}
-		var strong []string
-		for _, t := range fresh {
-			if strongTriggers[t] {
-				strong = append(strong, t)
-			}
+		delete(mutes, f.ID) // unmute cleared the whole group
+		for _, s := range siblings {
+			delete(mutes, s.ID)
 		}
-		if len(strong) == 0 {
-			return nil
-		}
-		return p.escalation(ctx, prod, f, m, fresh, strong)
+		return nil
 	}
+	topRank = max(topRank, sibTop)
+	for _, t := range f.Triggers {
+		d := findingDedup(f.ID, t)
+		if !told[t] || have[d] {
+			continue
+		}
+		if err := p.covered(ctx, f, t, coveredBySibling); err != nil {
+			return err
+		}
+		have[d] = true
+	}
+	fresh := freshTriggers(f, have)
 	if len(fresh) == 0 {
 		return nil
 	}
-	push := len(rows) == 0 || store.LevelRank(f.Level) > topRank
+	push := (len(rows) == 0 && !sibRows) || store.LevelRank(f.Level) > topRank
 	for _, t := range fresh {
 		push = push || strongTriggers[t]
 	}
@@ -342,8 +380,96 @@ func (p *planner) finding(ctx context.Context, prod store.Product, f store.Findi
 	return nil
 }
 
-// escalation pushes a muted finding, then unmutes it, the fresh triggers covered by the push. strong nil = its level
-// rose above its mute: one push in any case, also when every current trigger was told before (dedup
+// freshTriggers are f's triggers without a row in have, strongest first.
+func freshTriggers(f store.Finding, have map[string]bool) []string {
+	var fresh []string
+	for _, t := range f.Triggers {
+		if !have[findingDedup(f.ID, t)] && !slices.Contains(fresh, t) {
+			fresh = append(fresh, t)
+		}
+	}
+	slices.SortStableFunc(fresh, func(x, y string) int { return triggerRank(x) - triggerRank(y) })
+	return fresh
+}
+
+// siblingMute is the highest sibling mute at or above f's level, if any.
+func siblingMute(f store.Finding, siblings []store.Finding, mutes map[int64]store.Mute) (store.Mute, bool) {
+	var (
+		best  store.Mute
+		found bool
+	)
+	for _, s := range siblings {
+		sm, ok := mutes[s.ID]
+		if !ok || store.LevelRank(f.Level) > store.LevelRank(sm.Level) {
+			continue
+		}
+		if !found || store.LevelRank(sm.Level) > store.LevelRank(best.Level) {
+			best, found = sm, true
+		}
+	}
+	return best, found
+}
+
+// mutedFinding handles a muted finding and reports whether it unmuted it (and with it its siblings). A level above
+// the mute lifts it: a sibling that already has a real push at f's level or above told this rise, so unless f has a
+// strong fresh trigger no sibling told, f is unmuted without a push and its fresh triggers are covered by the
+// sibling; otherwise it escalates. At or below the mute level, a fresh strong trigger (kev, exploit) no sibling told
+// lifts it with one "Now exploited" push; one a sibling told was already pushed for the group, so f stays muted.
+// Either way the outcome does not depend on which sibling the plan reaches first: the first one pushes and clears the
+// group's mute, the others are no longer muted and see its rows.
+func (p *planner) mutedFinding(ctx context.Context, prod store.Product, f store.Finding, m store.Mute,
+	fresh []string, told map[string]bool, sibTop int) (bool, error) {
+	var strong []string
+	for _, t := range fresh {
+		if strongTriggers[t] && !told[t] {
+			strong = append(strong, t)
+		}
+	}
+	if store.LevelRank(f.Level) <= store.LevelRank(m.Level) {
+		if len(strong) == 0 {
+			return false, nil
+		}
+		return true, p.escalation(ctx, prod, f, m, fresh, strong)
+	}
+	if sibTop < store.LevelRank(f.Level) || len(strong) > 0 {
+		return true, p.escalation(ctx, prod, f, m, fresh, nil)
+	}
+	for _, t := range fresh {
+		if err := p.covered(ctx, f, t, coveredBySibling); err != nil {
+			return false, err
+		}
+	}
+	return true, p.unmute(ctx, f, escalatedText(f, m))
+}
+
+// siblingHistory is what the alert rows of f's siblings told: the triggers of f told for a sibling (sent or covered),
+// the highest level of any real sibling push (a row with a message, sent or pending: covered rows only record what a
+// summary or another finding's push told, so they do not count as "pushed at this level"), and whether a sibling has
+// rows at all.
+func (p *planner) siblingHistory(ctx context.Context, f store.Finding, siblings []store.Finding) (
+	told map[string]bool, top int, hasRows bool, err error) {
+	told = map[string]bool{}
+	for _, s := range siblings {
+		rows, err := p.st.AlertsFor(ctx, s.ID)
+		if err != nil {
+			return nil, 0, false, err
+		}
+		prefix := findingDedup(s.ID, "")
+		for _, r := range rows {
+			hasRows = true
+			if r.Body != "" { // a real push, sent or pending; a covered row was never pushed for this sibling
+				top = max(top, store.LevelRank(r.Level))
+			}
+			if t, ok := strings.CutPrefix(r.Dedup, prefix); ok && slices.Contains(f.Triggers, t) {
+				told[t] = true
+			}
+		}
+	}
+	return told, top, hasRows, nil
+}
+
+// escalation pushes a muted finding, then unmutes it and its siblings, the fresh triggers covered by the push. strong
+// nil = its level rose above its mute: one push in any case, also when every current trigger was told before (dedup
 // "f<id>:escalated:<level>:<unix of the mute>"), its body starting with "Escalated". strong set = the fresh strong
 // triggers of a finding at or below its mute level: the push is the dedup row of the first of them, its body starting
 // with "Now exploited".
@@ -378,8 +504,7 @@ func (p *planner) escalation(ctx context.Context, prod store.Product, f store.Fi
 		title, body = findingMessage(in, l)
 		dedup = fmt.Sprintf("f%d:escalated:%s:%d", f.ID, f.Level, m.MutedAt.Unix())
 		cover = fmt.Sprintf(coveredByPush, "the escalation")
-		text = fmt.Sprintf("%s on %s %s escalated from %s to %s: unmuted", f.VulnID, f.Component, f.Version,
-			m.Level, f.Level)
+		text = escalatedText(f, m)
 	}
 	if err := p.queue(ctx, &store.Alert{FindingID: f.ID, ProductID: f.ProductID, Dedup: dedup, Level: f.Level,
 		Title: title, Body: body, CreatedAt: p.now}); err != nil {
@@ -393,7 +518,18 @@ func (p *planner) escalation(ctx context.Context, prod store.Product, f store.Fi
 			return err
 		}
 	}
-	if err := p.st.ClearMute(ctx, f.ID); err != nil {
+	return p.unmute(ctx, f, text)
+}
+
+// escalatedText is the "unmuted" activity text of a finding whose level rose above its mute m.
+func escalatedText(f store.Finding, m store.Mute) string {
+	return fmt.Sprintf("%s on %s %s escalated from %s to %s: unmuted", f.VulnID, f.Component, f.Version,
+		m.Level, f.Level)
+}
+
+// unmute clears the mute of a finding and of its open siblings, and records the "unmuted" activity text.
+func (p *planner) unmute(ctx context.Context, f store.Finding, text string) error {
+	if _, err := p.st.ClearMuteGroup(ctx, f.ID); err != nil {
 		return err
 	}
 	return p.st.AddActivity(ctx, store.Activity{At: p.now, Kind: "unmuted", ProductID: f.ProductID,
@@ -433,7 +569,8 @@ func (p *planner) queue(ctx context.Context, al *store.Alert) error {
 
 // Send delivers pending alerts, each on its own: one failing does not hold up the next. At most MaxSends go out per
 // call. An alert tried before waits retryAfter its last attempt; one older than MaxAge is given up, also without a
-// Sender (a backlog from before a channel was configured never goes out). Without a Sender nothing is sent.
+// Sender (a backlog from before a channel was configured never goes out). Without a Sender nothing is sent. An alert
+// whose finding resolved is given up, unless another running version still has the vuln open.
 func (a *Alerter) Send(ctx context.Context) error {
 	st := a.o.Store
 	pending, err := st.PendingAlerts(ctx)
@@ -452,7 +589,14 @@ func (a *Alerter) Send(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			if !ok || f.ResolvedAt != nil {
+			live := ok && f.ResolvedAt == nil
+			if ok && !live {
+				// Another running version still has the vuln: the alert covered it, so it still holds.
+				if live, err = openSibling(ctx, st, f); err != nil {
+					return err
+				}
+			}
+			if !live {
 				if err := st.GiveUpAlert(ctx, al.ID, resolvedText, now); err != nil {
 					return err
 				}
@@ -478,6 +622,17 @@ func (a *Alerter) Send(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// openSibling reports whether another open finding of f's product, vuln and component exists.
+func openSibling(ctx context.Context, st *store.Store, f store.Finding) (bool, error) {
+	open, err := st.Findings(ctx, store.FindingQuery{ProductID: f.ProductID, VulnID: f.VulnID})
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(open, func(o store.Finding) bool {
+		return o.ID != f.ID && o.Component == f.Component
+	}), nil
 }
 
 // sendOne sends one alert and records how it went; the error is the store's, never the channel's.
