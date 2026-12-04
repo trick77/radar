@@ -295,3 +295,39 @@ func TestMapper_TagRule(t *testing.T) {
 		t.Error("rule for an unknown product")
 	}
 }
+
+// The digest worker serves the primary product only: a secondary never asks the registry, and a hit leaves it alone.
+func TestResolve_ignoresSecondaries(t *testing.T) {
+	wl := watch.Watchlist{Products: []watch.Product{
+		{ID: "wordpress", Name: "WordPress", Kind: watch.KindWordPress, Images: []string{"**/wordpress"}},
+		{ID: "php", Name: "PHP", Kind: watch.KindPHP, VersionEnv: "PHP_VERSION", Images: []string{"**/wordpress"}},
+	}}
+	e := newSvcEnv(t, wl)
+	r := &fakeResolver{version: "7.1.5"}
+	e.svc.o.Resolver = r
+	h := e.host(t, "web1")
+	tagged := latest("tagged", "wordpress:7.1.4", "wordpress")
+	tagged.VersionEnv = map[string]string{"PHP_VERSION": "8.3.36"}
+	floating := latest("floating", "wordpress:latest", "wordpress")
+	floating.VersionEnv = map[string]string{"PHP_VERSION": "8.3.37"}
+	e.ingest(t, h, report([]agentwire.Container{tagged, floating}, nil))
+
+	pending, err := e.svc.pendingDigests(ctx)
+	if err != nil || len(pending) != 1 || pending[0] != (pendingDigest{"docker.io/library/wordpress", digest, "wordpress"}) {
+		t.Fatalf("pending = %+v, %v; want the floating container's primary only", pending, err)
+	}
+	e.svc.resolvePass(ctx)
+	if r.count() != 1 {
+		t.Fatalf("calls = %+v", r.calls)
+	}
+	for _, im := range e.images(t) {
+		wantPHP := map[string]string{"tagged": "8.3.36", "floating": "8.3.37"}[im.Container]
+		if len(im.Extra) != 1 || im.Extra[0].ProductID != "php" || im.Extra[0].Version != wantPHP ||
+			im.Extra[0].VersionSource != SourceEnv {
+			t.Errorf("%s: extra = %+v", im.Container, im.Extra)
+		}
+		if im.Container == "floating" && (im.Version != "7.1.5" || im.VersionSource != SourceDigest) {
+			t.Errorf("floating = %+v, want the digest's version", im)
+		}
+	}
+}

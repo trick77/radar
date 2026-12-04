@@ -300,7 +300,8 @@ func (s *Service) mapReport(rep agentwire.Report, stored map[[2]string]store.Hos
 		}
 		out.Images = append(out.Images, store.HostImage{Socket: c.Socket, Container: c.Name, Runtime: c.Runtime,
 			Image: c.Image, Digest: repoDigest(c.RepoDigests, matched), ImageID: c.ImageID, VersionLabel: c.VersionLabel,
-			ProductID: a.ProductID, Version: a.Version, VersionEnv: env, VersionSource: a.Source})
+			ProductID: a.ProductID, Version: a.Version, VersionEnv: env, VersionSource: a.Source,
+			Extra: extra(s.o.Mapper.Also(c.Image, c.RepoDigests, c.VersionLabel, env))})
 	}
 	seenP := map[[2]string]bool{}
 	for i, p := range rep.Packages {
@@ -318,6 +319,31 @@ func (s *Service) mapReport(rep agentwire.Report, stored map[[2]string]store.Hos
 	}
 	out.CollectError = collectError(rep.Errors, sk)
 	return out
+}
+
+// extra is the stored shape of an image's secondary assignments (Mapper.Also); nil when none.
+func extra(as []Assignment) []store.HostImageProduct {
+	if len(as) == 0 {
+		return nil
+	}
+	out := make([]store.HostImageProduct, len(as))
+	for i, a := range as {
+		out[i] = store.HostImageProduct{ProductID: a.ProductID, Version: a.Version, VersionSource: a.Source}
+	}
+	return out
+}
+
+// sameExtra reports whether two secondary sets are equal, whatever their order.
+func sameExtra(a, b []store.HostImageProduct) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for _, x := range a {
+		if !slices.Contains(b, x) {
+			return false
+		}
+	}
+	return true
 }
 
 // packageProduct is the product a package belongs to; "" also when its version is not valid for the ecosystem, as
@@ -344,6 +370,11 @@ func (s *Service) firstVersion(ctx context.Context, r store.HostReport) (bool, e
 	for _, im := range r.Images {
 		if first, err := check(im.ProductID, im.Version); first || err != nil {
 			return first, err
+		}
+		for _, x := range im.Extra {
+			if first, err := check(x.ProductID, x.Version); first || err != nil {
+				return first, err
+			}
 		}
 	}
 	for _, p := range r.Packages {
@@ -437,13 +468,20 @@ func (s *Service) Remap(ctx context.Context) error {
 				a.Version, a.Source = v, SourceDigest
 			}
 		}
-		if a.ProductID == im.ProductID && a.Version == im.Version && a.Source == im.VersionSource {
+		also := extra(s.o.Mapper.Also(im.Image, nil, im.VersionLabel, im.VersionEnv))
+		if a.ProductID == im.ProductID && a.Version == im.Version && a.Source == im.VersionSource &&
+			sameExtra(also, im.Extra) {
 			continue
 		}
-		im.ProductID, im.Version, im.VersionSource = a.ProductID, a.Version, a.Source
+		im.ProductID, im.Version, im.VersionSource, im.Extra = a.ProductID, a.Version, a.Source, also
 		reImages = append(reImages, im)
 		if err := first(a.ProductID, a.Version); err != nil {
 			return err
+		}
+		for _, x := range also {
+			if err := first(x.ProductID, x.Version); err != nil {
+				return err
+			}
 		}
 	}
 	for _, p := range pkgs {

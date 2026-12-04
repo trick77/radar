@@ -117,6 +117,19 @@ type HostImage struct {
 	VersionSource string
 	// LastSeen is the last report that listed the container.
 	LastSeen time.Time
+	// Extra are the further products the container feeds (HostImageProduct), by product id; nil when none.
+	Extra []HostImageProduct
+}
+
+// HostImageProduct is a further product a container feeds besides its primary one on host_image: a product naming a
+// version variable that shares the image's pattern takes its version from that variable. Only rows with a version.
+//
+// Table: host_image_product
+type HostImageProduct struct {
+	ProductID string
+	Version   string
+	// VersionSource is where Version came from: "env".
+	VersionSource string
 }
 
 // HostPackage is a package a host's agent saw installed.

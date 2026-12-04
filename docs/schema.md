@@ -2,7 +2,7 @@
 
 # Database schema
 
-25 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+26 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## activity
 
@@ -263,11 +263,35 @@ Foreign keys:
 
 Indexes:
 
-- `host_image_product` (`product_id`) where `product_id IS NOT NULL`
+- `host_image_product_id` (`product_id`) where `product_id IS NOT NULL`
 
 Checks:
 
 - `CHECK (runtime IN ('docker','podman'))`
+
+## host_image_product
+
+Go types:
+
+- `store.HostImageProduct` (internal/store): HostImageProduct is a further product a container feeds besides its primary one on host_image: a product naming a version variable that shares the image's pattern takes its version from that variable. Only rows with a version.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `host_id` | INTEGER | no |  | 1 |
+| `socket` | TEXT | no |  | 2 |
+| `container` | TEXT | no |  | 3 |
+| `product_id` | TEXT | no |  | 4 |
+| `version` | TEXT | no |  |  |
+| `version_source` | TEXT | no |  |  |
+
+Foreign keys:
+
+- `host_id`, `socket`, `container` → `host_image` (`host_id`, `socket`, `container`), on delete CASCADE
+- `product_id` → `product` (`id`), on delete CASCADE
+
+Indexes:
+
+- `host_image_product_product` (`product_id`)
 
 ## host_package
 
@@ -661,6 +685,14 @@ erDiagram
         TEXT version_env
         TEXT version_source
     }
+    host_image_product {
+        INTEGER host_id PK, FK
+        TEXT socket PK, FK
+        TEXT container PK, FK
+        TEXT product_id PK, FK
+        TEXT version
+        TEXT version_source
+    }
     host_package {
         INTEGER host_id PK, FK
         TEXT ecosystem PK
@@ -803,6 +835,8 @@ erDiagram
     finding }o--|| vuln : "vuln_id"
     host_image }o--o| product : "product_id"
     host_image }o--|| host : "host_id"
+    host_image_product }o--|| host_image : "host_id, socket, container"
+    host_image_product }o--|| product : "product_id"
     host_package }o--o| product : "product_id"
     host_package }o--|| host : "host_id"
     llm_output }o--|| vuln : "vuln_id"

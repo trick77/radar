@@ -1,6 +1,7 @@
 package inventory
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -348,5 +349,52 @@ func TestMapper_ImageDigestTriesEveryRepoDigest(t *testing.T) {
 	if a, i := m.ImageDigest("ghcr.io/org/litellm:v1.98.4", []string{mirror, upstream}, "", nil); a.ProductID != "litellm" ||
 		i != -1 {
 		t.Errorf("normal reference: %+v, %d, want index -1", a, i)
+	}
+}
+
+var alsoWatchlist = watch.Watchlist{Products: []watch.Product{
+	{ID: "wordpress", Name: "WordPress", Kind: watch.KindWordPress, Images: []string{"**/wordpress"}},
+	{ID: "php", Name: "PHP", Kind: watch.KindPHP, VersionEnv: "PHP_VERSION", Images: []string{"**/wordpress", "**/php"}},
+	{ID: "nginx", Name: "nginx", Kind: watch.KindGitHub, Repo: "nginx/nginx", VersionEnv: "NGINX_VERSION",
+		Images: []string{"**/nginx"}},
+}}
+
+func TestMapper_Also(t *testing.T) {
+	m := NewMapper(alsoWatchlist)
+	php := map[string]string{"PHP_VERSION": "8.3.37"}
+	for _, tc := range []struct {
+		name, image string
+		env         map[string]string
+		primary     Assignment
+		also        []Assignment
+	}{
+		{"wordpress image carries php", "wordpress:7.1.5-php8.3-apache", php,
+			Assignment{"wordpress", "7.1.5", SourceTag}, []Assignment{{"php", "8.3.37", SourceEnv}}},
+		{"wordpress latest carries php", "wordpress:latest", php, Assignment{ProductID: "wordpress"},
+			[]Assignment{{"php", "8.3.37", SourceEnv}}},
+		{"variable missing", "wordpress:7.1.5", nil, Assignment{"wordpress", "7.1.5", SourceTag}, nil},
+		{"two-field variable", "wordpress:7.1.5", map[string]string{"PHP_VERSION": "8.3"},
+			Assignment{"wordpress", "7.1.5", SourceTag}, nil},
+		{"single variable product", "nginx:latest", map[string]string{"NGINX_VERSION": "1.31.10"},
+			Assignment{"nginx", "1.31.10", SourceEnv}, nil},
+		{"php image alone", "php:8.3-fpm", php, Assignment{"php", "8.3.37", SourceEnv}, nil},
+		{"unassigned", "redis:latest", php, Assignment{}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := m.Image(tc.image, nil, "", tc.env); got != tc.primary {
+				t.Errorf("Image = %+v, want %+v", got, tc.primary)
+			}
+			if got := m.Also(tc.image, nil, "", tc.env); !slices.Equal(got, tc.also) {
+				t.Errorf("Also = %+v, want %+v", got, tc.also)
+			}
+		})
+	}
+}
+
+func TestMapper_AlsoOfBareImageID(t *testing.T) {
+	m := NewMapper(alsoWatchlist)
+	got := m.Also(digest, []string{"wordpress@" + digest}, "", map[string]string{"PHP_VERSION": "8.3.37"})
+	if !slices.Equal(got, []Assignment{{"php", "8.3.37", SourceEnv}}) {
+		t.Errorf("Also = %+v", got)
 	}
 }

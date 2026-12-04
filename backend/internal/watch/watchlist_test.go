@@ -255,6 +255,16 @@ func TestValidate_faults(t *testing.T) {
 			{ID: "a", Name: "A", Kind: KindJDK, Major: 21, Images: []string{"**/eclipse-temurin"}},
 			{ID: "b", Name: "B", Kind: KindJDK, Major: 25, Images: []string{"**/eclipse-temurin", "**/eclipse-temurin"}},
 		}}, `product b: image pattern "**/eclipse-temurin" listed twice`},
+		{"image in two products reading the same variable", Watchlist{Products: []Product{
+			{ID: "a", Name: "A", Kind: KindWordPress, Images: []string{"**/wordpress"}},
+			{ID: "b", Name: "B", Kind: KindPHP, VersionEnv: "PHP_VERSION", Images: []string{"**/wordpress"}},
+			{ID: "c", Name: "C", Kind: KindPHP, VersionEnv: "PHP_VERSION", Images: []string{"**/wordpress"}},
+		}}, `product c: image pattern "**/wordpress": products b and c read the same variable`},
+		{"image in a variable product and two without", Watchlist{Products: []Product{
+			{ID: "a", Name: "A", Kind: KindWordPress, Images: []string{"**/wordpress"}},
+			{ID: "b", Name: "B", Kind: KindPHP, VersionEnv: "PHP_VERSION", Images: []string{"**/wordpress"}},
+			{ID: "c", Name: "C", Kind: KindPHP, Images: []string{"**/wordpress"}},
+		}}, `product c: image pattern "**/wordpress" is also listed by product a`},
 		{"bad interval", Watchlist{Products: ok(func(*Product) {}).Products, Intervals: map[string]string{"osv": "soon"}},
 			"interval osv"},
 		{"short interval", Watchlist{Products: ok(func(*Product) {}).Products, Intervals: map[string]string{"osv": "30s"}},
@@ -309,6 +319,32 @@ func TestValidate_acceptsEveryKind(t *testing.T) {
 	}, Intervals: map[string]string{"osv": "1m"}}
 	if err := w.Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A product reading a variable shares the pattern with the image's primary product, and with others reading another.
+func TestValidate_sharedPatternByVariable(t *testing.T) {
+	for name, ps := range map[string][]Product{
+		"wordpress and php": {
+			{ID: "wordpress", Name: "WordPress", Kind: KindWordPress, Images: []string{"**/wordpress"}},
+			{ID: "php", Name: "PHP", Kind: KindPHP, VersionEnv: "PHP_VERSION", Images: []string{"**/wordpress", "**/php"}},
+		},
+		"primary and two variables": {
+			{ID: "app", Name: "App", Kind: KindPHP, Images: []string{"**/app"}},
+			{ID: "nginx", Name: "nginx", Kind: KindGitHub, Repo: "nginx/nginx", VersionEnv: "NGINX_VERSION",
+				Images: []string{"**/app"}},
+			{ID: "php", Name: "PHP", Kind: KindPHP, VersionEnv: "PHP_VERSION", Images: []string{"**/app"}},
+		},
+		"variable product first": {
+			{ID: "php", Name: "PHP", Kind: KindPHP, VersionEnv: "PHP_VERSION", Images: []string{"**/wordpress"}},
+			{ID: "wordpress", Name: "WordPress", Kind: KindWordPress, Images: []string{"**/wordpress"}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := (Watchlist{Products: ps}).Validate(); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

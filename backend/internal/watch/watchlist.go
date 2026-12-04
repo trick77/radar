@@ -62,7 +62,8 @@ type Product struct {
 	Note         string      `yaml:"note,omitempty"`
 	EOL          string      `yaml:"eol,omitempty"` // endoflife.date product slug; kinds go and github only
 	// VersionEnv names an image variable holding the version (NGINX_VERSION); when the image has it, it wins over tag
-	// and label. Needs Images.
+	// and label. Needs Images. Such a product may share an image pattern with one product without a variable: the
+	// image then feeds both, this one by its variable (the wordpress image carries PHP_VERSION).
 	VersionEnv string `yaml:"version_env,omitempty"`
 	// CPEs are NVD vendor:product pairs ("f5:nginx") whose CVEs NVD is asked for; kind github only, at most MaxCPEs.
 	CPEs []string `yaml:"cpes,omitempty"`
@@ -259,12 +260,22 @@ type imageOwner struct {
 	label  string
 	kind   Kind
 	majors []int
+	env    string // the product's version_env; "" = none
 }
 
-// shares reports whether o and other may list the same pattern: two jdk products, or two go products, whose majors do
-// not overlap may, as the mapper tells their images apart by the tag's major.
+// shares reports whether o and other may list the same pattern. Two jdk products, or two go products, whose majors do
+// not overlap may, as the mapper tells their images apart by the tag's major. So may two products of which at least
+// one reads its version from a variable and the variables differ: the image then feeds both (the wordpress image
+// carries PHP in PHP_VERSION), the one without a variable being the image's primary product. Pairwise this keeps a
+// pattern to at most one product without a variable and to distinct variables.
 func (o imageOwner) shares(other imageOwner) bool {
-	if o.label == other.label || o.kind != other.kind || len(o.majors) == 0 || len(other.majors) == 0 {
+	if o.label == other.label {
+		return false
+	}
+	if (o.env != "" || other.env != "") && o.env != other.env {
+		return true
+	}
+	if o.kind != other.kind || len(o.majors) == 0 || len(other.majors) == 0 {
 		return false
 	}
 	for _, m := range o.majors {
@@ -276,9 +287,9 @@ func (o imageOwner) shares(other imageOwner) bool {
 }
 
 // checkImages checks a product's image patterns; owner maps each pattern seen so far to the products listing it, so
-// one pattern cannot name two products (jdk or go products of different majors excepted).
+// one pattern cannot name two products (the exceptions are imageOwner.shares').
 func checkImages(p Product, label string, owner map[string][]imageOwner, fault func(string, ...any)) {
-	me := imageOwner{label: label, kind: p.Kind, majors: p.ImageMajors()}
+	me := imageOwner{label: label, kind: p.Kind, majors: p.ImageMajors(), env: p.VersionEnv}
 	for _, pat := range p.Images {
 		if pat == "" {
 			fault("image pattern is empty")
@@ -313,6 +324,8 @@ func checkImages(p Product, label string, owner map[string][]imageOwner, fault f
 			owner[pat] = append(owner[pat], me)
 		case owner[pat][clash].label == label:
 			fault("image pattern %q listed twice", pat)
+		case me.env != "" && owner[pat][clash].env == me.env:
+			fault("image pattern %q: products %s and %s read the same variable", pat, owner[pat][clash].label, label)
 		default:
 			fault("image pattern %q is also listed by product %s", pat, owner[pat][clash].label)
 		}

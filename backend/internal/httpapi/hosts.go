@@ -68,6 +68,16 @@ type HostImageRow struct {
 	Product       *ProductRef `json:"product"` // null = not assigned
 	Status        string      `json:"status"`  // assigned | version-unknown | unassigned
 	LastSeen      string      `json:"lastSeen"`
+	// Also are the further products the container feeds through a version variable (the wordpress image's PHP);
+	// Product, Version and Status are the primary one's. Omitted when none.
+	Also []AlsoRow `json:"also,omitempty"`
+}
+
+// AlsoRow is a further product a container feeds, always with a version.
+type AlsoRow struct {
+	Product       ProductRef `json:"product"`
+	Version       string     `json:"version"`
+	VersionSource string     `json:"versionSource"` // "env"
 }
 
 // HostPackageRow is a package a host's agent saw installed.
@@ -219,9 +229,14 @@ func (a *api) host(w http.ResponseWriter, r *http.Request) {
 	d := HostDetail{Host: a.hostRow(h, images, a.now()), Images: make([]HostImageRow, 0, len(images)),
 		Packages: make([]HostPackageRow, 0, len(pkgs))}
 	for _, im := range images {
-		d.Images = append(d.Images, HostImageRow{Container: im.Container, Runtime: im.Runtime, Socket: im.Socket,
+		row := HostImageRow{Container: im.Container, Runtime: im.Runtime, Socket: im.Socket,
 			Image: im.Image, Digest: im.Digest, VersionLabel: im.VersionLabel, Version: im.Version,
-			VersionSource: im.VersionSource, Product: productRef(im.ProductID, names), Status: imageStatus(im), LastSeen: ts(im.LastSeen)})
+			VersionSource: im.VersionSource, Product: productRef(im.ProductID, names), Status: imageStatus(im), LastSeen: ts(im.LastSeen)}
+		for _, x := range im.Extra {
+			row.Also = append(row.Also, AlsoRow{Product: *productRef(x.ProductID, names), Version: x.Version,
+				VersionSource: x.VersionSource})
+		}
+		d.Images = append(d.Images, row)
 	}
 	for _, p := range pkgs {
 		d.Packages = append(d.Packages, HostPackageRow{Ecosystem: p.Ecosystem, Name: p.Name, Version: p.Version,
@@ -230,7 +245,8 @@ func (a *api) host(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, d)
 }
 
-// productHosts lists each (host, version) an image or package of a host assigns to the product, by host name then
+// productHosts lists each (host, version) an image (as its primary or a further product) or package of a host
+// assigns to the product, by host name then
 // version, without duplicates.
 func (a *api) productHosts(r *http.Request, productID string) ([]ProductHost, error) {
 	ctx := r.Context()
@@ -254,6 +270,11 @@ func (a *api) productHosts(r *http.Request, productID string) ([]ProductHost, er
 	for _, im := range images {
 		if im.ProductID == productID {
 			seen[key{im.HostID, im.Version}] = true
+		}
+		for _, x := range im.Extra {
+			if x.ProductID == productID {
+				seen[key{im.HostID, x.Version}] = true
+			}
 		}
 	}
 	for _, p := range pkgs {

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -674,5 +676,128 @@ func TestSweep_noticesRemovedHost(t *testing.T) {
 	}
 	if rvs := e.running(t, "litellm"); len(rvs) != 0 {
 		t.Errorf("running after rm = %+v", rvs)
+	}
+}
+
+// alsoServiceWatchlist has wordpress already running from the watchlist, so only php can be a product's first version.
+var alsoServiceWatchlist = watch.Watchlist{Products: []watch.Product{
+	{ID: "wordpress", Name: "WordPress", Kind: watch.KindWordPress, Running: []string{"7.1.5"},
+		Images: []string{"**/wordpress"}},
+	{ID: "php", Name: "PHP", Kind: watch.KindPHP, VersionEnv: "PHP_VERSION", Images: []string{"**/wordpress", "**/php"}},
+}}
+
+func wordpressCtr(name, tag string) agentwire.Container {
+	c := ctr(name, "wordpress:"+tag)
+	c.VersionEnv = map[string]string{"PHP_VERSION": "8.3.37"}
+	return c
+}
+
+func agentVersions(t *testing.T, e *svcEnv, id string) map[string]int {
+	t.Helper()
+	out := map[string]int{}
+	for _, rv := range e.running(t, id) {
+		if rv.Source == store.SourceAgent {
+			out[rv.Version] = rv.Hosts
+		}
+	}
+	return out
+}
+
+func TestIngest_secondaryProduct(t *testing.T) {
+	e := newSvcEnv(t, alsoServiceWatchlist)
+	web1 := e.host(t, "web1")
+	e.ingest(t, web1, report([]agentwire.Container{wordpressCtr("wp", "7.1.5-php8.3-apache")}, nil))
+
+	ims := e.images(t)
+	want := []store.HostImageProduct{{ProductID: "php", Version: "8.3.37", VersionSource: SourceEnv}}
+	if len(ims) != 1 || ims[0].ProductID != "wordpress" || ims[0].Version != "7.1.5" || !slices.Equal(ims[0].Extra, want) {
+		t.Fatalf("images = %+v", ims)
+	}
+	if len(e.kicks) != 1 || !e.kicks[0] {
+		t.Errorf("kicks = %v, want one full kick for php's first version", e.kicks)
+	}
+	if got := agentVersions(t, e, "php"); !maps.Equal(got, map[string]int{"8.3.37": 1}) {
+		t.Errorf("php agent versions = %v", got)
+	}
+	if got := agentVersions(t, e, "wordpress"); !maps.Equal(got, map[string]int{"7.1.5": 1}) {
+		t.Errorf("wordpress agent versions = %v", got)
+	}
+
+	e.kicks = nil
+	web2 := e.host(t, "web2")
+	e.ingest(t, web2, report([]agentwire.Container{wordpressCtr("wp", "7.1.5")}, nil))
+	if got := agentVersions(t, e, "php"); !maps.Equal(got, map[string]int{"8.3.37": 2}) {
+		t.Errorf("php agent versions after two hosts = %v", got)
+	}
+	if len(e.kicks) != 0 {
+		t.Errorf("kicks = %v, want none: no version appeared", e.kicks)
+	}
+}
+
+func TestRemap_secondaryFollowsWatchlist(t *testing.T) {
+	e := newSvcEnv(t, alsoServiceWatchlist)
+	h := e.host(t, "web1")
+	e.ingest(t, h, report([]agentwire.Container{wordpressCtr("wp", "7.1.5")}, nil))
+
+	// php no longer lists the wordpress image: the product stays, its rows must go by the remap.
+	phpOnly := watch.Watchlist{Products: []watch.Product{alsoServiceWatchlist.Products[0],
+		{ID: "php", Name: "PHP", Kind: watch.KindPHP, VersionEnv: "PHP_VERSION", Images: []string{"**/php"}}}}
+	if err := e.st.SyncWatchlist(ctx, phpOnly, e.now); err != nil {
+		t.Fatal(err)
+	}
+	e.svc = e.service(phpOnly)
+	e.kicks = nil
+	if err := e.svc.Remap(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ims := e.images(t); len(ims) != 1 || ims[0].ProductID != "wordpress" || ims[0].Extra != nil {
+		t.Errorf("images after remap = %+v", ims)
+	}
+	if got := agentVersions(t, e, "php"); len(got) != 0 {
+		t.Errorf("php agent versions after remap = %v", got)
+	}
+	if len(e.kicks) != 1 || e.kicks[0] {
+		t.Errorf("kicks = %v, want one fast kick for the version that went", e.kicks)
+	}
+
+	// Back: the remap brings the secondary back as php's first version again.
+	if err := e.st.SyncWatchlist(ctx, alsoServiceWatchlist, e.now); err != nil {
+		t.Fatal(err)
+	}
+	e.svc = e.service(alsoServiceWatchlist)
+	e.kicks = nil
+	if err := e.svc.Remap(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := agentVersions(t, e, "php"); !maps.Equal(got, map[string]int{"8.3.37": 1}) {
+		t.Errorf("php agent versions after the second remap = %v", got)
+	}
+	if len(e.kicks) != 1 || !e.kicks[0] {
+		t.Errorf("kicks = %v, want a full kick for php's first version", e.kicks)
+	}
+	// Nothing changed: a further remap stores nothing.
+	e.kicks = nil
+	if err := e.svc.Remap(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.kicks) != 0 {
+		t.Errorf("idle remap kicked %v", e.kicks)
+	}
+}
+
+func TestRemap_removedProductDropsSecondary(t *testing.T) {
+	e := newSvcEnv(t, alsoServiceWatchlist)
+	h := e.host(t, "web1")
+	e.ingest(t, h, report([]agentwire.Container{wordpressCtr("wp", "7.1.5")}, nil))
+	noPHP := watch.Watchlist{Products: alsoServiceWatchlist.Products[:1]}
+	if err := e.st.SyncWatchlist(ctx, noPHP, e.now); err != nil {
+		t.Fatal(err)
+	}
+	e.svc = e.service(noPHP)
+	if err := e.svc.Remap(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ims := e.images(t); len(ims) != 1 || ims[0].Extra != nil {
+		t.Errorf("images = %+v", ims)
 	}
 }
