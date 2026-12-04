@@ -17,6 +17,16 @@ const (
 	MinPoll = time.Minute
 )
 
+// Host silence defaults and floor.
+const (
+	DefaultHostDropAfter = 7 * 24 * time.Hour
+	// MinHostDropAfter keeps an agent that reports a few times a day from dropping out between two reports. It must
+	// not be below the inventory's absence grace (a container stopped or a socket failing for up to a day keeps its
+	// version): a report deletes every row older than the drop age, so a shorter one would resolve findings that
+	// reopen and alert again when the container is back.
+	MinHostDropAfter = 24 * time.Hour
+)
+
 // Config holds the server's runtime settings.
 type Config struct {
 	// Addr is the HTTP listen address, host:port (":8080" for every interface).
@@ -44,6 +54,8 @@ type Config struct {
 	// LLMModel is the llmwire model id that writes the vuln texts; "" = no texts. Its endpoint and key come from
 	// llmwire's own LLMWIRE_* variables.
 	LLMModel string
+	// HostDropAfter is how long a host may stay silent before what its agent reported stops counting as running.
+	HostDropAfter time.Duration
 }
 
 // Load reads the configuration through lookup (os.Getenv in production, a map in tests) and reports every fault at
@@ -64,6 +76,8 @@ func Load(lookup func(string) string) (Config, error) {
 		PublicURL:   publicURL(r, "BACKEND_PUBLIC_URL"),
 		MuteSecret:  r.String("BACKEND_MUTE_SECRET", ""),
 		LLMModel:    r.String("BACKEND_LLM_MODEL", ""),
+		HostDropAfter: minDuration(r, "BACKEND_HOST_DROP_AFTER", DefaultHostDropAfter,
+			MinHostDropAfter),
 	}
 	return cfg, r.Err()
 }
@@ -94,9 +108,14 @@ func publicURL(r *env.Reader, name string) string {
 
 // pollInterval reads a poll interval and faults one below MinPoll.
 func pollInterval(r *env.Reader, name string, def time.Duration) time.Duration {
+	return minDuration(r, name, def, MinPoll)
+}
+
+// minDuration reads a duration and faults one below lowest.
+func minDuration(r *env.Reader, name string, def, lowest time.Duration) time.Duration {
 	d := r.Duration(name, def)
-	if d < MinPoll {
-		r.Fail("%s: %s is below the minimum of %s", name, d, MinPoll)
+	if d < lowest {
+		r.Fail("%s: %s is below the minimum of %s", name, d, lowest)
 		return def
 	}
 	return d

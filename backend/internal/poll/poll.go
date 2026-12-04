@@ -69,7 +69,13 @@ type Options struct {
 	OnChange func()
 	// AfterPass is called at the end of every pass, after OnChange (the alerter hooks in here); may be nil.
 	AfterPass func(ctx context.Context)
+	// KickFloor is the least time between two kicked passes; zero takes DefaultKickFloor. Unauthenticated GitHub
+	// allows 60 requests an hour, and a rolling upgrade would otherwise run one pass per host.
+	KickFloor time.Duration
 }
+
+// DefaultKickFloor is the KickFloor a zero Options.KickFloor takes.
+const DefaultKickFloor = 5 * time.Minute
 
 // Poller runs the passes. Passes never overlap.
 type Poller struct {
@@ -85,6 +91,11 @@ type Poller struct {
 	// Run's fast → slow → daily runs the sequence again.
 	seq, slowAt, dailyAt int64
 	ingestAt             map[string]int64
+	// kick wakes Run for a kicked pass; one slot, so kicks coalesce. kickFull, under kickMu, asks for all three
+	// passes and stays set until a kicked pass serves it.
+	kick     chan struct{}
+	kickMu   sync.Mutex
+	kickFull bool
 }
 
 // New returns a Poller with o's zero fields defaulted.
@@ -104,13 +115,55 @@ func New(o Options) *Poller {
 	if o.Log == nil {
 		o.Log = slog.New(slog.DiscardHandler)
 	}
-	return &Poller{o: o, fastOK: map[string]bool{}, slowOK: map[string]bool{}, ingestAt: map[string]int64{}}
+	if o.KickFloor <= 0 {
+		o.KickFloor = DefaultKickFloor
+	}
+	return &Poller{o: o, fastOK: map[string]bool{}, slowOK: map[string]bool{}, ingestAt: map[string]int64{},
+		kick: make(chan struct{}, 1)}
+}
+
+// Kick asks for an early pass because a running version changed outside a pass: a fast pass, or all three when
+// full (a product got its first running version and should not wait a day for its baseline). It never blocks and
+// coalesces; kicked passes keep KickFloor apart, a kick inside the floor is deferred, never dropped.
+//
+// A judge alone would not do: per-version sources (the Boot BOM, WordPress core) are fetched in the fast pass.
+func (p *Poller) Kick(full bool) {
+	if full {
+		p.kickMu.Lock()
+		p.kickFull = true
+		p.kickMu.Unlock()
+	}
+	select {
+	case p.kick <- struct{}{}:
+	default:
+	}
+}
+
+// kicked runs the passes a kick asked for.
+func (p *Poller) kicked(ctx context.Context) {
+	p.kickMu.Lock()
+	full := p.kickFull
+	p.kickFull = false
+	p.kickMu.Unlock()
+	p.logged(ctx, "fast", p.PassFast)
+	if full {
+		p.logged(ctx, "slow", p.PassSlow)
+		p.logged(ctx, "daily", p.PassDaily)
+	}
 }
 
 // Run does one full scan at once (fast → slow → daily; the daily pass's judge then sets the baselines, as the signal
 // feeds have all completed by then), then follows the intervals until ctx ends. Passes never overlap. A pass error is
 // logged; Run returns nil when ctx ends.
 func (p *Poller) Run(ctx context.Context) error {
+	// The first scan serves every kick made before it.
+	select {
+	case <-p.kick:
+	default:
+	}
+	p.kickMu.Lock()
+	p.kickFull = false
+	p.kickMu.Unlock()
 	p.logged(ctx, "fast", p.PassFast)
 	p.logged(ctx, "slow", p.PassSlow)
 	p.logged(ctx, "daily", p.PassDaily)
@@ -118,10 +171,43 @@ func (p *Poller) Run(ctx context.Context) error {
 	defer fast.Stop()
 	defer slow.Stop()
 	defer daily.Stop()
+	// The floor is wall time apart (monotonic), whatever Options.Now says: it paces requests upstream.
+	var (
+		lastKicked time.Time
+		deferred   *time.Timer
+		deferredC  <-chan time.Time
+	)
+	serve := func() {
+		select { // a kick still queued is served by this pass, which reads kickFull after it
+		case <-p.kick:
+		default:
+		}
+		deferred, deferredC = nil, nil
+		p.kicked(ctx)
+		// Stamped at the end: a kick queued during a pass longer than the floor still waits the floor out.
+		lastKicked = time.Now()
+	}
+	defer func() {
+		if deferred != nil {
+			deferred.Stop()
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-p.kick:
+			if deferred != nil {
+				continue // already waiting out the floor; the deferred pass serves this kick too
+			}
+			if wait := p.o.KickFloor - time.Since(lastKicked); !lastKicked.IsZero() && wait > 0 {
+				deferred = time.NewTimer(wait)
+				deferredC = deferred.C
+				continue
+			}
+			serve()
+		case <-deferredC:
+			serve()
 		case <-fast.C:
 			p.logged(ctx, "fast", p.PassFast)
 		case <-slow.C:

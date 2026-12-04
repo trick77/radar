@@ -17,7 +17,7 @@ func TestLoad_defaults(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 	want := Config{Addr: ":8080", DataDir: "data", ConfDir: "conf",
-		PollFast: 15 * time.Minute, PollSlow: time.Hour, PollDaily: 24 * time.Hour}
+		PollFast: 15 * time.Minute, PollSlow: time.Hour, PollDaily: 24 * time.Hour, HostDropAfter: 7 * 24 * time.Hour}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Errorf("Load = %+v, want %+v", cfg, want)
 	}
@@ -25,25 +25,38 @@ func TestLoad_defaults(t *testing.T) {
 
 func TestLoad_fromEnv(t *testing.T) {
 	cfg, err := Load(lookup(map[string]string{
-		"BACKEND_ADDR":         "127.0.0.1:9000",
-		"BACKEND_DATA_DIR":     "/data",
-		"BACKEND_CONF_DIR":     "/conf",
-		"BACKEND_GITHUB_TOKEN": "ghp_x",
-		"BACKEND_NVD_API_KEY":  "nvd-key",
-		"BACKEND_POLL_FAST":    "5m",
-		"BACKEND_POLL_SLOW":    "2h",
-		"BACKEND_POLL_DAILY":   "2d",
-		"BACKEND_OFFLINE":      "true",
-		"BACKEND_LLM_MODEL":    "glm-5.3-flash",
+		"BACKEND_ADDR":            "127.0.0.1:9000",
+		"BACKEND_DATA_DIR":        "/data",
+		"BACKEND_CONF_DIR":        "/conf",
+		"BACKEND_GITHUB_TOKEN":    "ghp_x",
+		"BACKEND_NVD_API_KEY":     "nvd-key",
+		"BACKEND_POLL_FAST":       "5m",
+		"BACKEND_POLL_SLOW":       "2h",
+		"BACKEND_POLL_DAILY":      "2d",
+		"BACKEND_OFFLINE":         "true",
+		"BACKEND_LLM_MODEL":       "glm-5.3-flash",
+		"BACKEND_HOST_DROP_AFTER": "3d",
 	}))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
 	want := Config{Addr: "127.0.0.1:9000", DataDir: "/data", ConfDir: "/conf", GitHubToken: "ghp_x",
 		NVDKey: "nvd-key", PollFast: 5 * time.Minute, PollSlow: 2 * time.Hour, PollDaily: 48 * time.Hour, Offline: true,
-		LLMModel: "glm-5.3-flash"}
+		LLMModel: "glm-5.3-flash", HostDropAfter: 72 * time.Hour}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Errorf("Load = %+v, want %+v", cfg, want)
+	}
+}
+
+func TestLoad_hostDropAfterBelowMinimum(t *testing.T) {
+	_, err := Load(lookup(map[string]string{"BACKEND_HOST_DROP_AFTER": "23h"}))
+	if err == nil || !strings.Contains(err.Error(), "BACKEND_HOST_DROP_AFTER") ||
+		!strings.Contains(err.Error(), "below the minimum of 24h0m0s") {
+		t.Errorf("error %v", err)
+	}
+	cfg, err := Load(lookup(map[string]string{"BACKEND_HOST_DROP_AFTER": "24h"}))
+	if err != nil || cfg.HostDropAfter != MinHostDropAfter {
+		t.Errorf("24h: HostDropAfter = %s, err %v", cfg.HostDropAfter, err)
 	}
 }
 

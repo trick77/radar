@@ -2,7 +2,7 @@
 
 # Database schema
 
-21 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+24 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## activity
 
@@ -208,6 +208,88 @@ Checks:
 
 - `CHECK (verdict IN ('affected','unknown'))`
 - `CHECK (level IN ('now','soon','watch'))`
+
+## host
+
+Go types:
+
+- `store.Host` (internal/store): Host is an enrolled host whose agent reports what runs on it.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | INTEGER | no |  | 1 |
+| `name` | TEXT | no |  |  |
+| `token_hash` | BLOB | no |  |  |
+| `created_at` | INTEGER | no |  |  |
+| `last_seen` | INTEGER | yes |  |  |
+| `agent_version` | TEXT | no | `''` |  |
+| `reported_name` | TEXT | no | `''` |  |
+| `os_id` | TEXT | no | `''` |  |
+| `os_version` | TEXT | no | `''` |  |
+| `arch` | TEXT | no | `''` |  |
+| `collect_error` | TEXT | no | `''` |  |
+
+Indexes:
+
+- `sqlite_autoindex_host_1` (`name`) unique
+- `sqlite_autoindex_host_2` (`token_hash`) unique
+
+## host_image
+
+Go types:
+
+- `store.HostImage` (internal/store): HostImage is a container a host's agent saw, keyed by its name so a recreated container keeps its row.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `host_id` | INTEGER | no |  | 1 |
+| `socket` | TEXT | no |  | 2 |
+| `container` | TEXT | no |  | 3 |
+| `runtime` | TEXT | no |  |  |
+| `image` | TEXT | no |  |  |
+| `digest` | TEXT | no | `''` |  |
+| `image_id` | TEXT | no | `''` |  |
+| `version_label` | TEXT | no | `''` |  |
+| `product_id` | TEXT | yes |  |  |
+| `version` | TEXT | no | `''` |  |
+| `last_seen` | INTEGER | no |  |  |
+
+Foreign keys:
+
+- `product_id` → `product` (`id`), on delete SET NULL
+- `host_id` → `host` (`id`), on delete CASCADE
+
+Indexes:
+
+- `host_image_product` (`product_id`) where `product_id IS NOT NULL`
+
+Checks:
+
+- `CHECK (runtime IN ('docker','podman'))`
+
+## host_package
+
+Go types:
+
+- `store.HostPackage` (internal/store): HostPackage is a package a host's agent saw installed.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `host_id` | INTEGER | no |  | 1 |
+| `ecosystem` | TEXT | no |  | 2 |
+| `name` | TEXT | no |  | 3 |
+| `version` | TEXT | no |  |  |
+| `product_id` | TEXT | yes |  |  |
+| `last_seen` | INTEGER | no |  |  |
+
+Foreign keys:
+
+- `product_id` → `product` (`id`), on delete SET NULL
+- `host_id` → `host` (`id`), on delete CASCADE
+
+Indexes:
+
+- `host_package_product` (`product_id`) where `product_id IS NOT NULL`
 
 ## llm_output
 
@@ -533,6 +615,40 @@ erDiagram
         TEXT clean_in
         INTEGER fix_known
     }
+    host {
+        INTEGER id PK
+        TEXT name
+        BLOB token_hash
+        INTEGER created_at
+        INTEGER last_seen
+        TEXT agent_version
+        TEXT reported_name
+        TEXT os_id
+        TEXT os_version
+        TEXT arch
+        TEXT collect_error
+    }
+    host_image {
+        INTEGER host_id PK, FK
+        TEXT socket PK
+        TEXT container PK
+        TEXT runtime
+        TEXT image
+        TEXT digest
+        TEXT image_id
+        TEXT version_label
+        TEXT product_id FK
+        TEXT version
+        INTEGER last_seen
+    }
+    host_package {
+        INTEGER host_id PK, FK
+        TEXT ecosystem PK
+        TEXT name PK
+        TEXT version
+        TEXT product_id FK
+        INTEGER last_seen
+    }
     llm_output {
         TEXT vuln_id PK, FK
         TEXT kind PK
@@ -656,6 +772,10 @@ erDiagram
     finding }o--o| finding : "successor_id"
     finding }o--|| product : "product_id"
     finding }o--|| vuln : "vuln_id"
+    host_image }o--o| product : "product_id"
+    host_image }o--|| host : "host_id"
+    host_package }o--o| product : "product_id"
+    host_package }o--|| host : "host_id"
     llm_output }o--|| vuln : "vuln_id"
     mute |o--|| finding : "finding_id"
     release }o--|| product : "product_id"

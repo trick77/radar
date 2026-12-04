@@ -65,6 +65,18 @@ func components(p watch.Product) []wantComponent {
 	return nil
 }
 
+// SelfPackages lists the (ecosystem, name) packages of a product's own component, the ones a reported
+// package or image version speaks for.
+func SelfPackages(p watch.Product) [][2]string {
+	var out [][2]string
+	for _, c := range components(p) {
+		if c.role == RoleSelf {
+			out = append(out, c.pkgs...)
+		}
+	}
+	return out
+}
+
 // fingerprint is an order-independent text of a component set, to tell whether the stored one differs.
 func fingerprint(cs []wantComponent) string {
 	lines := make([]string, 0, len(cs))

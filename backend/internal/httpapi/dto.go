@@ -104,6 +104,8 @@ type RunningRow struct {
 	// checked.
 	LatestInLineCheck *TargetCheck `json:"latestInLineCheck"`
 	LatestCheck       *TargetCheck `json:"latestCheck"`
+	// Reported is true when a source other than the watchlist file lists the version.
+	Reported bool `json:"reported"`
 }
 
 // TargetCheck is how many stored advisories affect an upgrade target and how many might.
@@ -249,6 +251,7 @@ type ProductDetail struct {
 	Findings     []FindingRow       `json:"findings"`
 	Resolved     []FindingRow       `json:"resolved"`
 	Trend        []TrendPoint       `json:"trend"`
+	Hosts        []ProductHost      `json:"hosts"`
 }
 
 // RangeRow is an affected version range.
@@ -508,6 +511,8 @@ type productFacts struct {
 	scheme vercmp.Scheme
 	// running is the product's versions in use, one per version over all sources, newest first.
 	running []store.RunningVersion
+	// reported is the set of versions a source other than the watchlist file lists.
+	reported map[string]bool
 	// stable is the self component's releases that count as "latest": not pre-release, not yanked, parsable;
 	// ascending.
 	stable []string
@@ -701,9 +706,20 @@ func (r *reader) productFacts(p store.Product) (*productFacts, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The watchlist's row of a version another source also lists adds no host: it is one of the hosts that source
+	// counted, not another one.
+	counted := map[string]bool{}
+	for _, rv := range running {
+		if rv.Source != store.SourceFile {
+			counted[rv.Version] = true
+		}
+	}
 	byVersion := map[string]*store.RunningVersion{}
 	var versions []string
 	for _, rv := range running {
+		if rv.Source == store.SourceFile && counted[rv.Version] {
+			rv.Hosts = 0
+		}
 		if cur, ok := byVersion[rv.Version]; ok {
 			cur.Hosts += rv.Hosts
 			if rv.Since.Before(cur.Since) {
@@ -714,6 +730,7 @@ func (r *reader) productFacts(p store.Product) (*productFacts, error) {
 		byVersion[rv.Version] = &rv
 		versions = append(versions, rv.Version)
 	}
+	pf.reported = counted
 	for _, v := range newestFirst(pf.scheme, versions) {
 		pf.running = append(pf.running, *byVersion[v])
 	}
@@ -805,7 +822,8 @@ func (r *reader) productRow(p store.Product, open []store.Finding) (ProductRow, 
 		}
 		row.Running = append(row.Running, RunningRow{Version: rv.Version, Line: line, Hosts: rv.Hosts,
 			Since: ts(rv.Since), Support: state, EOL: eol, LatestInLine: inLine, Latest: latest, Behind: behind,
-			LatestInLineCheck: targetCheck(counts, inLine), LatestCheck: targetCheck(counts, latest)})
+			LatestInLineCheck: targetCheck(counts, inLine), LatestCheck: targetCheck(counts, latest),
+			Reported: pf.reported[rv.Version]})
 	}
 	for _, f := range open {
 		row.Counts.add(f.Level)

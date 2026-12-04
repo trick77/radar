@@ -1,0 +1,548 @@
+package inventory
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/trick77/radar/internal/agentwire"
+	"github.com/trick77/radar/internal/enroll"
+	"github.com/trick77/radar/internal/store"
+	"github.com/trick77/radar/internal/watch"
+)
+
+var ctx = context.Background()
+
+const dropAfter = 7 * 24 * time.Hour
+
+// svcEnv is a real store with a watchlist, a service over it and a settable clock.
+type svcEnv struct {
+	st      *store.Store
+	svc     *Service
+	now     time.Time
+	kicks   []bool
+	changes int
+}
+
+func newSvcEnv(t *testing.T, wl watch.Watchlist) *svcEnv {
+	t.Helper()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "app.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	e := &svcEnv{st: st, now: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)}
+	if err := st.SyncWatchlist(ctx, wl, e.now); err != nil {
+		t.Fatal(err)
+	}
+	e.svc = e.service(wl)
+	return e
+}
+
+// service builds a service for wl over the env's store and clock.
+func (e *svcEnv) service(wl watch.Watchlist) *Service {
+	return New(Options{Store: e.st, Mapper: NewMapper(wl), Now: func() time.Time { return e.now },
+		DropAfter: dropAfter, OnChange: func() { e.changes++ }, Kick: func(full bool) { e.kicks = append(e.kicks, full) }})
+}
+
+func (e *svcEnv) host(t *testing.T, name string) store.Host {
+	t.Helper()
+	h, err := e.st.AddHost(ctx, name, enroll.Hash("token-"+name), e.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+func (e *svcEnv) ingest(t *testing.T, h store.Host, rep agentwire.Report) {
+	t.Helper()
+	if err := e.svc.Ingest(ctx, h, rep); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (e *svcEnv) running(t *testing.T, id string) []store.RunningVersion {
+	t.Helper()
+	rvs, err := e.st.Running(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rvs
+}
+
+func (e *svcEnv) images(t *testing.T) []store.HostImage {
+	t.Helper()
+	ims, err := e.st.HostImages(ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ims
+}
+
+var testWatchlist = watch.Watchlist{Products: []watch.Product{
+	{ID: "litellm", Name: "LiteLLM", Kind: watch.KindPyPI, Package: "litellm", Images: []string{"**/litellm"}},
+	{ID: "php", Name: "PHP", Kind: watch.KindPHP, Running: []string{"8.3.30"}, Images: []string{"docker.io/library/php"}},
+}}
+
+func ctr(name, image string) agentwire.Container {
+	return agentwire.Container{Runtime: "docker", Socket: "/run/docker.sock", Name: name, Image: image,
+		ImageID: "sha256:img-" + name}
+}
+
+func report(cs []agentwire.Container, ps []agentwire.Package) agentwire.Report {
+	return agentwire.Report{Schema: agentwire.Schema, AgentVersion: "0.1.0",
+		Host:       agentwire.Host{Hostname: "web1", OSID: "debian", OSVersion: "12", Arch: "amd64"},
+		Containers: cs, Packages: ps}
+}
+
+func TestIngest_assignsAndStores(t *testing.T) {
+	e := newSvcEnv(t, testWatchlist)
+	h := e.host(t, "web1")
+	lite := ctr("proxy", "ghcr.io/berriai/litellm:v1.98.4")
+	lite.RepoDigests = []string{"ghcr.io/berriai/litellm@" + digest}
+	rep := report([]agentwire.Container{lite, ctr("cache", "redis:7.4.1"), ctr("proxy", "ignored:1.0.0")}, nil)
+	rep.Errors = []string{"podman: socket missing", "x"}
+	e.ingest(t, h, rep)
+
+	ims := e.images(t)
+	if len(ims) != 2 {
+		t.Fatalf("images = %+v, want the first of each name", ims)
+	}
+	cache, proxy := ims[0], ims[1]
+	if proxy.ProductID != "litellm" || proxy.Version != "1.98.4" || proxy.Digest != digest ||
+		proxy.Image != "ghcr.io/berriai/litellm:v1.98.4" || proxy.ImageID != "sha256:img-proxy" {
+		t.Errorf("proxy = %+v", proxy)
+	}
+	if cache.ProductID != "" || cache.Version != "" || cache.Digest != "" {
+		t.Errorf("unassigned cache = %+v", cache)
+	}
+	rvs := e.running(t, "litellm")
+	if len(rvs) != 1 || rvs[0].Version != "1.98.4" || rvs[0].Source != store.SourceAgent || rvs[0].Hosts != 1 {
+		t.Errorf("running = %+v", rvs)
+	}
+	got, ok, err := e.st.HostByName(ctx, "web1")
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if got.CollectError != "podman: socket missing; x" || got.ReportedName != "web1" || got.Arch != "amd64" ||
+		got.LastSeen == nil {
+		t.Errorf("host = %+v", got)
+	}
+	if len(e.kicks) != 1 || !e.kicks[0] || e.changes != 1 {
+		t.Errorf("kicks = %v, changes = %d, want one full kick", e.kicks, e.changes)
+	}
+}
+
+func TestIngest_unknownVersionNotRunning(t *testing.T) {
+	e := newSvcEnv(t, testWatchlist)
+	h := e.host(t, "web1")
+	e.ingest(t, h, report([]agentwire.Container{ctr("php", "php:8.3-apache")},
+		[]agentwire.Package{{Ecosystem: "PyPI", Name: "litellm", Version: "not a version"}}))
+	ims := e.images(t)
+	if len(ims) != 1 || ims[0].ProductID != "php" || ims[0].Version != "" {
+		t.Errorf("images = %+v", ims)
+	}
+	pkgs, err := e.st.HostPackages(ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pkgs) != 1 || pkgs[0].ProductID != "" || pkgs[0].Version != "not a version" {
+		t.Errorf("packages = %+v", pkgs)
+	}
+	if rvs := e.running(t, "php"); len(rvs) != 1 || rvs[0].Source != store.SourceFile {
+		t.Errorf("php running = %+v", rvs)
+	}
+	if rvs := e.running(t, "litellm"); len(rvs) != 0 {
+		t.Errorf("litellm running = %+v", rvs)
+	}
+	if len(e.kicks) != 0 || e.changes != 1 {
+		t.Errorf("kicks = %v, changes = %d", e.kicks, e.changes)
+	}
+}
+
+func TestIngest_nilKeepsEmptyClears(t *testing.T) {
+	e := newSvcEnv(t, testWatchlist)
+	h := e.host(t, "web1")
+	e.ingest(t, h, report([]agentwire.Container{ctr("proxy", "litellm:1.98.4")},
+		[]agentwire.Package{{Ecosystem: "PyPI", Name: "litellm", Version: "1.98.4"}}))
+	e.now = e.now.Add(GoneAfter + time.Minute)
+	e.ingest(t, h, report(nil, nil))
+	if ims := e.images(t); len(ims) != 1 {
+		t.Fatalf("images after a nil section = %+v", ims)
+	}
+	e.ingest(t, h, report([]agentwire.Container{}, nil))
+	if ims := e.images(t); len(ims) != 0 {
+		t.Errorf("images after an empty section = %+v", ims)
+	}
+	pkgs, err := e.st.HostPackages(ctx, 0)
+	if err != nil || len(pkgs) != 1 {
+		t.Errorf("packages = %+v, %v", pkgs, err)
+	}
+	if rvs := e.running(t, "litellm"); len(rvs) != 1 {
+		t.Errorf("running (package still seen) = %+v", rvs)
+	}
+}
+
+func TestIngest_skipsOddEntries(t *testing.T) {
+	over := strings.Repeat("x", maxString+1)
+	for _, tc := range []struct {
+		name string
+		mod  func(*agentwire.Report)
+		// wantImages and wantPackages are how many of the report's two containers and two packages are stored.
+		wantImages, wantPackages int
+		wantNote                 string
+	}{
+		{"long image", func(r *agentwire.Report) { r.Containers[0].Image = over }, 1, 2,
+			"1 entries skipped by the server: container 0: a field is longer than 512 bytes"},
+		{"long image id", func(r *agentwire.Report) { r.Containers[1].ImageID = over }, 1, 2, "container 1"},
+		{"long name", func(r *agentwire.Report) { r.Containers[0].Name = over }, 1, 2, "container 0"},
+		{"long socket", func(r *agentwire.Report) { r.Containers[0].Socket = over }, 1, 2, "container 0"},
+		{"runtime", func(r *agentwire.Report) { r.Containers[0].Runtime = "lxc" }, 1, 2, "runtime"},
+		{"empty socket", func(r *agentwire.Report) { r.Containers[0].Socket = "" }, 1, 2, "empty socket or name"},
+		{"empty name", func(r *agentwire.Report) { r.Containers[0].Name = "" }, 1, 2, "empty socket or name"},
+		{"long package", func(r *agentwire.Report) { r.Packages[0].Name = over }, 2, 1, "package 0"},
+		{"empty ecosystem", func(r *agentwire.Report) { r.Packages[0].Ecosystem = "" }, 2, 1, "package 0: empty"},
+		{"empty package name", func(r *agentwire.Report) { r.Packages[1].Name = "" }, 2, 1, "package 1: empty"},
+		{"empty version", func(r *agentwire.Report) { r.Packages[0].Version = "" }, 2, 1, "package 0: empty"},
+		{"two skipped", func(r *agentwire.Report) {
+			r.Containers[1].Runtime = ""
+			r.Packages[0].Version = ""
+		}, 1, 1, "2 entries skipped by the server: container 1: runtime"},
+		{"long label cleared", func(r *agentwire.Report) { r.Containers[0].VersionLabel = over }, 2, 2, ""},
+		{"long repo digest cleared", func(r *agentwire.Report) { r.Containers[0].RepoDigests = []string{over} }, 2, 2,
+			""},
+		{"long host fields cut", func(r *agentwire.Report) {
+			r.AgentVersion, r.Host.Hostname, r.Host.OSID, r.Host.OSVersion, r.Host.Arch = over, over, over, over, over
+			r.Errors = []string{over}
+		}, 2, 2, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newSvcEnv(t, testWatchlist)
+			h := e.host(t, "web1")
+			rep := report([]agentwire.Container{ctr("proxy", "litellm:1.98.4"), ctr("web", "php:8.3.30")},
+				[]agentwire.Package{{Ecosystem: "PyPI", Name: "litellm", Version: "1.98.4"},
+					{Ecosystem: "PyPI", Name: "requests", Version: "2.32.0"}})
+			tc.mod(&rep)
+			e.ingest(t, h, rep)
+			ims := e.images(t)
+			pkgs, err := e.st.HostPackages(ctx, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(ims) != tc.wantImages || len(pkgs) != tc.wantPackages {
+				t.Errorf("stored %d images, %d packages, want %d, %d", len(ims), len(pkgs), tc.wantImages,
+					tc.wantPackages)
+			}
+			for _, im := range ims {
+				if long(im.VersionLabel, im.Digest) {
+					t.Errorf("over-long field stored: %+v", im)
+				}
+			}
+			got, _, err := e.st.HostByName(ctx, "web1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if long(got.AgentVersion, got.ReportedName, got.OSID, got.OSVersion, got.Arch) ||
+				len(got.CollectError) > maxCollectErr {
+				t.Errorf("host fields not cut: %+v", got)
+			}
+			if tc.wantNote == "" && strings.Contains(got.CollectError, "skipped") ||
+				!strings.Contains(got.CollectError, tc.wantNote) {
+				t.Errorf("collect error = %q, want it to mention %q", got.CollectError, tc.wantNote)
+			}
+		})
+	}
+}
+
+func TestCollectError_noteKeptWhole(t *testing.T) {
+	errs := []string{strings.Repeat("a", 500), strings.Repeat("b", 500), strings.Repeat("c", 500)}
+	got := collectError(errs, skipped{n: 3, first: "package 7: empty ecosystem, name or version"})
+	if len(got) > maxCollectErr || !strings.HasPrefix(got, "aaa") ||
+		!strings.HasSuffix(got, "; 3 entries skipped by the server: package 7: empty ecosystem, name or version") {
+		t.Errorf("collectError = %q (%d bytes)", got, len(got))
+	}
+	if got := collectError(nil, skipped{}); got != "" {
+		t.Errorf("collectError(nothing) = %q", got)
+	}
+}
+
+func TestIngest_failedSockets(t *testing.T) {
+	e := newSvcEnv(t, testWatchlist)
+	h := e.host(t, "web1")
+	pod := ctr("db", "php:8.3.30")
+	pod.Runtime, pod.Socket = "podman", "/run/podman.sock"
+	e.ingest(t, h, report([]agentwire.Container{ctr("proxy", "litellm:1.98.4"), pod}, nil))
+
+	// podman fails for longer than GoneAfter: its container stays, docker's absent one goes.
+	e.now = e.now.Add(GoneAfter + time.Minute)
+	rep := report([]agentwire.Container{}, nil)
+	rep.FailedSockets = []string{"/run/podman.sock", strings.Repeat("x", maxString+1)}
+	e.ingest(t, h, rep)
+	ims := e.images(t)
+	if len(ims) != 1 || ims[0].Container != "db" {
+		t.Errorf("images = %+v, want only the failed socket's", ims)
+	}
+
+	// Past the drop age the failed socket's container goes too.
+	e.now = e.now.Add(dropAfter)
+	e.ingest(t, h, rep)
+	if ims := e.images(t); len(ims) != 0 {
+		t.Errorf("images past the drop age = %+v", ims)
+	}
+}
+
+func TestMapReport_failedSocketsCapped(t *testing.T) {
+	svc := New(Options{Mapper: NewMapper(testWatchlist)})
+	rep := report(nil, nil)
+	for i := range maxFailedSockets + 10 {
+		rep.FailedSockets = append(rep.FailedSockets, "/run/s"+strconv.Itoa(i))
+	}
+	if got := svc.mapReport(rep).KeepSockets; len(got) != maxFailedSockets || got[0] != "/run/s0" {
+		t.Errorf("keep sockets = %d, first %q", len(got), got[0])
+	}
+}
+
+func TestIngest_invalid(t *testing.T) {
+	many := func(n int) []agentwire.Package {
+		ps := make([]agentwire.Package, n)
+		for i := range ps {
+			ps[i] = agentwire.Package{Ecosystem: "PyPI", Name: "p", Version: "1"}
+		}
+		return ps
+	}
+	for _, tc := range []struct {
+		name string
+		mod  func(*agentwire.Report)
+	}{
+		{"schema", func(r *agentwire.Report) { r.Schema = 2 }},
+		{"too many containers", func(r *agentwire.Report) {
+			r.Containers = make([]agentwire.Container, maxContainers+1)
+		}},
+		{"too many packages", func(r *agentwire.Report) { r.Packages = many(maxPackages + 1) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newSvcEnv(t, testWatchlist)
+			h := e.host(t, "web1")
+			rep := report([]agentwire.Container{ctr("proxy", "litellm:1.98.4")},
+				[]agentwire.Package{{Ecosystem: "PyPI", Name: "litellm", Version: "1.98.4"}})
+			tc.mod(&rep)
+			err := e.svc.Ingest(ctx, h, rep)
+			var inv *InvalidError
+			if !errors.As(err, &inv) || inv.Error() == "" {
+				t.Fatalf("Ingest = %v, want an InvalidError", err)
+			}
+			if ims := e.images(t); len(ims) != 0 || e.changes != 0 {
+				t.Errorf("a refused report stored %+v, changes %d", ims, e.changes)
+			}
+		})
+	}
+}
+
+func TestIngest_limitsAccepted(t *testing.T) {
+	e := newSvcEnv(t, testWatchlist)
+	h := e.host(t, "web1")
+	rep := report([]agentwire.Container{ctr("proxy", "litellm:1.98.4")}, nil)
+	rep.Containers[0].Image = strings.Repeat("a", maxString)
+	rep.Containers[0].Runtime = "podman"
+	rep.Errors = []string{strings.Repeat("é", 250), strings.Repeat("é", 250), strings.Repeat("é", 250)}
+	e.ingest(t, h, rep)
+	got, _, err := e.st.HostByName(ctx, "web1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(got.CollectError); n > maxCollectErr || n < maxCollectErr-1 || !strings.HasSuffix(got.CollectError, "é") {
+		t.Errorf("collect error = %d bytes, want cut to %d on a rune boundary", n, maxCollectErr)
+	}
+}
+
+func TestIngest_kicks(t *testing.T) {
+	e := newSvcEnv(t, testWatchlist)
+	a, b := e.host(t, "a"), e.host(t, "b")
+	rep := report([]agentwire.Container{ctr("proxy", "litellm:1.98.4")}, nil)
+	e.ingest(t, a, rep)
+	if len(e.kicks) != 1 || !e.kicks[0] {
+		t.Fatalf("first version kicks = %v, want [true]", e.kicks)
+	}
+	e.ingest(t, b, rep)
+	if len(e.kicks) != 1 {
+		t.Errorf("same version on a second host kicked: %v", e.kicks)
+	}
+	if rvs := e.running(t, "litellm"); len(rvs) != 1 || rvs[0].Hosts != 2 {
+		t.Errorf("running = %+v", rvs)
+	}
+	e.ingest(t, b, report([]agentwire.Container{ctr("proxy", "litellm:1.99.0")}, nil))
+	if len(e.kicks) != 2 || e.kicks[1] {
+		t.Errorf("second version kicks = %v, want a fast kick", e.kicks)
+	}
+	if e.changes != 3 {
+		t.Errorf("changes = %d, want one per report", e.changes)
+	}
+}
+
+func TestRemap(t *testing.T) {
+	before := watch.Watchlist{Products: []watch.Product{
+		{ID: "litellm", Name: "LiteLLM", Kind: watch.KindPyPI, Package: "litellm"},
+		{ID: "php", Name: "PHP", Kind: watch.KindPHP, Images: []string{"**/php"}},
+	}}
+	e := newSvcEnv(t, before)
+	h := e.host(t, "web1")
+	e.ingest(t, h, report([]agentwire.Container{ctr("proxy", "litellm:1.98.4"), ctr("web", "ghcr.io/acme/php:8.3.30"),
+		ctr("bare", digest)}, []agentwire.Package{{Ecosystem: "PyPI", Name: "litellm", Version: "1.98.4"}}))
+	if rvs := e.running(t, "php"); len(rvs) != 1 {
+		t.Fatalf("php running = %+v", rvs)
+	}
+	e.kicks = nil
+
+	if err := e.st.SyncWatchlist(ctx, testWatchlist, e.now); err != nil {
+		t.Fatal(err)
+	}
+	e.svc = e.service(testWatchlist)
+	if err := e.svc.Remap(ctx); err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]store.HostImage{}
+	for _, im := range e.images(t) {
+		byName[im.Container] = im
+	}
+	if im := byName["proxy"]; im.ProductID != "litellm" || im.Version != "1.98.4" {
+		t.Errorf("proxy = %+v", im)
+	}
+	if im := byName["web"]; im.ProductID != "" || im.Version != "" {
+		t.Errorf("web (pattern gone) = %+v", im)
+	}
+	if rvs := e.running(t, "php"); len(rvs) != 1 || rvs[0].Source != store.SourceFile {
+		t.Errorf("php running = %+v", rvs)
+	}
+	if rvs := e.running(t, "litellm"); len(rvs) != 1 || rvs[0].Hosts != 1 {
+		t.Errorf("litellm running = %+v", rvs)
+	}
+	// php's agent version went; litellm already ran 1.98.4 through its package, so no product is new.
+	if len(e.kicks) != 1 || e.kicks[0] {
+		t.Errorf("kicks = %v, want one fast kick", e.kicks)
+	}
+
+	// Nothing to change: no write, no event.
+	changes := e.changes
+	if err := e.svc.Remap(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if e.changes != changes {
+		t.Errorf("an idle remap published a change")
+	}
+}
+
+func TestRemap_firstVersionKicksFull(t *testing.T) {
+	bare := watch.Watchlist{Products: []watch.Product{{ID: "litellm", Name: "LiteLLM", Kind: watch.KindPyPI,
+		Package: "litellm"}}}
+	e := newSvcEnv(t, bare)
+	h := e.host(t, "web1")
+	e.ingest(t, h, report([]agentwire.Container{ctr("proxy", "litellm:1.98.4")}, nil))
+	if len(e.kicks) != 0 {
+		t.Fatalf("kicks = %v", e.kicks)
+	}
+	wl := watch.Watchlist{Products: []watch.Product{testWatchlist.Products[0]}}
+	if err := e.st.SyncWatchlist(ctx, wl, e.now); err != nil {
+		t.Fatal(err)
+	}
+	e.svc = e.service(wl)
+	if err := e.svc.Remap(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.kicks) != 1 || !e.kicks[0] {
+		t.Errorf("kicks = %v, want [true]", e.kicks)
+	}
+}
+
+func TestRun_sweepDropsSilentHost(t *testing.T) {
+	e := newSvcEnv(t, testWatchlist)
+	a, b := e.host(t, "a"), e.host(t, "b")
+	e.ingest(t, a, report([]agentwire.Container{ctr("proxy", "litellm:1.98.4")}, nil))
+	e.now = e.now.Add(dropAfter / 2)
+	e.ingest(t, b, report([]agentwire.Container{ctr("proxy", "litellm:1.99.0")}, nil))
+	e.kicks, e.changes = nil, 0
+
+	e.svc.sweep(ctx)
+	if len(e.kicks) != 0 || e.changes != 0 {
+		t.Fatalf("a sweep with nothing to drop: kicks %v, changes %d", e.kicks, e.changes)
+	}
+
+	e.now = e.now.Add(dropAfter/2 + time.Minute)
+	rctx, cancel := context.WithCancel(ctx)
+	kicked := make(chan bool, 1)
+	e.svc.o.Kick = func(full bool) { kicked <- full }
+	done := make(chan error, 1)
+	go func() { done <- e.svc.Run(rctx) }()
+	select {
+	case full := <-kicked:
+		if full {
+			t.Error("sweep kicked a full pass")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not sweep at once")
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("Run = %v", err)
+	}
+	rvs := e.running(t, "litellm")
+	if len(rvs) != 1 || rvs[0].Version != "1.99.0" {
+		t.Errorf("running after the sweep = %+v, want only the live host's version", rvs)
+	}
+}
+
+func TestRun_logsErrors(t *testing.T) {
+	e := newSvcEnv(t, testWatchlist)
+	_ = e.st.Close()
+	rctx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- e.svc.Run(rctx) }()
+	time.Sleep(10 * time.Millisecond)
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("Run = %v", err)
+	}
+}
+
+func TestIngest_digestOfMatchingRepoDigest(t *testing.T) {
+	e := newSvcEnv(t, testWatchlist)
+	h := e.host(t, "web1")
+	other := "sha256:" + strings.Repeat("f", 64)
+	bare := ctr("proxy", digest)
+	bare.RepoDigests = []string{"mirror.local/cache/app@" + other, "ghcr.io/org/litellm@" + digest}
+	bare.VersionLabel = "1.98.4"
+	unmatched := ctr("cache", other)
+	unmatched.RepoDigests = []string{"mirror.local/cache/app@" + other, "registry.local/x@" + digest}
+	e.ingest(t, h, report([]agentwire.Container{bare, unmatched}, nil))
+	ims := e.images(t)
+	if len(ims) != 2 {
+		t.Fatalf("images = %+v", ims)
+	}
+	cache, proxy := ims[0], ims[1]
+	if proxy.ProductID != "litellm" || proxy.Version != "1.98.4" || proxy.Digest != digest {
+		t.Errorf("proxy = %+v, want litellm with the matching repo digest's digest", proxy)
+	}
+	if cache.ProductID != "" || cache.Digest != other {
+		t.Errorf("cache = %+v, want unassigned with the first repo digest's digest", cache)
+	}
+}
+
+func TestSweep_noticesRemovedHost(t *testing.T) {
+	e := newSvcEnv(t, testWatchlist)
+	h := e.host(t, "web1")
+	e.ingest(t, h, report([]agentwire.Container{ctr("proxy", "litellm:1.98.4")}, nil))
+	e.kicks, e.changes = nil, 0
+	if err := e.st.DeleteHost(ctx, "web1"); err != nil {
+		t.Fatal(err)
+	}
+	e.svc.sweep(ctx)
+	if len(e.kicks) != 1 || e.kicks[0] || e.changes != 1 {
+		t.Errorf("sweep after rm: kicks %v, changes %d, want one fast kick and one change", e.kicks, e.changes)
+	}
+	if rvs := e.running(t, "litellm"); len(rvs) != 0 {
+		t.Errorf("running after rm = %+v", rvs)
+	}
+}

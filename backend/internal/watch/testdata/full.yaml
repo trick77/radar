@@ -14,6 +14,7 @@ products:
     major: 21
     distribution: zulu
     icon: java
+    images: ["**/eclipse-temurin", "docker.io/library/openjdk"]
 intervals:
   osv: 30m
   github: 1h

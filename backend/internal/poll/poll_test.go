@@ -1071,3 +1071,151 @@ func TestMergeCore(t *testing.T) {
 		t.Errorf("input changed: %+v", in[0])
 	}
 }
+
+// counting is a fake that counts the fast advisory fetches (one per fast pass and product) and the cycle fetches
+// (one per daily pass and product).
+type counting struct {
+	*fake
+	fast, daily atomic.Int32
+	// delay slows every fast advisory fetch down by that many nanoseconds.
+	delay atomic.Int64
+	// started holds when each fast advisory fetch began.
+	mu      sync.Mutex
+	started []time.Time
+}
+
+func (c *counting) Advisories(ctx context.Context, p store.Product, t []Target, since time.Time) (map[string][]source.Advisory, error) {
+	if since.IsZero() {
+		c.mu.Lock()
+		c.started = append(c.started, time.Now())
+		c.mu.Unlock()
+		c.fast.Add(1)
+		time.Sleep(time.Duration(c.delay.Load()))
+	}
+	return c.fake.Advisories(ctx, p, t, since)
+}
+
+func (c *counting) start(i int) time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.started[i]
+}
+
+func (c *counting) Cycles(ctx context.Context, p store.Product) ([]source.Cycle, error) {
+	c.daily.Add(1)
+	return c.fake.Cycles(ctx, p)
+}
+
+// kickEnv runs a poller over one product with intervals that never tick in a test.
+func kickEnv(t *testing.T, floor time.Duration) (*Poller, *counting, func()) {
+	t.Helper()
+	e := newEnv(t, litellmProduct)
+	src := &counting{fake: e.src}
+	p := New(Options{Store: e.st, Sources: src, Now: e.clk.Now, Fast: time.Hour, Slow: time.Hour, Daily: time.Hour,
+		KickFloor: floor})
+	rctx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- p.Run(rctx) }()
+	waitFor(t, "the first scan", func() bool { return src.daily.Load() == 1 })
+	return p, src, func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Run = %v", err)
+		}
+	}
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestKick_runsFastPass(t *testing.T) {
+	p, src, stop := kickEnv(t, time.Hour)
+	defer stop()
+	p.Kick(false)
+	waitFor(t, "a kicked fast pass", func() bool { return src.fast.Load() == 2 })
+	time.Sleep(20 * time.Millisecond)
+	if f, d := src.fast.Load(), src.daily.Load(); f != 2 || d != 1 {
+		t.Errorf("fast %d, daily %d after a kick, want 2, 1", f, d)
+	}
+}
+
+func TestKick_fullRunsAllPasses(t *testing.T) {
+	p, src, stop := kickEnv(t, time.Hour)
+	defer stop()
+	p.Kick(true)
+	waitFor(t, "a kicked full scan", func() bool { return src.daily.Load() == 2 })
+	if f := src.fast.Load(); f != 2 {
+		t.Errorf("fast %d after a full kick, want 2", f)
+	}
+}
+
+func TestKick_floorDefers(t *testing.T) {
+	const floor = 400 * time.Millisecond
+	p, src, stop := kickEnv(t, floor)
+	defer stop()
+	served := time.Now() // no later than the first kicked pass starts
+	p.Kick(false)
+	waitFor(t, "the first kicked pass", func() bool { return src.fast.Load() == 2 })
+	p.Kick(false)
+	p.Kick(true) // full sticks to the deferred pass
+	p.Kick(false)
+	time.Sleep(20 * time.Millisecond)
+	if f := src.fast.Load(); f != 2 {
+		t.Fatalf("a kick inside the floor ran at once: fast %d", f)
+	}
+	waitFor(t, "the deferred pass", func() bool { return src.daily.Load() == 2 })
+	if gap := time.Since(served); gap < floor {
+		t.Errorf("deferred pass ran %v after the first, want at least %v", gap, floor)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if f, d := src.fast.Load(), src.daily.Load(); f != 3 || d != 2 {
+		t.Errorf("fast %d, daily %d, want three kicks inside the floor served by one deferred full scan", f, d)
+	}
+}
+
+func TestKick_beforeRunDoesNotBlock(t *testing.T) {
+	e := newEnv(t, litellmProduct)
+	p := New(Options{Store: e.st, Sources: e.src})
+	done := make(chan struct{})
+	go func() {
+		for range 5 {
+			p.Kick(true)
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Kick blocked without Run")
+	}
+	if p.o.KickFloor != DefaultKickFloor {
+		t.Errorf("KickFloor = %v", p.o.KickFloor)
+	}
+}
+
+func TestKick_floorCountsFromPassEnd(t *testing.T) {
+	const (
+		floor = 300 * time.Millisecond
+		slow  = 400 * time.Millisecond // a kicked pass longer than the floor
+	)
+	p, src, stop := kickEnv(t, floor)
+	defer stop()
+	src.delay.Store(int64(slow))
+	p.Kick(false)
+	waitFor(t, "the slow kicked pass", func() bool { return src.fast.Load() == 2 })
+	src.delay.Store(0)
+	p.Kick(false) // queued while the slow pass runs
+	waitFor(t, "the queued pass", func() bool { return src.fast.Load() == 3 })
+	if gap := src.start(2).Sub(src.start(1)); gap < slow+floor {
+		t.Errorf("queued pass began %v after the slow one began, want at least its %v plus the floor %v", gap, slow,
+			floor)
+	}
+}
