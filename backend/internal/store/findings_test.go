@@ -3,10 +3,12 @@ package store
 import (
 	"context"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/trick77/radar/internal/source"
+	"github.com/trick77/radar/internal/watch"
 )
 
 func TestLevelRank(t *testing.T) {
@@ -233,5 +235,122 @@ func TestFindingQueries_closedStore(t *testing.T) {
 		if err == nil {
 			t.Errorf("%s on a closed store succeeded", name)
 		}
+	}
+}
+
+// saveAt saves a finding of vuln id on product p, component core, at running version run.
+func saveAt(t *testing.T, s *Store, vulnID, run string, at time.Time) Finding {
+	t.Helper()
+	f := Finding{VulnID: vulnID, ProductID: "p", Component: "core", Running: run, Version: run,
+		Verdict: VerdictAffected, Level: LevelNow, Triggers: []string{"kev"}, LastSeen: at}
+	if _, _, err := s.SaveFinding(t.Context(), &f); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func TestFinding_reopenForgetsOldAlertsAndResolveDropsMute(t *testing.T) {
+	s := open(t)
+	ctx := t.Context()
+	addProduct(t, s, "p")
+	id, _ := upsert(t, s, source.Advisory{Source: "nvd", ID: "CVE-2026-1"}, t0)
+	f := saveAt(t, s, id, "1.0", t0)
+	if _, err := s.QueueAlert(ctx, &Alert{FindingID: f.ID, ProductID: "p", Dedup: "f1:kev", Level: LevelNow,
+		Title: "t", Body: "b", CreatedAt: t0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetMute(ctx, Mute{FindingID: f.ID, MutedAt: t0, Level: LevelNow}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ResolveFinding(ctx, f.ID, t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.Mute(ctx, f.ID); ok {
+		t.Error("mute kept after resolve")
+	}
+	if as, _ := s.AlertsFor(ctx, f.ID); len(as) != 1 {
+		t.Errorf("alerts after resolve = %v, want kept until a re-open", as)
+	}
+	g := saveAt(t, s, id, "1.0", t0.Add(2*time.Hour))
+	if g.ID != f.ID {
+		t.Fatalf("re-open made a new row %d", g.ID)
+	}
+	if as, _ := s.AlertsFor(ctx, f.ID); len(as) != 0 {
+		t.Errorf("alerts after re-open = %v, want none", as)
+	}
+	if err := s.ResolveFinding(context.Background(), f.ID, t0); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInheritFinding_movesAlertsMuteBaselineFirstSeen(t *testing.T) {
+	s := open(t)
+	ctx := t.Context()
+	addProduct(t, s, "p")
+	id, _ := upsert(t, s, source.Advisory{Source: "nvd", ID: "CVE-2026-1"}, t0)
+	old := Finding{VulnID: id, ProductID: "p", Component: "core", Running: "1.0", Version: "1.0",
+		Verdict: VerdictAffected, Level: LevelNow, Triggers: []string{"kev"}, Baseline: true, LastSeen: t0}
+	if _, _, err := s.SaveFinding(ctx, &old); err != nil {
+		t.Fatal(err)
+	}
+	sent := Alert{FindingID: old.ID, ProductID: "p", Dedup: "f" + itoa(old.ID) + ":kev", Level: LevelNow,
+		Title: "t", Body: "b", CreatedAt: t0}
+	if _, err := s.QueueAlert(ctx, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetMute(ctx, Mute{FindingID: old.ID, MutedAt: t0, Level: LevelNow, Note: "n"}); err != nil {
+		t.Fatal(err)
+	}
+	t1 := t0.Add(time.Hour)
+	nu := saveAt(t, s, id, "1.1", t1)
+	if err := s.InheritFinding(ctx, old.ID, nu.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, _, _ := s.Finding(ctx, nu.ID)
+	if !got.Baseline || !got.FirstSeen.Equal(t0) {
+		t.Errorf("successor = %+v, want baseline and first_seen of the old one", got)
+	}
+	as, _ := s.AlertsFor(ctx, nu.ID)
+	if len(as) != 1 || as[0].ID != sent.ID || as[0].Dedup != "f"+itoa(nu.ID)+":kev" {
+		t.Errorf("successor alerts = %+v", as)
+	}
+	if m, ok, _ := s.Mute(ctx, nu.ID); !ok || m.Note != "n" {
+		t.Errorf("successor mute = %+v, %v", m, ok)
+	}
+}
+
+func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+func TestComponentBaselines(t *testing.T) {
+	s := open(t)
+	ctx := t.Context()
+	w := watch.Watchlist{Products: []watch.Product{{ID: "wp", Name: "WordPress", Kind: watch.KindWordPress,
+		Running: []string{"7.0"}, Plugins: []string{"akismet"}}}}
+	if err := s.SyncWatchlist(ctx, w, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetBaseline(ctx, "wp", t0); err != nil {
+		t.Fatal(err)
+	}
+	bs, err := s.ComponentBaselines(ctx, "wp")
+	if err != nil || len(bs) != 2 || !bs["akismet"].Equal(t0) {
+		t.Fatalf("baselines = %v, %v", bs, err)
+	}
+	w.Products[0].Plugins = []string{"jetpack"}
+	if err := s.SyncWatchlist(ctx, w, t0); err != nil {
+		t.Fatal(err)
+	}
+	if bs, _ := s.ComponentBaselines(ctx, "wp"); len(bs) != 1 || !bs["wp"].Equal(t0) {
+		t.Errorf("after the plugin swap = %v, want only the product's own component", bs)
+	}
+	t1 := t0.Add(time.Hour)
+	if err := s.SetComponentBaseline(ctx, "wp", "jetpack", t1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetComponentBaseline(ctx, "wp", "jetpack", t1.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if bs, _ := s.ComponentBaselines(ctx, "wp"); !bs["jetpack"].Equal(t1) {
+		t.Errorf("jetpack = %v, want the first baseline kept", bs["jetpack"])
 	}
 }

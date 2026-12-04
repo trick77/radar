@@ -67,8 +67,46 @@ func (s *Store) SourceState(ctx context.Context, src string) (SourceState, error
 	return st, err
 }
 
-// SetBaseline records that a product's first full ingest finished at at.
+// SetBaseline records that a product's first full ingest finished at at; its current components are baselined
+// with it.
 func (s *Store) SetBaseline(ctx context.Context, productID string, at time.Time) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE product SET baseline_at = ? WHERE id = ?`, at.Unix(), productID)
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE product SET baseline_at = ? WHERE id = ?`, at.Unix(),
+			productID); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO component_baseline (product_id, component, baseline_at)
+			SELECT product_id, name, ? FROM component WHERE product_id = ? ON CONFLICT DO NOTHING`, at.Unix(), productID)
+		return err
+	})
+}
+
+// SetComponentBaseline records that the first complete scan of a component added to a baselined product finished
+// at at; an existing baseline is kept.
+func (s *Store) SetComponentBaseline(ctx context.Context, productID, component string, at time.Time) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO component_baseline (product_id, component, baseline_at)
+		VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, productID, component, at.Unix())
 	return err
+}
+
+// ComponentBaselines maps the baselined components of a product to their baseline time.
+func (s *Store) ComponentBaselines(ctx context.Context, productID string) (map[string]time.Time, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT component, baseline_at FROM component_baseline WHERE product_id = ?`,
+		productID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[string]time.Time{}
+	for rows.Next() {
+		var (
+			name string
+			at   int64
+		)
+		if err := rows.Scan(&name, &at); err != nil {
+			return nil, err
+		}
+		out[name] = unixTime(at)
+	}
+	return out, rows.Err()
 }

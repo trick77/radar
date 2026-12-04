@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/trick77/ship/kit/logging"
@@ -42,9 +43,18 @@ type Options struct {
 	OnChange func()
 }
 
+// failPause is how long a vuln whose texts failed is skipped, so the next ones are reached.
+const failPause = 6 * time.Hour
+
+// attemptsPerSlot caps the vulns one Run asks about at this many times MaxPerRun, failures included.
+const attemptsPerSlot = 3
+
 // Summariser writes the texts; see Run.
 type Summariser struct {
 	o Options
+	// failed maps a vuln whose texts failed to when; in memory, a restart tries it again.
+	mu     sync.Mutex
+	failed map[string]time.Time
 }
 
 // New returns a Summariser with o's defaults filled in.
@@ -58,34 +68,43 @@ func New(o Options) *Summariser {
 	if o.MaxPerRun <= 0 {
 		o.MaxPerRun = DefaultMaxPerRun
 	}
-	return &Summariser{o: o}
+	return &Summariser{o: o, failed: map[string]time.Time{}}
 }
 
 // Run writes the missing or outdated texts for vulnerabilities with open findings, at most MaxPerRun
 // vulnerabilities per call, most urgent level first. A text is outdated when the hash of its input differs from the
-// stored one. A failed or empty answer stores nothing and is logged once per vuln; a rate limit ends the run with an
-// error.
+// stored one. A failed or empty answer stores nothing, is logged once per vuln and does not count against
+// MaxPerRun; the vuln is then skipped for six hours so the next ones are reached. At most 3×MaxPerRun vulns are
+// asked about per call, failures included. A rate limit ends the run with an error.
 func (s *Summariser) Run(ctx context.Context) error {
 	ids, err := s.openVulns(ctx)
 	if err != nil {
 		return err
 	}
-	written, worked := 0, 0
+	written, worked, attempts := 0, 0, 0
 	defer func() {
 		if written > 0 && s.o.OnChange != nil {
 			s.o.OnChange()
 		}
 	}()
 	for _, id := range ids {
-		if worked >= s.o.MaxPerRun {
+		if worked >= s.o.MaxPerRun || attempts >= attemptsPerSlot*s.o.MaxPerRun {
 			break
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		n, did, err := s.vuln(ctx, id)
+		if s.pausing(id) {
+			continue
+		}
+		n, did, failed, err := s.vuln(ctx, id)
 		written += n
 		if did {
+			attempts++
+		}
+		if failed {
+			s.fail(id)
+		} else if did {
 			worked++
 		}
 		if err != nil {
@@ -93,6 +112,28 @@ func (s *Summariser) Run(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// pausing reports whether a vuln failed less than failPause ago; an older failure is forgotten.
+func (s *Summariser) pausing(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	at, ok := s.failed[id]
+	if !ok {
+		return false
+	}
+	if s.o.Now().Sub(at) < failPause {
+		return true
+	}
+	delete(s.failed, id)
+	return false
+}
+
+// fail records a vuln's failure now.
+func (s *Summariser) fail(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failed[id] = s.o.Now()
 }
 
 // openVulns lists the ids of the vulns with an open finding, most urgent level first.
@@ -112,56 +153,57 @@ func (s *Summariser) openVulns(ctx context.Context) ([]string, error) {
 	return ids, nil
 }
 
-// vuln writes the vuln's missing or outdated texts. It returns how many it wrote and whether the model was asked at
-// all; the error is a store fault, a rate limit or the context's end.
-func (s *Summariser) vuln(ctx context.Context, id string) (written int, asked bool, err error) {
+// vuln writes the vuln's missing or outdated texts. It returns how many it wrote, whether the model was asked at
+// all and whether an answer failed or came back empty; the error is a store fault, a rate limit or the context's
+// end.
+func (s *Summariser) vuln(ctx context.Context, id string) (written int, asked, failed bool, err error) {
 	v, ok, err := s.o.Store.Vuln(ctx, id)
 	if err != nil || !ok {
-		return 0, false, err
+		return 0, false, false, err
 	}
 	in, err := buildInput(ctx, s.o.Store, v)
 	if err != nil {
-		return 0, false, err
+		return 0, false, false, err
 	}
 	data, err := in.encode()
 	if err != nil {
-		return 0, false, err
+		return 0, false, false, err
 	}
 	hash := inputHash(data)
 	var todo []string
 	for _, kind := range kinds {
 		have, ok, err := s.o.Store.LLMOutput(ctx, v.ID, kind)
 		if err != nil {
-			return 0, false, err
+			return 0, false, false, err
 		}
 		if !ok || have.InputHash != hash {
 			todo = append(todo, kind)
 		}
 	}
 	if len(todo) == 0 {
-		return 0, false, nil
+		return 0, false, false, nil
 	}
 	user := userPrompt(data)
 	for _, kind := range todo {
 		text, model, err := s.ask(ctx, kind, user)
 		if err != nil {
 			if errors.Is(err, llmwire.ErrRateLimited) {
-				return written, true, fmt.Errorf("llm: rate limited at %s: %w", v.ID, err)
+				return written, true, false, fmt.Errorf("llm: rate limited at %s: %w", v.ID, err)
 			}
 			if ctxErr := ctx.Err(); ctxErr != nil {
-				return written, true, ctxErr
+				return written, true, false, ctxErr
 			}
 			// One line per vuln and run: the next kind would most likely fail the same way.
 			s.o.Log.Warn("llm text not written", "vuln", v.ID, "kind", kind, logging.Err(err))
-			return written, true, nil
+			return written, true, true, nil
 		}
 		if err := s.o.Store.PutLLMOutput(ctx, store.LLMOutput{VulnID: v.ID, Kind: kind, Model: model,
 			InputHash: hash, Output: text, CreatedAt: s.o.Now()}); err != nil {
-			return written, true, err
+			return written, true, false, err
 		}
 		written++
 	}
-	return written, true, nil
+	return written, true, false, nil
 }
 
 // errEmpty is an answer with no text left after cleaning.

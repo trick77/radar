@@ -78,6 +78,13 @@ type Poller struct {
 	// fastOK and slowOK record per product whether its latest fast (resp. NVD) advisory fetch fully succeeded;
 	// the baseline waits for both.
 	fastOK, slowOK map[string]bool
+	// seq numbers the steps the baseline waits for, in this process: ingestAt is the step at which a product's
+	// advisories were first complete (keyed by product id; by product id NUL name for a component added to a
+	// baselined product, from its first judge with complete advisories), slowAt and dailyAt the latest steps at
+	// which the slow (KEV, nuclei) and the daily (EPSS, Red Hat) signal feeds completed. In memory: after a restart
+	// Run's fast → slow → daily runs the sequence again.
+	seq, slowAt, dailyAt int64
+	ingestAt             map[string]int64
 }
 
 // New returns a Poller with o's zero fields defaulted.
@@ -97,7 +104,7 @@ func New(o Options) *Poller {
 	if o.Log == nil {
 		o.Log = slog.New(slog.DiscardHandler)
 	}
-	return &Poller{o: o, fastOK: map[string]bool{}, slowOK: map[string]bool{}}
+	return &Poller{o: o, fastOK: map[string]bool{}, slowOK: map[string]bool{}, ingestAt: map[string]int64{}}
 }
 
 // Run does one full scan at once (fast → slow → daily; the daily pass's judge then sets the baselines, as the signal
@@ -162,6 +169,9 @@ func (ps *pass) fail(src string, err error) {
 
 // succeed records a source success of the pass.
 func (ps *pass) succeed(src string) { ps.ok[src] = true }
+
+// done reports whether a source succeeded in the pass without a failure.
+func (ps *pass) done(src string) bool { return ps.ok[src] && ps.failed[src] == nil }
 
 // activity appends to the feed and marks the pass changed.
 func (ps *pass) activity(ctx context.Context, kind, productID, vulnID, text string) error {
@@ -234,6 +244,7 @@ func (p *Poller) PassFast(ctx context.Context) error {
 			return err
 		}
 		p.fastOK[prod.ID] = ok
+		p.noteIngest(prod)
 		if err := p.ingestReleases(ctx, ps, prod, targets); err != nil {
 			return err
 		}
@@ -249,16 +260,21 @@ func (p *Poller) PassFast(ctx context.Context) error {
 	return ps.finish(ctx)
 }
 
-// PassSlow refreshes KEV and nuclei, fetches NVD, then judges.
+// PassSlow fetches NVD, then refreshes KEV and nuclei (after NVD, so the vulns NVD brought in get their flags in the
+// same pass), then judges.
 func (p *Poller) PassSlow(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	ps := p.begin()
+	if err := p.ingestNVD(ctx, ps); err != nil {
+		return err
+	}
 	if err := p.ingestExploitSignals(ctx, ps); err != nil {
 		return err
 	}
-	if err := p.ingestNVD(ctx, ps); err != nil {
-		return err
+	if ps.done(SrcKEV) && ps.done(SrcNuclei) {
+		p.seq++
+		p.slowAt = p.seq
 	}
 	if err := p.judgeAll(ctx, ps); err != nil {
 		return err
@@ -276,6 +292,10 @@ func (p *Poller) PassDaily(ctx context.Context) error {
 	}
 	if err := p.ingestRedHat(ctx, ps); err != nil {
 		return err
+	}
+	if ps.done(SrcEPSS) && ps.ok[SrcRedHat] { // a Red Hat pass counts whatever its lookups gave
+		p.seq++
+		p.dailyAt = p.seq
 	}
 	if err := p.ingestCycles(ctx, ps); err != nil {
 		return err

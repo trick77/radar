@@ -250,6 +250,30 @@ func TestRangeContains(t *testing.T) {
 	}
 }
 
+func TestRangeIntroducedExclusiveLeavesTheBoundOut(t *testing.T) {
+	r := Range{Introduced: "8.3.10", IntroducedExclusive: true, Fixed: "8.3.14"}
+	only := Range{Introduced: "8.3.10", IntroducedExclusive: true}
+	tests := []struct {
+		r    Range
+		v    string
+		want bool
+	}{
+		{r, "8.3.10", false},
+		{r, "8.3.11", true},
+		{r, "8.3.13", true},
+		{r, "8.3.14", false},
+		{r, "8.2.5", false},
+		{only, "8.3.10", false},
+		{only, "9.0.0", true},
+	}
+	for _, tt := range tests {
+		got, err := tt.r.Contains(Dotted, tt.v)
+		if err != nil || got != tt.want {
+			t.Errorf("%+v.Contains(%q) = %v, %v; want %v", tt.r, tt.v, got, err, tt.want)
+		}
+	}
+}
+
 func TestRangeContainsErrors(t *testing.T) {
 	ranges := []Range{
 		{Introduced: "x"},

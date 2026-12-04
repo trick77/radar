@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
 	"github.com/trick77/radar/internal/vercmp"
 	"github.com/trick77/radar/internal/watch"
@@ -544,6 +545,27 @@ func (r *reader) vuln(id string) (*vulnInfo, error) {
 	return vi, nil
 }
 
+// watchedPackages is the set of every package a component of the current watchlist is known by.
+func (r *reader) watchedPackages() (map[source.PackageRef]bool, error) {
+	out := map[source.PackageRef]bool{}
+	for _, p := range r.products {
+		comps, err := r.st.Components(r.ctx, p.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range comps {
+			pkgs, err := r.st.Packages(r.ctx, c.ID)
+			if err != nil {
+				return nil, err
+			}
+			for _, pk := range pkgs {
+				out[source.PackageRef{Ecosystem: pk.Ecosystem, Name: pk.Name}] = true
+			}
+		}
+	}
+	return out, nil
+}
+
 // findingRow builds a FindingRow.
 func (r *reader) findingRow(f store.Finding) (FindingRow, error) {
 	vi, err := r.vuln(f.VulnID)
@@ -805,12 +827,16 @@ func activityRows(as []store.Activity) []ActivityRow {
 	return out
 }
 
-// recordRow builds a RecordRow.
-func recordRow(rec store.SourceRecord) RecordRow {
+// recordRow builds a RecordRow; its affected list keeps only the packages in watched (a component package of the
+// current watchlist): a source can name packages nothing here runs (the OpenJDK adapter emits every JDK major).
+func recordRow(rec store.SourceRecord, watched map[source.PackageRef]bool) RecordRow {
 	row := RecordRow{Source: rec.Source, SourceID: rec.SourceID, URL: rec.URL, Severity: rec.Severity.String(),
 		CVSS: scoreOrNull(rec.CVSSScore), Vector: rec.CVSSVector, Published: tsOrNull(rec.Published),
 		Modified: tsOrNull(rec.Modified), Withdrawn: rec.Withdrawn, Affected: []AffectedRow{}}
 	for _, af := range rec.Affected {
+		if !watched[af.Package] {
+			continue
+		}
 		a := AffectedRow{Ecosystem: af.Package.Ecosystem, Package: af.Package.Name, Ranges: []RangeRow{},
 			Versions: list(af.Versions)}
 		for _, rg := range af.Ranges {
@@ -851,6 +877,7 @@ type findingEvents struct {
 
 // timeline is a vuln's history, oldest first: published, each record first seen at its source (the earlier of its
 // modified and fetched times), KEV added, each finding's first seen and resolved, each sent alert and each mute.
+// A covered alert row (stored as sent, never pushed) is no event.
 func timeline(v store.Vuln, recs []store.SourceRecord, sg store.Signal, fes []findingEvents) []TimelineRow {
 	var out []TimelineRow
 	add := func(at time.Time, kind, text string) {
@@ -880,7 +907,7 @@ func timeline(v store.Vuln, recs []store.SourceRecord, sg store.Signal, fes []fi
 			add(*f.ResolvedAt, eventResolved, "Resolved in "+where)
 		}
 		for _, a := range fe.alerts {
-			if a.SentAt != nil {
+			if a.SentAt != nil && !a.Covered {
 				add(*a.SentAt, eventAlert, "Alert sent: "+a.Title)
 			}
 		}

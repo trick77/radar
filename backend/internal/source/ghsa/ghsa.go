@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,8 +32,9 @@ type Client struct {
 // Repo returns the published advisories of a repository ("owner/name"), all pages, every entry attributed to pkg
 // whatever package name the advisory itself uses (repos name their packages freely: `php`/`sapi-fpm`,
 // `other`/`WordPress`).
-// GET {base}/repos/{repo}/security-advisories?per_page=100&state=published, paged by &page=N until a short page,
-// at most 20 pages.
+// GET {base}/repos/{repo}/security-advisories?per_page=100&state=published. The endpoint ignores &page=N: it is
+// cursor-paged, so the pages follow the Link header's rel="next" (an after= cursor) until there is none, at most
+// 20 pages.
 func (c Client) Repo(ctx context.Context, repo string, pkg source.PackageRef) ([]source.Advisory, error) {
 	owner, name, ok := strings.Cut(repo, "/")
 	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
@@ -53,13 +55,17 @@ func (c Client) Repo(ctx context.Context, repo string, pkg source.PackageRef) ([
 	}
 
 	var out []source.Advisory
-	for page := 1; ; page++ {
+	next := endpoint
+	for page := 1; next != ""; page++ {
 		if page > maxPages {
 			return nil, fmt.Errorf("ghsa: %s: more than %d pages", repo, maxPages)
 		}
-		body, err := c.HTTP.Get(ctx, fmt.Sprintf("%s&page=%d", endpoint, page), maxBody, header...)
+		body, h, err := c.HTTP.GetWithHeader(ctx, next, maxBody, header...)
 		if err != nil {
 			return nil, fmt.Errorf("ghsa: %s: %w", repo, err)
+		}
+		if next, err = nextLink(h.Values("Link"), endpoint); err != nil {
+			return nil, fmt.Errorf("ghsa: %s page %d: %w", repo, page, err)
 		}
 		var items []json.RawMessage
 		if err := json.Unmarshal(body, &items); err != nil {
@@ -72,10 +78,39 @@ func (c Client) Repo(ctx context.Context, repo string, pkg source.PackageRef) ([
 			}
 			out = append(out, a)
 		}
-		if len(items) < perPage {
-			return out, nil
+	}
+	return out, nil
+}
+
+// nextLink is the rel="next" URL of a Link header, "" when there is none. It must point at the same scheme and
+// host as endpoint: the token travels with the request.
+func nextLink(links []string, endpoint string) (string, error) {
+	for _, l := range links {
+		for part := range strings.SplitSeq(l, ",") {
+			target, params, ok := strings.Cut(strings.TrimSpace(part), ";")
+			if !ok || !strings.HasPrefix(target, "<") || !strings.HasSuffix(target, ">") {
+				continue
+			}
+			isNext := false
+			for p := range strings.SplitSeq(params, ";") {
+				k, v, _ := strings.Cut(strings.TrimSpace(p), "=")
+				if strings.EqualFold(k, "rel") && slices.Contains(strings.Fields(strings.Trim(v, `"`)), "next") {
+					isNext = true
+				}
+			}
+			if !isNext {
+				continue
+			}
+			raw := target[1 : len(target)-1]
+			u, err := url.Parse(raw)
+			base, berr := url.Parse(endpoint)
+			if err != nil || berr != nil || u.Scheme != base.Scheme || u.Host != base.Host {
+				return "", errors.New("next page link points elsewhere")
+			}
+			return raw, nil
 		}
 	}
+	return "", nil
 }
 
 type cvss struct {

@@ -9,13 +9,59 @@ import (
 
 // QueueAlert inserts a unless its Dedup already exists; queued is false then. It sets a.ID when queued.
 func (s *Store) QueueAlert(ctx context.Context, a *Alert) (queued bool, err error) {
+	a.Covered, a.SentAt = false, nil
+	return insertAlert(ctx, s.db, a)
+}
+
+// CoverAlert stores a as covered: sent at a.CreatedAt without a push of its own, unless its Dedup already exists;
+// queued is false then. It sets a.ID when stored.
+func (s *Store) CoverAlert(ctx context.Context, a *Alert) (queued bool, err error) {
+	asCovered(a)
+	return insertAlert(ctx, s.db, a)
+}
+
+// QueueSummary queues summary and stores every alert of covered as covered (CoverAlert), in one transaction:
+// either the summary and all its covered rows are stored or none. A summary whose Dedup exists already stores
+// nothing; queued is false then. A covered row whose Dedup exists is left as it is.
+func (s *Store) QueueSummary(ctx context.Context, summary *Alert, covered []Alert) (queued bool, err error) {
+	summary.Covered, summary.SentAt = false, nil
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		if queued, err = insertAlert(ctx, tx, summary); err != nil || !queued {
+			return err
+		}
+		for i := range covered {
+			asCovered(&covered[i])
+			if _, err := insertAlert(ctx, tx, &covered[i]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return queued, nil
+}
+
+// asCovered marks a as covered, sent at its creation.
+func asCovered(a *Alert) {
+	at := a.CreatedAt
+	a.Covered, a.SentAt = true, &at
+}
+
+// insertAlert inserts a unless its Dedup exists and sets a.ID.
+func insertAlert(ctx context.Context, q interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}, a *Alert) (bool, error) {
 	var findingID any
 	if a.FindingID != 0 {
 		findingID = a.FindingID
 	}
-	err = s.db.QueryRowContext(ctx, `INSERT INTO alert (finding_id, product_id, dedup, level, title, body, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (dedup) DO NOTHING RETURNING id`,
-		findingID, a.ProductID, a.Dedup, a.Level, a.Title, a.Body, a.CreatedAt.Unix()).Scan(&a.ID)
+	err := q.QueryRowContext(ctx, `INSERT INTO alert (finding_id, product_id, dedup, level, title, body, created_at,
+			sent_at, covered)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (dedup) DO NOTHING RETURNING id`,
+		findingID, a.ProductID, a.Dedup, a.Level, a.Title, a.Body, a.CreatedAt.Unix(), nullTimePtr(a.SentAt),
+		boolInt(a.Covered)).Scan(&a.ID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -25,7 +71,8 @@ func (s *Store) QueueAlert(ctx context.Context, a *Alert) (queued bool, err erro
 	return true, nil
 }
 
-const alertCols = `id, finding_id, product_id, dedup, level, title, body, created_at, sent_at, attempts, last_error`
+const alertCols = `id, finding_id, product_id, dedup, level, title, body, created_at, sent_at, attempts, last_error,
+	covered`
 
 // queryAlerts reads the alerts of a query over alertCols.
 func (s *Store) queryAlerts(ctx context.Context, query string, args ...any) ([]Alert, error) {
@@ -43,7 +90,7 @@ func (s *Store) queryAlerts(ctx context.Context, query string, args ...any) ([]A
 			sent      sql.NullInt64
 		)
 		if err := rows.Scan(&a.ID, &findingID, &a.ProductID, &a.Dedup, &a.Level, &a.Title, &a.Body, &created, &sent,
-			&a.Attempts, &a.LastError); err != nil {
+			&a.Attempts, &a.LastError, &a.Covered); err != nil {
 			return nil, err
 		}
 		a.FindingID, a.CreatedAt, a.SentAt = findingID.Int64, unixTime(created), ptrFromNull(sent)

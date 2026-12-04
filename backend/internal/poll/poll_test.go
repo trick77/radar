@@ -585,7 +585,18 @@ func TestFreshInstallIsQuiet(t *testing.T) {
 	e.src.epss["CVE-2026-114938"] = signal.EPSSScore{Score: 0.725, Percentile: 0.99}
 	e.src.redhat["CVE-2026-114938"] = signal.RedHatRating{Severity: source.SeverityCritical, Score: 9.1}
 
-	e.scan(t)
+	// The clock stands on a Tuesday, past Monday 07:00: the week's digest is due, but not before a product is
+	// baselined.
+	e.run(t, e.p.PassFast)
+	e.run(t, e.p.PassSlow)
+	pending, err := e.st.PendingAlerts(ctx, alert.MaxAttempts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 0 {
+		t.Errorf("alerts before the first complete scan = %+v", pending)
+	}
+	e.run(t, e.p.PassDaily)
 
 	for _, id := range []string{"litellm", "java"} {
 		if e.product(t, id).BaselineAt == nil {
@@ -608,20 +619,52 @@ func TestFreshInstallIsQuiet(t *testing.T) {
 	}
 
 	e.run(t, e.p.PassSlow) // a later pass with the same signals stays quiet too
-	pending, err := e.st.PendingAlerts(ctx, alert.MaxAttempts)
-	if err != nil {
+	if pending, err = e.st.PendingAlerts(ctx, alert.MaxAttempts); err != nil {
 		t.Fatal(err)
 	}
-	summaries := map[string]int{}
+	summaries, digests := map[string]int{}, 0
 	for _, a := range pending {
 		switch {
 		case a.FindingID != 0:
 			t.Errorf("per-finding alert = %+v", a)
 		case strings.HasPrefix(a.Dedup, "baseline:"):
 			summaries[a.ProductID]++
+		case strings.HasPrefix(a.Dedup, "digest:"):
+			digests++
 		}
 	}
 	if summaries["litellm"] != 1 || summaries["java"] != 1 || len(summaries) != 2 {
 		t.Errorf("summary alerts = %v", summaries)
+	}
+	if digests != 1 {
+		t.Errorf("%d digests after the first complete scan, want 1", digests)
+	}
+}
+
+// The digest leaves out a product still waiting for its baseline.
+func TestDigestOnlyCoversBaselinedProducts(t *testing.T) {
+	lite := litellmProduct
+	lite.Repo = ""
+	e := newEnv(t, lite)
+	e.withAlerter(t)
+	e.src.add("litellm", SrcOSV, pypiAdvisory("osv", "CVE-2026-1", nil, source.SeverityCritical,
+		vercmp.Range{Introduced: "1.0", Fixed: "2.0"}))
+	e.scan(t)
+	e.sync(t, lite, javaProduct)
+	e.src.add("java", SrcOpenJDK, openjdkAdvisory("CVE-2026-114938", 9.8, "25.0.5.0.3"))
+	e.clk.add(7 * 24 * time.Hour) // next week's digest
+	e.run(t, e.p.PassFast)
+	var digest *store.Alert
+	for _, a := range e.pending(t) {
+		if strings.HasPrefix(a.Dedup, "digest:") && a.Dedup != "digest:2026-W49" {
+			digest = &a
+		}
+	}
+	if digest == nil {
+		t.Fatal("no digest for the new week")
+	}
+	if strings.Contains(digest.Body, "Java") || strings.Contains(digest.Body, "CVE-2026-114938") ||
+		!strings.Contains(digest.Body, "LiteLLM") {
+		t.Errorf("digest = %q", digest.Body)
 	}
 }

@@ -157,6 +157,7 @@ type cpeMatch struct {
 	Vulnerable            bool   `json:"vulnerable"`
 	Criteria              string `json:"criteria"`
 	VersionStartIncluding string `json:"versionStartIncluding"`
+	VersionStartExcluding string `json:"versionStartExcluding"`
 	VersionEndExcluding   string `json:"versionEndExcluding"`
 	VersionEndIncluding   string `json:"versionEndIncluding"`
 }
@@ -306,12 +307,17 @@ func affected(r record, cpe string, pkg source.PackageRef) (source.Affected, boo
 					continue
 				}
 				found = true
-				if m.VersionStartIncluding != "" || m.VersionEndExcluding != "" || m.VersionEndIncluding != "" {
-					aff.Ranges = append(aff.Ranges, vercmp.Range{
+				if m.VersionStartIncluding != "" || m.VersionStartExcluding != "" || m.VersionEndExcluding != "" ||
+					m.VersionEndIncluding != "" {
+					r := vercmp.Range{
 						Introduced:   m.VersionStartIncluding,
 						Fixed:        m.VersionEndExcluding,
 						LastAffected: m.VersionEndIncluding,
-					})
+					}
+					if m.VersionStartIncluding == "" && m.VersionStartExcluding != "" {
+						r.Introduced, r.IntroducedExclusive = m.VersionStartExcluding, true
+					}
+					aff.Ranges = append(aff.Ranges, r)
 					continue
 				}
 				fields := strings.Split(m.Criteria, ":")

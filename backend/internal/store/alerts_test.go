@@ -118,3 +118,50 @@ func TestAlertQueries_closedStore(t *testing.T) {
 		}
 	}
 }
+
+func TestQueueSummary_coversTriggersInOneTransaction(t *testing.T) {
+	s := open(t)
+	ctx := t.Context()
+	addProduct(t, s, "p")
+	id, _ := upsert(t, s, source.Advisory{Source: "nvd", ID: "CVE-2026-1"}, t0)
+	f := Finding{VulnID: id, ProductID: "p", Component: "core", Running: "1.0", Version: "1.0",
+		Verdict: VerdictAffected, Level: LevelNow, Triggers: []string{"kev"}, LastSeen: t0}
+	if _, _, err := s.SaveFinding(ctx, &f); err != nil {
+		t.Fatal(err)
+	}
+	summary := Alert{ProductID: "p", Dedup: "baseline:p:1", Title: "Baseline", Body: "1 finding", CreatedAt: t0}
+	cover := []Alert{{FindingID: f.ID, ProductID: "p", Dedup: "fx:kev", Level: LevelNow, Title: "covered",
+		CreatedAt: t0}}
+	queued, err := s.QueueSummary(ctx, &summary, cover)
+	if err != nil || !queued {
+		t.Fatalf("queue = %v, %v", queued, err)
+	}
+	as, _ := s.AlertsFor(ctx, f.ID)
+	if len(as) != 1 || !as[0].Covered || as[0].SentAt == nil || !as[0].SentAt.Equal(t0) {
+		t.Errorf("covered rows = %+v", as)
+	}
+	if pending, _ := s.PendingAlerts(ctx, 5); len(pending) != 1 || pending[0].Dedup != "baseline:p:1" ||
+		pending[0].Covered {
+		t.Errorf("pending = %+v, want only the summary", pending)
+	}
+	again := Alert{ProductID: "p", Dedup: "baseline:p:1", Title: "again", CreatedAt: t0}
+	more := []Alert{{FindingID: f.ID, ProductID: "p", Dedup: "fx:epss", Title: "covered", CreatedAt: t0}}
+	if queued, err := s.QueueSummary(ctx, &again, more); err != nil || queued {
+		t.Errorf("repeat = %v, %v", queued, err)
+	}
+	if as, _ := s.AlertsFor(ctx, f.ID); len(as) != 1 {
+		t.Errorf("a repeated summary covered more: %+v", as)
+	}
+	// A failing covered row rolls the summary back.
+	bad := Alert{ProductID: "p", Dedup: "baseline:p:2", Title: "b", CreatedAt: t0}
+	if _, err := s.QueueSummary(ctx, &bad, []Alert{{FindingID: 999999, Dedup: "f999999:kev", CreatedAt: t0}}); err == nil {
+		t.Fatal("a row of an unknown finding was stored")
+	}
+	if pending, _ := s.PendingAlerts(ctx, 5); len(pending) != 1 {
+		t.Errorf("pending after the failed summary = %+v", pending)
+	}
+	c := Alert{FindingID: f.ID, ProductID: "p", Dedup: "fx:cvss", Title: "covered", CreatedAt: t0}
+	if queued, err := s.CoverAlert(ctx, &c); err != nil || !queued || !c.Covered {
+		t.Errorf("cover = %v, %v, %+v", queued, err, c)
+	}
+}

@@ -312,6 +312,7 @@ func (p *Poller) ingestNVD(ctx context.Context, ps *pass) error {
 			return err
 		}
 		p.slowOK[prod.ID] = ok
+		p.noteIngest(prod)
 	}
 	if ps.ok[SrcNVD] {
 		ps.cursor[SrcNVD] = ps.now.UTC().Format(time.RFC3339)

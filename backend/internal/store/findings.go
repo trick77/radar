@@ -40,6 +40,7 @@ const levelRankSQL = `CASE level WHEN 'now' THEN 3 WHEN 'soon' THEN 2 WHEN 'watc
 
 // SaveFinding inserts f or updates the row with the same (vuln, product, component, running): version, verdict,
 // fixed_in, level, triggers and last_seen are overwritten, resolved_at is cleared, first_seen and baseline are kept.
+// Re-opening a resolved row deletes its alerts in the same transaction, so its triggers alert again.
 // It sets f.ID (and f.FirstSeen, f.Baseline to the kept values) and reports whether the row is new (or was resolved
 // before) and the level it had before ("" when new). A zero f.FirstSeen on a new row is f.LastSeen.
 func (s *Store) SaveFinding(ctx context.Context, f *Finding) (isNew bool, prevLevel string, err error) {
@@ -74,6 +75,12 @@ func (s *Store) SaveFinding(ctx context.Context, f *Finding) (isNew bool, prevLe
 		}
 		isNew, prevLevel = resolved.Valid, level
 		f.ID, f.Baseline, f.FirstSeen = id, baseline, unixTime(firstSeen)
+		if resolved.Valid {
+			// Re-opened: what was told before the resolve is old news, its triggers alert afresh.
+			if _, err := tx.ExecContext(ctx, `DELETE FROM alert WHERE finding_id = ?`, id); err != nil {
+				return err
+			}
+		}
 		_, err = tx.ExecContext(ctx, `UPDATE finding SET version = ?, verdict = ?, fixed_in = ?, level = ?,
 			triggers = ?, last_seen = ?, resolved_at = NULL WHERE id = ?`,
 			f.Version, f.Verdict, f.FixedIn, f.Level, triggers, f.LastSeen.Unix(), id)
@@ -86,11 +93,39 @@ func (s *Store) SaveFinding(ctx context.Context, f *Finding) (isNew bool, prevLe
 	return isNew, prevLevel, nil
 }
 
-// ResolveFinding marks a finding resolved at at; a finding already resolved keeps its time.
+// ResolveFinding marks a finding resolved at at and drops its mute; a finding already resolved keeps its time.
 func (s *Store) ResolveFinding(ctx context.Context, id int64, at time.Time) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE finding SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL`,
-		at.Unix(), id)
-	return err
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE finding SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL`,
+			at.Unix(), id); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM mute WHERE finding_id = ?`, id)
+		return err
+	})
+}
+
+// InheritFinding hands what finding from has been told and decided over to finding to, its successor after the
+// running version changed: to takes from's baseline and first_seen, from's alerts move to to (dedup re-keyed
+// "f<to>:<trigger>", a key to already holds stays where it is) and from's mute is copied unless to has one. One
+// transaction.
+func (s *Store) InheritFinding(ctx context.Context, from, to int64) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE finding SET
+				baseline = (SELECT baseline FROM finding WHERE id = ?),
+				first_seen = (SELECT first_seen FROM finding WHERE id = ?)
+			WHERE id = ? AND EXISTS (SELECT 1 FROM finding WHERE id = ?)`, from, from, to, from); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE OR IGNORE alert SET finding_id = ?,
+				dedup = 'f' || ? || substr(dedup, instr(dedup, ':'))
+			WHERE finding_id = ?`, to, to, from); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO mute (finding_id, muted_at, level, note)
+			SELECT ?, muted_at, level, note FROM mute WHERE finding_id = ? ON CONFLICT (finding_id) DO NOTHING`, to, from)
+		return err
+	})
 }
 
 const findingCols = `id, vuln_id, product_id, component, running, version, verdict, fixed_in, level, triggers,

@@ -366,3 +366,37 @@ func TestConvertEdges(t *testing.T) {
 		t.Errorf("unanalysed verdict = %v", v)
 	}
 }
+
+func TestVersionStartExcludingIsAnExclusiveLowerBound(t *testing.T) {
+	raw := []byte(`{"id":"CVE-2000-3","configurations":[{"nodes":[{"cpeMatch":[
+		{"vulnerable":true,"criteria":"cpe:2.3:a:php:php:*:*:*:*:*:*:*:*",
+			"versionStartExcluding":"8.3.10","versionEndExcluding":"8.3.14"}]}]}]}`)
+	pkg := source.PackageRef{Ecosystem: "PHP", Name: "php"}
+	a, err := convert(raw, "cpe:2.3:a:php:php", pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := vercmp.Range{Introduced: "8.3.10", IntroducedExclusive: true, Fixed: "8.3.14"}
+	if len(a.Affected) != 1 || len(a.Affected[0].Ranges) != 1 || a.Affected[0].Ranges[0] != want {
+		t.Fatalf("Affected = %+v", a.Affected)
+	}
+	for ver, want := range map[string]source.Verdict{"8.3.10": source.NotAffected, "8.3.11": source.AffectedYes,
+		"8.2.5": source.NotAffected, "8.3.14": source.NotAffected} {
+		if v, _ := source.Match(a, pkg, ver); v != want {
+			t.Errorf("%s = %v, want %v", ver, v, want)
+		}
+	}
+
+	// A match with only the exclusive start is kept: every later version is affected.
+	only := []byte(`{"id":"CVE-2000-4","configurations":[{"nodes":[{"cpeMatch":[
+		{"vulnerable":true,"criteria":"cpe:2.3:a:php:php:*:*:*:*:*:*:*:*","versionStartExcluding":"8.3.10"}]}]}]}`)
+	if a, err = convert(only, "cpe:2.3:a:php:php", pkg); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := source.Match(a, pkg, "8.3.11"); v != source.AffectedYes {
+		t.Errorf("start-only 8.3.11 = %v, Affected %+v", v, a.Affected)
+	}
+	if v, _ := source.Match(a, pkg, "8.3.10"); v != source.NotAffected {
+		t.Errorf("start-only 8.3.10 = %v", v)
+	}
+}

@@ -74,8 +74,12 @@ func (a *api) buildVuln(r *http.Request, rd *reader, v store.Vuln) (VulnDetail, 
 		Signals: vi.signals, Plain: textRow(plain, plainOK), Needs: textRow(needs, needsOK),
 		Records: make([]RecordRow, 0, len(recs)), Timeline: timeline(v, recs, sg, fes)}
 	d.Level, d.Triggers = vulnLevel(fs)
+	watched, err := rd.watchedPackages()
+	if err != nil {
+		return VulnDetail{}, err
+	}
 	for _, rec := range recs {
-		d.Records = append(d.Records, recordRow(rec))
+		d.Records = append(d.Records, recordRow(rec, watched))
 	}
 	if d.Findings, err = rd.findingRows(fs); err != nil {
 		return VulnDetail{}, err

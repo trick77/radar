@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/trick77/radar/internal/level"
 	"github.com/trick77/radar/internal/source"
@@ -62,8 +63,8 @@ func (p *Poller) buildIndex(ctx context.Context) (recordIndex, error) {
 	return idx, nil
 }
 
-// judgeAll judges every product, then sets the baseline of each product whose first complete scan is done: its
-// advisory fetches succeeded and every signal feed has completed once (signalsReady).
+// judgeAll judges every product, then sets the baseline of each product whose first complete scan is done (ready),
+// and of each component added to an already baselined product once the same holds.
 func (p *Poller) judgeAll(ctx context.Context, ps *pass) error {
 	idx, err := p.buildIndex(ctx)
 	if err != nil {
@@ -73,48 +74,72 @@ func (p *Poller) judgeAll(ctx context.Context, ps *pass) error {
 	if err != nil {
 		return err
 	}
-	var ready, asked bool // signalsReady, asked once and only when a product waits for its baseline
 	for _, prod := range prods {
-		if err := p.judgeProduct(ctx, ps, idx, prod); err != nil {
-			return err
-		}
-		if prod.BaselineAt != nil || !p.fastOK[prod.ID] || needsNVD(prod.Kind) && !p.slowOK[prod.ID] {
-			continue
-		}
-		if !asked {
-			if ready, err = p.signalsReady(ctx, ps); err != nil {
+		var compBase map[string]time.Time // nil while the product itself waits for its baseline
+		if prod.BaselineAt != nil {
+			if compBase, err = p.o.Store.ComponentBaselines(ctx, prod.ID); err != nil {
 				return err
 			}
-			asked = true
 		}
-		if !ready {
-			continue
-		}
-		if err := p.o.Store.SetBaseline(ctx, prod.ID, ps.now); err != nil {
+		pending, err := p.judgeProduct(ctx, ps, idx, prod, compBase)
+		if err != nil {
 			return err
 		}
-		ps.changed = true
+		if prod.BaselineAt == nil {
+			if !p.ready(prod.ID, prod) {
+				continue
+			}
+			if err := p.o.Store.SetBaseline(ctx, prod.ID, ps.now); err != nil {
+				return err
+			}
+			ps.changed = true
+			continue
+		}
+		for _, name := range pending {
+			key := prod.ID + "\x00" + name
+			if p.ingestAt[key] == 0 { // judged with complete advisories for the first time now
+				p.note(key, prod)
+				continue
+			}
+			if !p.ready(key, prod) {
+				continue
+			}
+			if err := p.o.Store.SetComponentBaseline(ctx, prod.ID, name, ps.now); err != nil {
+				return err
+			}
+			ps.changed = true
+		}
 	}
 	return nil
 }
 
-// signalsReady reports whether every signal feed has completed once, counting this pass's successes that finish
-// has not stored yet: KEV, nuclei and EPSS have a success, and a Red Hat pass ran (whatever its lookups gave). Until
-// then a baseline would let the first signals arrive as news about every finding.
-func (p *Poller) signalsReady(ctx context.Context, ps *pass) (bool, error) {
-	for _, src := range []string{SrcKEV, SrcNuclei, SrcEPSS, SrcRedHat} {
-		if ps.ok[src] && (src == SrcRedHat || ps.failed[src] == nil) {
-			continue
-		}
-		st, err := p.o.Store.SourceState(ctx, src)
-		if err != nil {
-			return false, err
-		}
-		if st.LastOK == nil && (src != SrcRedHat || st.LastErr == nil) {
-			return false, nil
-		}
+// complete reports whether a product's latest advisory fetches all succeeded: the fast sources and, for a product
+// NVD serves, NVD.
+func (p *Poller) complete(prod store.Product) bool {
+	return p.fastOK[prod.ID] && (!needsNVD(prod.Kind) || p.slowOK[prod.ID])
+}
+
+// noteIngest records the step at which a product's advisories were first complete.
+func (p *Poller) noteIngest(prod store.Product) { p.note(prod.ID, prod) }
+
+// note records under key (a product id, or product id NUL component name) the step at which prod's advisories were
+// first complete; a recorded step is kept.
+func (p *Poller) note(key string, prod store.Product) {
+	if p.ingestAt[key] != 0 || !p.complete(prod) {
+		return
 	}
-	return true, nil
+	p.seq++
+	p.ingestAt[key] = p.seq
+}
+
+// ready reports whether the first complete scan of key (a product, or a component added to a baselined product)
+// is done since this process started: prod's advisories are complete, and a slow pass (KEV, nuclei) and a daily
+// pass (EPSS, Red Hat) completed their signal feeds after key's advisories were first complete. Signal states of
+// earlier runs do not count: a product added to a running install would be baselined on its first fast pass and its
+// old findings would then arrive one by one as the signals are applied.
+func (p *Poller) ready(key string, prod store.Product) bool {
+	at := p.ingestAt[key]
+	return at != 0 && p.complete(prod) && p.slowAt > at && p.dailyAt > at
 }
 
 // verdict is a vuln's judgement against one component version. last is the highest LastAffected bound of the
@@ -128,17 +153,34 @@ type verdict struct {
 // findingKey identifies a finding within a product.
 type findingKey struct{ vuln, component, running string }
 
+// judged is one verdict of a judge run, saved once every verdict of the product is known.
+type judged struct {
+	key      findingKey
+	t        Target
+	ver      string
+	vd       verdict
+	quiet    bool // the product or the component waits for its baseline
+	old      store.Finding
+	had      bool
+	inherits *store.Finding // the finding of the running version this one replaces
+}
+
 // judgeProduct judges every running version and component of prod: findings are saved, the open findings no longer
-// produced are resolved.
-func (p *Poller) judgeProduct(ctx context.Context, ps *pass, idx recordIndex, prod store.Product) error {
+// produced are resolved. compBase holds the baselined components of a baselined product (nil while the product
+// waits for its own baseline); a component missing from it was added later and is returned in pending, its findings
+// saved as baseline findings without activity, so the alerter summarises them once.
+// A new finding of a vuln and component whose finding at another running version is resolved in the same run (the
+// running version changed) inherits that finding's baseline, first_seen, alerts and mute, without activity.
+func (p *Poller) judgeProduct(ctx context.Context, ps *pass, idx recordIndex, prod store.Product,
+	compBase map[string]time.Time) (pending []string, err error) {
 	st := p.o.Store
 	targets, err := p.targets(ctx, prod)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	cvs, err := st.ComponentVersions(ctx, prod.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	compVer := map[[2]string]string{}
 	for _, cv := range cvs {
@@ -146,23 +188,29 @@ func (p *Poller) judgeProduct(ctx context.Context, ps *pass, idx recordIndex, pr
 	}
 	openList, err := st.Findings(ctx, store.FindingQuery{ProductID: prod.ID})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	open := map[findingKey]store.Finding{}
 	for _, f := range openList {
 		open[findingKey{f.VulnID, f.Component, f.Running}] = f
 	}
 	produced := map[findingKey]bool{}
+	var todo []judged
 	for _, t := range targets {
 		var rels []store.Release // the component's releases, read when a fix target is needed
 		pluginVer := ""
 		if t.Component.Role == store.RolePlugin {
 			if pluginVer, err = p.latestRelease(ctx, prod.ID, t); err != nil {
-				return err
+				return nil, err
 			}
 			if pluginVer == "" {
-				continue
+				continue // not judged yet: a new plugin stays pending until it is
 			}
+		}
+		quiet := compBase == nil
+		if _, ok := compBase[t.Component.Name]; compBase != nil && !ok {
+			quiet = true
+			pending = append(pending, t.Component.Name)
 		}
 		for _, run := range t.Running {
 			ver, ok := compVer[[2]string{run, t.Component.Name}]
@@ -185,17 +233,21 @@ func (p *Poller) judgeProduct(ctx context.Context, ps *pass, idx recordIndex, pr
 					// The source only says "last affected": the fix is the next release of the line.
 					if rels == nil {
 						if rels, err = st.Releases(ctx, prod.ID, t.Component.Name); err != nil {
-							return err
+							return nil, err
 						}
 					}
 					if sc, ok := vercmp.ForEcosystem(t.Packages[0].Ecosystem); ok {
 						vd.fixed = fixTarget(sc, rels, vd.last, ver)
 					}
 				}
-				if err := p.saveFinding(ctx, ps, prod, t, run, ver, vulnID, vd, old, had); err != nil {
-					return err
-				}
+				todo = append(todo, judged{key: key, t: t, ver: ver, vd: vd, quiet: quiet, old: old, had: had})
 			}
+		}
+	}
+	predecessors(todo, open, produced)
+	for _, j := range todo {
+		if err := p.saveFinding(ctx, ps, prod, j); err != nil {
+			return nil, err
 		}
 	}
 	for _, key := range slices.SortedFunc(maps.Keys(open), compareKeys) {
@@ -204,14 +256,48 @@ func (p *Poller) judgeProduct(ctx context.Context, ps *pass, idx recordIndex, pr
 		}
 		f := open[key]
 		if err := st.ResolveFinding(ctx, f.ID, ps.now); err != nil {
-			return err
+			return nil, err
 		}
 		text := fmt.Sprintf("%s no longer affects %s %s", f.VulnID, f.Component, f.Version)
 		if err := ps.activity(ctx, "finding-resolved", prod.ID, f.VulnID, text); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return pending, nil
+}
+
+// predecessors pairs each verdict without an open finding with an open finding of the same vuln and component at
+// another running version that this run does not produce any more; the oldest such finding (first_seen, then id)
+// goes first, each is handed over once.
+func predecessors(todo []judged, open map[findingKey]store.Finding, produced map[findingKey]bool) {
+	var gone []store.Finding
+	for key, f := range open {
+		if !produced[key] {
+			gone = append(gone, f)
+		}
+	}
+	if len(gone) == 0 {
+		return
+	}
+	slices.SortFunc(gone, func(a, b store.Finding) int {
+		return cmp.Or(a.FirstSeen.Compare(b.FirstSeen), cmp.Compare(a.ID, b.ID))
+	})
+	used := map[int64]bool{}
+	for i := range todo {
+		j := &todo[i]
+		if j.had {
+			continue
+		}
+		for k := range gone {
+			g := &gone[k]
+			if used[g.ID] || g.VulnID != j.key.vuln || g.Component != j.key.component {
+				continue
+			}
+			used[g.ID] = true
+			j.inherits = g
+			break
+		}
+	}
 }
 
 func compareKeys(a, b findingKey) int {
@@ -351,11 +437,12 @@ func (ps *pass) vuln(ctx context.Context, st *store.Store, id string) (store.Vul
 	return v, err
 }
 
-// saveFinding levels and stores one finding and writes its activity, both only after the product's baseline:
-// finding-new for a new finding, level-up when the level rose.
-func (p *Poller) saveFinding(ctx context.Context, ps *pass, prod store.Product, t Target, run, ver, vulnID string,
-	vd verdict, old store.Finding, had bool) error {
+// saveFinding levels and stores one finding and writes its activity, both only after the product's and the
+// component's baseline and not for a finding that inherits from its predecessor: finding-new for a new finding,
+// level-up when the level rose.
+func (p *Poller) saveFinding(ctx context.Context, ps *pass, prod store.Product, j judged) error {
 	st := p.o.Store
+	t, run, ver, vulnID, vd, old, had := j.t, j.key.running, j.ver, j.key.vuln, j.vd, j.old, j.had
 	sg, err := ps.signal(ctx, st, vulnID)
 	if err != nil {
 		return err
@@ -375,8 +462,7 @@ func (p *Poller) saveFinding(ctx context.Context, ps *pass, prod store.Product, 
 		verdictText = store.VerdictUnknown
 	}
 	f := &store.Finding{VulnID: vulnID, ProductID: prod.ID, Component: t.Component.Name, Running: run, Version: ver,
-		Verdict: verdictText, FixedIn: vd.fixed, Level: lvl, Triggers: triggers, Baseline: prod.BaselineAt == nil,
-		LastSeen: ps.now}
+		Verdict: verdictText, FixedIn: vd.fixed, Level: lvl, Triggers: triggers, Baseline: j.quiet, LastSeen: ps.now}
 	isNew, prev, err := st.SaveFinding(ctx, f)
 	if err != nil {
 		return err
@@ -385,11 +471,15 @@ func (p *Poller) saveFinding(ctx context.Context, ps *pass, prod store.Product, 
 		old.Level != f.Level || !slices.Equal(old.Triggers, f.Triggers) {
 		ps.changed = true
 	}
+	if isNew && j.inherits != nil {
+		return st.InheritFinding(ctx, j.inherits.ID, f.ID)
+	}
 	switch {
-	case isNew && prod.BaselineAt != nil:
+	case j.quiet:
+	case isNew:
 		text := fmt.Sprintf("%s affects %s %s (%s)", vulnID, t.Component.Name, ver, lvl)
 		return ps.activity(ctx, "finding-new", prod.ID, vulnID, text)
-	case !isNew && prod.BaselineAt != nil && store.LevelRank(lvl) > store.LevelRank(prev):
+	case store.LevelRank(lvl) > store.LevelRank(prev):
 		text := fmt.Sprintf("%s on %s %s rose from %s to %s", vulnID, t.Component.Name, ver, prev, lvl)
 		return ps.activity(ctx, "level-up", prod.ID, vulnID, text)
 	}

@@ -2,7 +2,7 @@
 
 # Database schema
 
-18 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+19 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## activity
 
@@ -42,6 +42,7 @@ Go types:
 | `sent_at` | INTEGER | yes |  |  |
 | `attempts` | INTEGER | no | `0` |  |
 | `last_error` | TEXT | no | `''` |  |
+| `covered` | INTEGER | no | `0` |  |
 
 Foreign keys:
 
@@ -75,6 +76,22 @@ Indexes:
 Checks:
 
 - `CHECK (role IN ('self','managed','plugin'))`
+
+## component_baseline
+
+Go types:
+
+- `store.ComponentBaseline` (internal/store): ComponentBaseline is when a component's first complete scan finished. A component of a baselined product without one was added later: its first findings are summarised once instead of pushed one by one.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `product_id` | TEXT | no |  | 1 |
+| `component` | TEXT | no |  | 2 |
+| `baseline_at` | INTEGER | no |  |  |
+
+Foreign keys:
+
+- `product_id` → `product` (`id`), on delete CASCADE
 
 ## component_package
 
@@ -408,12 +425,18 @@ erDiagram
         INTEGER sent_at
         INTEGER attempts
         TEXT last_error
+        INTEGER covered
     }
     component {
         INTEGER id PK
         TEXT product_id FK
         TEXT name
         TEXT role
+    }
+    component_baseline {
+        TEXT product_id PK, FK
+        TEXT component PK
+        INTEGER baseline_at
     }
     component_package {
         INTEGER component_id PK, FK
@@ -557,6 +580,7 @@ erDiagram
     }
     alert }o--o| finding : "finding_id"
     component }o--|| product : "product_id"
+    component_baseline }o--|| product : "product_id"
     component_package }o--|| component : "component_id"
     component_version }o--|| product : "product_id"
     cycle }o--|| product : "product_id"

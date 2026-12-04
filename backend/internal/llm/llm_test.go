@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -379,5 +380,59 @@ func TestFromEnv_off(t *testing.T) {
 	}
 	if _, err := FromEnv("no-such-model", llmwire.Config{Registry: llmwiretest.Registry(), Lookup: none}); err == nil {
 		t.Error("unknown model: no error")
+	}
+}
+
+func TestRun_failuresDoNotStarveTheBudget(t *testing.T) {
+	e := newEnv(t, 1)
+	for i := range 5 {
+		id := fmt.Sprintf("CVE-2026-%d", i+1)
+		e.advisory(id, "details")
+		e.finding(id, store.LevelNow)
+	}
+	// The two most urgent fail; the run moves on and still writes one vuln.
+	e.chat.errs = []error{errors.New("502"), errors.New("502")}
+	e.run()
+	written := func() int {
+		n := 0
+		for i := range 5 {
+			if _, ok := e.output(fmt.Sprintf("CVE-2026-%d", i+1), KindNeeds); ok {
+				n++
+			}
+		}
+		return n
+	}
+	if n := written(); n != 1 {
+		t.Fatalf("written after the first run = %d, want 1", n)
+	}
+	// Within six hours the failed ones are skipped: the next run writes another, without asking them again.
+	calls := len(e.chat.calls)
+	e.now = e.now.Add(time.Hour)
+	e.run()
+	if n := written(); n != 2 {
+		t.Errorf("written after the second run = %d, want 2", n)
+	}
+	if got := len(e.chat.calls) - calls; got != 2 {
+		t.Errorf("calls in the second run = %d, want the two kinds of one vuln", got)
+	}
+	// Every answer failing: at most 3×MaxPerRun vulns are asked.
+	e2 := newEnv(t, 1)
+	for i := range 5 {
+		id := fmt.Sprintf("CVE-2026-%d", i+1)
+		e2.advisory(id, "details")
+		e2.finding(id, store.LevelNow)
+	}
+	e2.chat.errs = slices.Repeat([]error{errors.New("502")}, 10)
+	e2.run()
+	if len(e2.chat.calls) != 3 {
+		t.Errorf("calls with every answer failing = %d, want 3", len(e2.chat.calls))
+	}
+	// After six hours a failed vuln is tried again: the most urgent one comes first again.
+	first := e2.chat.calls[0].user
+	e2.chat.errs = nil
+	e2.now = e2.now.Add(7 * time.Hour)
+	e2.run()
+	if len(e2.chat.calls) != 5 || e2.chat.calls[3].user != first {
+		t.Errorf("calls after seven hours = %d, first not the vuln failed before", len(e2.chat.calls)-3)
 	}
 }
