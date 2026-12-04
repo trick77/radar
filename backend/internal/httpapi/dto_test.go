@@ -108,14 +108,17 @@ func TestHighest(t *testing.T) {
 		{ID: 3, Level: store.LevelNow, FirstSeen: now.Add(-time.Hour)},
 		{ID: 4, Level: store.LevelNow, FirstSeen: now, ResolvedAt: &resolved},
 	}
-	if got := highest(fs); got == nil || got.ID != 3 {
-		t.Errorf("highest = %+v, want 3", got)
+	// Without its product known, a finding's action is its level.
+	r := &reader{byID: map[string]store.Product{}}
+	if got, action, err := r.highest(fs); err != nil || got == nil || got.ID != 3 || action != store.LevelNow {
+		t.Errorf("highest = %+v %q %v, want 3", got, action, err)
 	}
-	if got := highest(fs[3:]); got != nil {
-		t.Errorf("highest(resolved only) = %+v", got)
+	if got, _, err := r.highest(fs[3:]); err != nil || got != nil {
+		t.Errorf("highest(resolved only) = %+v %v", got, err)
 	}
-	if lvl, triggers := vulnLevel(fs[3:]); lvl != "clear" || triggers == nil || len(triggers) != 0 {
-		t.Errorf("vulnLevel(resolved only) = %q %#v", lvl, triggers)
+	if lvl, triggers, err := r.vulnLevel(fs[3:]); err != nil || lvl != "clear" || triggers == nil ||
+		len(triggers) != 0 {
+		t.Errorf("vulnLevel(resolved only) = %q %#v %v", lvl, triggers, err)
 	}
 }
 

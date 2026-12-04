@@ -61,10 +61,8 @@ func TestPatchable(t *testing.T) {
 			if got := p.Patchable(tt.f); got != tt.want {
 				t.Errorf("Patchable = %v, want %v", got, tt.want)
 			}
-			if tt.f.Component == "bazarr" {
-				if got := p.Release(tt.f); got != tt.release {
-					t.Errorf("Release = %q, want %q", got, tt.release)
-				}
+			if got := p.Release(tt.f); got != tt.release {
+				t.Errorf("Release = %q, want %q", got, tt.release)
 			}
 		})
 	}
@@ -145,5 +143,23 @@ func TestLoad(t *testing.T) {
 	f := store.Finding{Component: "bazarr", Running: "1.6.2", FixedIn: "1.6.3-beta.11", Level: store.LevelNow}
 	if p.Self != "bazarr" || !slices.Equal(p.Stable, []string{"1.6.2"}) || p.Patchable(f) {
 		t.Errorf("Load = %+v, patchable %v", p, p.Patchable(f))
+	}
+}
+
+func TestFixedBelow(t *testing.T) {
+	p := New(vercmp.Dotted, "bazarr", nil)
+	for _, tt := range []struct {
+		fixed, running string
+		want           bool
+	}{
+		{"2.4.9", "2.5.1", true},
+		{"2.5.1", "2.5.1", true},
+		{"1.6.3-beta.11", "1.6.2", false},
+		{"", "1.6.2", false},
+		{"next", "1.6.2", false},
+	} {
+		if got := p.FixedBelow(store.Finding{FixedIn: tt.fixed, Running: tt.running}); got != tt.want {
+			t.Errorf("FixedBelow(%q, %q) = %v, want %v", tt.fixed, tt.running, got, tt.want)
+		}
 	}
 }

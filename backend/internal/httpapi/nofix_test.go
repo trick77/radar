@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/trick77/radar/internal/source"
@@ -54,8 +55,42 @@ func TestNoFix_countsAndRowLevel(t *testing.T) {
 		t.Errorf("components = %+v", d.Components)
 	}
 
+	findings := func(query string) []int64 {
+		t.Helper()
+		var got FindingList
+		fx.getJSON(t, "/api/v1/findings?"+query, &got)
+		return findingIDs(got.Findings)
+	}
+	for query, want := range map[string][]int64{
+		"level=nofix": {fx.f1.ID},
+		"level=now":   {},
+		"level=soon":  {fx.f3.ID},
+		// by action: soon before nofix before watch
+		"": {fx.f3.ID, fx.f1.ID, fx.f2.ID},
+	} {
+		if got := findings(query); !slices.Equal(got, want) {
+			t.Errorf("findings?%s = %v, want %v", query, got, want)
+		}
+	}
+	var v VulnDetail
+	fx.getJSON(t, "/api/v1/vulns/GHSA-aaaa-bbbb-cccc", &v)
+	if v.Level != "nofix" {
+		t.Errorf("vuln level = %q, want nofix", v.Level)
+	}
+
 	_, err = fx.st.PutReleases(ctx, "litellm", "litellm", []source.Release{{Version: "1.99.0"}}, now)
 	must(t, err)
+	if got := findings("level=now"); !slices.Equal(got, []int64{fx.f1.ID}) {
+		t.Errorf("findings?level=now with a stable fix = %v", got)
+	}
+	if got := findings("level=nofix"); len(got) != 0 {
+		t.Errorf("findings?level=nofix with a stable fix = %v", got)
+	}
+	v = VulnDetail{}
+	fx.getJSON(t, "/api/v1/vulns/GHSA-aaaa-bbbb-cccc", &v)
+	if v.Level != store.LevelNow {
+		t.Errorf("vuln level with a stable fix = %q, want now", v.Level)
+	}
 	ov = Overview{}
 	fx.getJSON(t, "/api/v1/overview", &ov)
 	if want := (Counts{Now: 1, Soon: 1, Watch: 1}); ov.Counts != want {

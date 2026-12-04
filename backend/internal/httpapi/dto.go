@@ -476,20 +476,28 @@ func trend(snaps []store.Snapshot, now time.Time) []TrendPoint {
 	return out
 }
 
-// highest is the open finding of the highest level, the latest first seen among those; nil when none is open.
-func highest(fs []store.Finding) *store.Finding {
-	var best *store.Finding
+// highest is the open finding of the highest action (now > soon > nofix > watch), the latest first seen among those,
+// and its action; nil when none is open.
+func (r *reader) highest(fs []store.Finding) (*store.Finding, string, error) {
+	var (
+		best       *store.Finding
+		bestAction string
+	)
 	for i := range fs {
 		f := &fs[i]
 		if f.ResolvedAt != nil {
 			continue
 		}
-		if best == nil || cmp.Or(cmp.Compare(store.LevelRank(f.Level), store.LevelRank(best.Level)),
+		action, err := r.action(*f)
+		if err != nil {
+			return nil, "", err
+		}
+		if best == nil || cmp.Or(cmp.Compare(patch.ActionRank(action), patch.ActionRank(bestAction)),
 			f.FirstSeen.Compare(best.FirstSeen)) > 0 {
-			best = f
+			best, bestAction = f, action
 		}
 	}
-	return best
+	return best, bestAction, nil
 }
 
 // vulnInfo is what a FindingRow needs of its vuln.
@@ -835,21 +843,14 @@ func (r *reader) productRow(p store.Product, open []store.Finding) (ProductRow, 
 			LatestInLineCheck: targetCheck(counts, inLine), LatestCheck: targetCheck(counts, latest),
 			Reported: pf.reported[rv.Version]})
 	}
-	var (
-		top       *store.Finding
-		topAction string
-	)
-	for i := range open {
-		f := &open[i]
-		if f.ResolvedAt != nil {
-			continue
+	for _, f := range open {
+		if f.ResolvedAt == nil {
+			row.Counts.add(patch.Action(f.Level, pf.fix.Patchable(f)))
 		}
-		action := patch.Action(f.Level, pf.fix.Patchable(*f))
-		row.Counts.add(action)
-		if top == nil || cmp.Or(cmp.Compare(patch.ActionRank(action), patch.ActionRank(topAction)),
-			f.FirstSeen.Compare(top.FirstSeen)) > 0 {
-			top, topAction = f, action
-		}
+	}
+	top, topAction, err := r.highest(open)
+	if err != nil {
+		return ProductRow{}, err
 	}
 	if top != nil {
 		vi, err := r.vuln(top.VulnID)
@@ -1132,11 +1133,12 @@ func timeline(v store.Vuln, recs []store.SourceRecord, sg store.Signal, fes []fi
 	return list(out)
 }
 
-// vulnLevel is a vuln's level and triggers: those of its most urgent open finding, clear when none is open.
-func vulnLevel(fs []store.Finding) (string, []string) {
-	top := highest(fs)
-	if top == nil {
-		return levelClear, []string{}
+// vulnLevel is a vuln's level and triggers: the action and triggers of its most urgent open finding, clear when
+// none is open.
+func (r *reader) vulnLevel(fs []store.Finding) (string, []string, error) {
+	top, action, err := r.highest(fs)
+	if err != nil || top == nil {
+		return levelClear, []string{}, err
 	}
-	return top.Level, list(top.Triggers)
+	return action, list(top.Triggers), nil
 }
