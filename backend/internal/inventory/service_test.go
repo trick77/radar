@@ -3,6 +3,7 @@ package inventory
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -432,6 +433,104 @@ func TestRemap(t *testing.T) {
 	}
 	if e.changes != changes {
 		t.Errorf("an idle remap published a change")
+	}
+}
+
+func TestVersionEnv_cleaned(t *testing.T) {
+	in := map[string]string{
+		"NGINX_VERSION":                      "1.31.10",
+		"njs_version":                        "0.9.1",
+		"PATH_VERSION_X":                     "1.0.0",
+		"EMPTY_VERSION":                      "",
+		"LONG_VERSION":                       strings.Repeat("1", 65),
+		strings.Repeat("A", 57) + "_VERSION": "1.0.0",
+		"_VERSION":                           "1.0.0",
+	}
+	got := versionEnv(in)
+	if len(got) != 1 || got["NGINX_VERSION"] != "1.31.10" {
+		t.Errorf("versionEnv = %v, want NGINX_VERSION alone", got)
+	}
+	if versionEnv(map[string]string{"x": "1"}) != nil || versionEnv(nil) != nil {
+		t.Error("nothing left: want nil")
+	}
+	// At most maxEnvVars are kept, the first by name.
+	many := map[string]string{}
+	for i := range maxEnvVars + 4 {
+		many[fmt.Sprintf("V%02d_VERSION", i)] = "1.0.0"
+	}
+	got = versionEnv(many)
+	if len(got) != maxEnvVars || got["V00_VERSION"] == "" || got[fmt.Sprintf("V%02d_VERSION", maxEnvVars-1)] == "" {
+		t.Errorf("versionEnv kept %d: %v", len(got), got)
+	}
+	if _, ok := got[fmt.Sprintf("V%02d_VERSION", maxEnvVars)]; ok {
+		t.Errorf("versionEnv kept a name past the first %d", maxEnvVars)
+	}
+}
+
+var nginxWatchlist = watch.Watchlist{Products: []watch.Product{
+	{ID: "nginx", Name: "nginx", Kind: watch.KindGitHub, Repo: "nginx/nginx", VersionEnv: "NGINX_VERSION",
+		Images: []string{"**/nginx"}},
+}}
+
+func TestIngest_versionFromEnv(t *testing.T) {
+	e := newSvcEnv(t, nginxWatchlist)
+	h := e.host(t, "web1")
+	web := ctr("web", "nginx:latest")
+	web.VersionEnv = map[string]string{"NGINX_VERSION": "1.31.10", "bad": "x"}
+	e.ingest(t, h, report([]agentwire.Container{web, ctr("old", "nginx:1.31.9")}, nil))
+	byName := map[string]store.HostImage{}
+	for _, im := range e.images(t) {
+		byName[im.Container] = im
+	}
+	if im := byName["web"]; im.ProductID != "nginx" || im.Version != "1.31.10" || im.VersionSource != SourceEnv ||
+		len(im.VersionEnv) != 1 || im.VersionEnv["NGINX_VERSION"] != "1.31.10" {
+		t.Errorf("web = %+v", im)
+	}
+	if im := byName["old"]; im.Version != "1.31.9" || im.VersionSource != SourceTag || im.VersionEnv != nil {
+		t.Errorf("old = %+v", im)
+	}
+	rvs := e.running(t, "nginx")
+	if len(rvs) != 2 {
+		t.Errorf("nginx running = %+v", rvs)
+	}
+}
+
+// A restart remaps from the stored variables: the env-derived version survives, and one appears once the watchlist
+// names the variable.
+func TestRemap_versionFromStoredEnv(t *testing.T) {
+	plain := watch.Watchlist{Products: []watch.Product{{ID: "nginx", Name: "nginx", Kind: watch.KindGitHub,
+		Repo: "nginx/nginx", Images: []string{"**/nginx"}}}}
+	e := newSvcEnv(t, plain)
+	h := e.host(t, "web1")
+	web := ctr("web", "nginx:latest")
+	web.VersionEnv = map[string]string{"NGINX_VERSION": "1.31.10"}
+	e.ingest(t, h, report([]agentwire.Container{web}, nil))
+	if im := e.images(t)[0]; im.ProductID != "nginx" || im.Version != "" || im.VersionSource != "" {
+		t.Fatalf("without version_env = %+v", im)
+	}
+
+	if err := e.st.SyncWatchlist(ctx, nginxWatchlist, e.now); err != nil {
+		t.Fatal(err)
+	}
+	e.svc = e.service(nginxWatchlist)
+	if err := e.svc.Remap(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if im := e.images(t)[0]; im.Version != "1.31.10" || im.VersionSource != SourceEnv {
+		t.Errorf("after remap = %+v", im)
+	}
+	if rvs := e.running(t, "nginx"); len(rvs) != 1 || rvs[0].Version != "1.31.10" || rvs[0].Source != store.SourceAgent {
+		t.Errorf("nginx running = %+v", rvs)
+	}
+
+	// Another restart with the same watchlist keeps it, without a write.
+	changes := e.changes
+	e.svc = e.service(nginxWatchlist)
+	if err := e.svc.Remap(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if im := e.images(t)[0]; im.Version != "1.31.10" || im.VersionSource != SourceEnv || e.changes != changes {
+		t.Errorf("second remap = %+v, changes %d → %d", im, changes, e.changes)
 	}
 }
 

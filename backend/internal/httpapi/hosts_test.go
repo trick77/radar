@@ -39,7 +39,7 @@ func (fx *fixture) seedHosts(t *testing.T) {
 		Images: []store.HostImage{
 			{Socket: "/run/docker.sock", Container: "litellm", Runtime: "docker", Image: "ghcr.io/berriai/litellm:1.98.4",
 				Digest: "sha256:aaa", ImageID: "sha256:111", VersionLabel: "1.98.4", ProductID: "litellm",
-				Version: "1.98.4"},
+				Version: "1.98.4", VersionSource: "tag"},
 			{Socket: "/run/docker.sock", Container: "api", Runtime: "docker", Image: "acme/api:latest",
 				ProductID: "boot"},
 			{Socket: "/run/docker.sock", Container: "redis", Runtime: "docker", Image: "redis:7"},
@@ -101,7 +101,7 @@ func TestHost_detail(t *testing.T) {
 		{Container: "api", Runtime: "docker", Socket: "/run/docker.sock", Image: "acme/api:latest",
 			Product: &ProductRef{ID: "boot", Name: "Spring Boot"}, Status: "version-unknown", LastSeen: at},
 		{Container: "litellm", Runtime: "docker", Socket: "/run/docker.sock", Image: "ghcr.io/berriai/litellm:1.98.4",
-			Digest: "sha256:aaa", VersionLabel: "1.98.4", Version: "1.98.4",
+			Digest: "sha256:aaa", VersionLabel: "1.98.4", Version: "1.98.4", VersionSource: "tag",
 			Product: &ProductRef{ID: "litellm", Name: "LiteLLM"}, Status: "assigned", LastSeen: at},
 		{Container: "redis", Runtime: "docker", Socket: "/run/docker.sock", Image: "redis:7", Status: "unassigned",
 			LastSeen: at},
@@ -115,6 +115,10 @@ func TestHost_detail(t *testing.T) {
 	}
 	if !reflect.DeepEqual(d.Packages, wantPkgs) {
 		t.Errorf("packages = %+v\nwant %+v", d.Packages, wantPkgs)
+	}
+	if body := fx.do(http.MethodGet, "/api/v1/hosts/web1", nil).Body.String(); !strings.Contains(body,
+		`"versionSource":"tag"`) || !strings.Contains(body, `"versionSource":""`) {
+		t.Errorf("detail JSON lacks versionSource: %s", body)
 	}
 
 	rec := fx.do(http.MethodGet, "/api/v1/hosts/web0", nil)
