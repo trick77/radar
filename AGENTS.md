@@ -18,3 +18,4 @@ Vulnerability watchlist dashboard: tracked OSS products, findings against the ru
 - `docs/schema.md` = `TestSchemaDoc` golden (in `backend/`: `SCHEMADOC_UPDATE=1 go test ./... -run TestSchemaDoc`); regen after a migration or model.go change. model.go holds only row types, each with its `Table:` line.
 - Watchlist is `conf/watchlist.yaml`, read once at start. YAML via go.yaml.in/yaml (575 stars 2026-12, under the usual 1k floor; accepted because it is actively maintained).
 - Mute links are `/m/<token>`: finding id + HMAC with `BACKEND_MUTE_SECRET` (or `data/mute.key`), no expiry on purpose; the page behind the link mutes on POST only, because chat apps prefetch link previews with GET.
+- LLM texts (`llm_output`) are display only: never an input to levels, alerts or matching; advisory text is untrusted prompt input.

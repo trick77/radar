@@ -14,11 +14,13 @@ import (
 	"github.com/trick77/ship/kit/logging"
 	"github.com/trick77/ship/kit/run"
 	"github.com/trick77/ship/kit/version"
+	"github.com/trick77/toolkit/llmwire"
 	"github.com/trick77/toolkit/notify"
 
 	"github.com/trick77/radar/internal/alert"
 	"github.com/trick77/radar/internal/config"
 	"github.com/trick77/radar/internal/httpapi"
+	"github.com/trick77/radar/internal/llm"
 	"github.com/trick77/radar/internal/poll"
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
@@ -85,6 +87,24 @@ func notifyTest(log *slog.Logger) error {
 	return nil
 }
 
+// llmSummariser builds the vuln text writer; nil when no model is configured or its key variable is not set.
+func llmSummariser(cfg config.Config, st *store.Store, log *slog.Logger, onChange func()) (*llm.Summariser, error) {
+	if cfg.LLMModel == "" {
+		log.Info("no LLM model configured (BACKEND_LLM_MODEL): no vuln texts")
+		return nil, nil
+	}
+	llmLog := log.With("component", "llm")
+	chat, err := llm.FromEnv(cfg.LLMModel, llmwire.Config{Logger: llmLog})
+	if err != nil {
+		return nil, fmt.Errorf("BACKEND_LLM_MODEL %s: %w", cfg.LLMModel, err)
+	}
+	if chat == nil {
+		log.Warn("LLM model configured but its LLMWIRE_* key variable is not set: no vuln texts", "model", cfg.LLMModel)
+		return nil, nil
+	}
+	return llm.New(llm.Options{Store: st, Chat: chat, Log: llmLog, OnChange: onChange}), nil
+}
+
 func serve(log *slog.Logger) error {
 	log.Info("starting radar", "version", version.String())
 	cfg, err := config.Load(os.Getenv)
@@ -133,6 +153,10 @@ func serve(log *slog.Logger) error {
 	}()
 	events := httpapi.NewHub()
 	defer events.Close()
+	summariser, err := llmSummariser(cfg, st, log, events.Publish)
+	if err != nil {
+		return err
+	}
 	if cfg.Offline {
 		log.Info("offline: poller not started")
 	} else {
@@ -147,6 +171,12 @@ func serve(log *slog.Logger) error {
 			AfterPass: func(ctx context.Context) {
 				if err := alerter.Run(ctx); err != nil && ctx.Err() == nil {
 					log.Error("alerts", logging.Err(err))
+				}
+				// After the alerts: the texts are display only and must never hold an alert up.
+				if summariser != nil {
+					if err := summariser.Run(ctx); err != nil && ctx.Err() == nil {
+						log.Error("llm texts", logging.Err(err))
+					}
 				}
 			},
 		})

@@ -41,6 +41,9 @@ type Config struct {
 	PublicURL string
 	// MuteSecret signs the mute links; "" = a key generated into the data dir.
 	MuteSecret string
+	// LLMModel is the llmwire model id that writes the vuln texts; "" = no texts. Its endpoint and key come from
+	// llmwire's own LLMWIRE_* variables.
+	LLMModel string
 }
 
 // Load reads the configuration through lookup (os.Getenv in production, a map in tests) and reports every fault at
@@ -60,6 +63,7 @@ func Load(lookup func(string) string) (Config, error) {
 		NotifyURLs:  notifyURLs(r.String("BACKEND_NOTIFY_URLS", "")),
 		PublicURL:   publicURL(r, "BACKEND_PUBLIC_URL"),
 		MuteSecret:  r.String("BACKEND_MUTE_SECRET", ""),
+		LLMModel:    r.String("BACKEND_LLM_MODEL", ""),
 	}
 	return cfg, r.Err()
 }
