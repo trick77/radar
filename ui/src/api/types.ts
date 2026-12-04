@@ -28,6 +28,12 @@ export type FindingRow = {
   running: string;
   verdict: "affected" | "unknown";
   fixedIn: string;
+  // cleanIn is the lowest release that fixes the finding and has no known
+  // vulnerability of its own, "" when none is known.
+  cleanIn: string;
+  // fixKnown is how many known vulnerabilities fixedIn has, null when it was
+  // not checked.
+  fixKnown: number | null;
   level: Level;
   triggers: string[];
   signals: Signals;
@@ -47,7 +53,22 @@ export type RunningRow = {
   latestInLine: string;
   latest: string;
   behind: boolean;
+  // The checks of latestInLine and latest; null when not checked.
+  latestInLineCheck: TargetCheck | null;
+  latestCheck: TargetCheck | null;
 };
+
+// TargetCheck is how many stored advisories affect an upgrade target and how
+// many might; complete is false when the sources are known not to cover it.
+export type TargetCheck = {
+  affected: number;
+  unknown: number;
+  complete: boolean;
+};
+
+// CheckScope "self": the checks cover the product itself but not its managed
+// libraries.
+export type CheckScope = "full" | "self";
 
 export type ProductRow = {
   id: string;
@@ -67,6 +88,9 @@ export type ProductRow = {
     firstSeen: string;
   } | null;
   baselined: boolean;
+  // latestCheck is the check of latest; null when not checked.
+  latestCheck: TargetCheck | null;
+  checkScope: CheckScope;
 };
 
 // TrendPoint.week is the Monday of an ISO week, 2006-01-02.
@@ -122,10 +146,35 @@ export type LineRow = {
   running: boolean;
 };
 
+// VulnRef is a vuln a checked version is affected by or might be; inRunning is
+// true when a running version's check lists it too.
+export type VulnRef = {
+  id: string;
+  summary: string;
+  severity: string;
+  inRunning: boolean;
+};
+
+// VersionRow is a checked or running version of the product's self component.
+export type VersionRow = {
+  version: string;
+  line: string;
+  published: string | null;
+  running: boolean;
+  hosts: number;
+  latest: boolean;
+  latestInLine: boolean;
+  checked: boolean;
+  complete: boolean;
+  affected: VulnRef[];
+  unknown: VulnRef[];
+};
+
 export type ProductDetail = {
   product: ProductRow;
   components: ComponentRow[];
   lines: LineRow[];
+  versions: VersionRow[];
   findings: FindingRow[];
   resolved: FindingRow[];
   trend: TrendPoint[];

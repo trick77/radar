@@ -20,6 +20,8 @@ export function running(over: Partial<RunningRow> = {}): RunningRow {
     latestInLine: "8.3.37",
     latest: "8.6.0",
     behind: true,
+    latestInLineCheck: null,
+    latestCheck: null,
     ...over,
   };
 }
@@ -43,6 +45,8 @@ export function product(over: Partial<ProductRow> = {}): ProductRow {
       firstSeen: hoursAgo(30),
     },
     baselined: true,
+    latestCheck: null,
+    checkScope: "full",
     ...over,
   };
 }
@@ -59,6 +63,8 @@ export function finding(over: Partial<FindingRow> = {}): FindingRow {
     running: "8.3.30",
     verdict: "affected",
     fixedIn: "8.3.36",
+    cleanIn: "",
+    fixKnown: null,
     level: "now",
     triggers: ["kev"],
     signals: {

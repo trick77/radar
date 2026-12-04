@@ -11,6 +11,7 @@ import { LevelBadge } from "./LevelBadge";
 import { ProductIcon } from "./ProductIcon";
 import { age, formatDate, useNow } from "./RelTime";
 import { SignalChips } from "./SignalChips";
+import { UpgradeCell } from "./Upgrade";
 
 const nbsp = String.fromCharCode(0xa0);
 
@@ -92,11 +93,7 @@ function FindingRowView({
         {epssText(f.signals.epss)}
       </Cell>
       <Cell label="Upgrade" className="ver">
-        {f.fixedIn ? (
-          `→ ${f.fixedIn}`
-        ) : (
-          <span className="font-sans text-muted">no fix yet</span>
-        )}
+        <UpgradeCell f={f} />
       </Cell>
       <Cell label="Open for" className="whitespace-nowrap">
         {f.resolvedAt ? (

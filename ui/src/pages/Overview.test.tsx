@@ -50,6 +50,34 @@ test("product row: versions, support, counts, newest finding", () => {
   expect(window.location.pathname).toBe("/v/CVE-2026-1");
 });
 
+test("latest names its known vulnerabilities, only when there are", () => {
+  const o = overview({
+    products: [
+      product({
+        id: "boot",
+        name: "Spring Boot",
+        checkScope: "self",
+        latestCheck: { affected: 2, unknown: 1, complete: true },
+      }),
+      product({
+        id: "php",
+        latestCheck: { affected: 0, unknown: 0, complete: true },
+      }),
+      product({ id: "node", name: "Node", latestCheck: null }),
+    ],
+  });
+  render(<OverviewPage state={state({ data: o })} />);
+  const row = (name: string) =>
+    within(screen.getAllByRole("link", { name })[0].closest("tr")!);
+  expect(
+    row("Spring Boot").getByText(
+      "2 known vulnerabilities so far · 1 unverified",
+    ),
+  ).toHaveClass("l2", "warn-t");
+  expect(row("PHP").queryByText(/known vulnerabilit/)).toBeNull();
+  expect(row("Node").queryByText(/known vulnerabilit/)).toBeNull();
+});
+
 test("support wording, unbaselined and empty products", () => {
   const o = overview({
     products: [

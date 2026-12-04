@@ -97,6 +97,7 @@ function detail(over: Partial<ProductDetail> = {}): ProductDetail {
         resolvedAt: hoursAgo(5),
       }),
     ],
+    versions: [],
     trend: [{ week: "2026-11-30", now: 1, soon: 0, watch: 2 }],
     ...over,
   };
@@ -206,6 +207,54 @@ test("one component, several running versions, nothing open", async () => {
   ).toBeInTheDocument();
   expect(screen.getByText("No release lines known yet.")).toBeInTheDocument();
   expect(screen.getByText("Nothing resolved yet.")).toBeInTheDocument();
+});
+
+test("upgrade targets say what is known about them", async () => {
+  const d = detail();
+  d.product.checkScope = "self";
+  d.product.running = [
+    running({
+      version: "3.4.0",
+      latestInLine: "3.4.13",
+      latest: "4.2.0",
+      latestInLineCheck: { affected: 2, unknown: 0, complete: true },
+      latestCheck: { affected: 0, unknown: 0, complete: true },
+    }),
+    running({
+      version: "3.5.1",
+      latestInLine: "3.5.9",
+      latest: "4.2.0",
+      latestInLineCheck: null,
+      latestCheck: { affected: 0, unknown: 0, complete: false },
+    }),
+  ];
+  getProductMock.mockResolvedValue(d);
+  render(<ProductPage id="spring-boot" />);
+  expect(await screen.findByText("2 known vulnerabilities so far")).toHaveClass(
+    "l2",
+    "warn-t",
+  );
+  const self = screen.getByText(
+    "none known in Spring Boot itself; managed libraries not checked",
+  );
+  expect(self).toHaveClass("l2");
+  expect(self).not.toHaveClass("warn-t");
+  expect(screen.getByText("not fully checked")).not.toHaveClass("warn-t");
+  // An unchecked target gets no line.
+  const cell = screen.getByText("3.5.9").closest("td")!;
+  expect(cell.querySelector(".l2")).toBeNull();
+});
+
+test("no upgrade target line before the first scan", async () => {
+  const d = detail();
+  d.product.baselined = false;
+  d.product.running = [
+    running({ latestCheck: { affected: 3, unknown: 0, complete: true } }),
+  ];
+  getProductMock.mockResolvedValue(d);
+  render(<ProductPage id="spring-boot" />);
+  expect(await screen.findByText("first scan running")).toBeInTheDocument();
+  expect(screen.queryByText(/known vulnerabilit/)).toBeNull();
 });
 
 test("several running versions in the components table", async () => {
