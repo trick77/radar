@@ -16,44 +16,53 @@ const (
 func TestImageVersion_roundTrip(t *testing.T) {
 	s := hostStore(t)
 	ctx := t.Context()
-	if _, ok, err := s.ImageVersionOf(ctx, ivRepo, ivA); err != nil || ok {
+	if _, ok, err := s.ImageVersionOf(ctx, ivRepo, ivA, "litellm"); err != nil || ok {
 		t.Fatalf("never asked: ok = %v, err = %v", ok, err)
 	}
 
-	miss := ImageVersion{Repository: ivRepo, Digest: ivA, Searched: 25, CheckedAt: hostT0}
+	miss := ImageVersion{Repository: ivRepo, Digest: ivA, ProductID: "litellm", Searched: 25, CheckedAt: hostT0}
 	if changed, err := s.PutImageVersion(ctx, miss, nil, hostT0, hostOld); err != nil || changed {
 		t.Fatalf("miss: changed = %v, err = %v", changed, err)
 	}
-	got, ok, err := s.ImageVersionOf(ctx, ivRepo, ivA)
+	got, ok, err := s.ImageVersionOf(ctx, ivRepo, ivA, "litellm")
 	if err != nil || !ok || got != miss {
 		t.Fatalf("miss read back = %+v, %v, %v", got, ok, err)
 	}
 
-	// A miss after a hit replaces it: the resolver asks again only when the hit no longer fits the image's product.
+	// The same digest under another product is an answer of its own.
 	later := hostT0.Add(7 * time.Hour)
-	if _, err := s.PutImageVersion(ctx, ImageVersion{Repository: ivRepo, Digest: ivA, Version: "6.9.1",
-		CheckedAt: later}, nil, later, hostOld); err != nil {
+	phpHit := ImageVersion{Repository: ivRepo, Digest: ivA, ProductID: "php", Version: "8.3.30", CheckedAt: later}
+	if _, err := s.PutImageVersion(ctx, phpHit, nil, later, hostOld); err != nil {
 		t.Fatal(err)
 	}
-	again := ImageVersion{Repository: ivRepo, Digest: ivA, CheckedAt: later.Add(time.Hour)}
+	// A later answer replaces the product's own, a hit included.
+	again := ImageVersion{Repository: ivRepo, Digest: ivA, ProductID: "litellm", Version: "1.0.0",
+		CheckedAt: later.Add(time.Hour)}
 	if _, err := s.PutImageVersion(ctx, again, nil, later, hostOld); err != nil {
 		t.Fatal(err)
 	}
-	if got, _, _ := s.ImageVersionOf(ctx, ivRepo, ivA); got != again {
-		t.Errorf("after a later miss = %+v, want %+v", got, again)
+	if got, _, _ := s.ImageVersionOf(ctx, ivRepo, ivA, "litellm"); got != again {
+		t.Errorf("after a later answer = %+v, want %+v", got, again)
 	}
-	hit := ImageVersion{Repository: ivRepo, Digest: ivA, Version: "7.0.0", CheckedAt: later.Add(2 * time.Hour)}
-	if _, err := s.PutImageVersion(ctx, hit, nil, later, hostOld); err != nil {
-		t.Fatal(err)
+	if got, _, _ := s.ImageVersionOf(ctx, ivRepo, ivA, "php"); got != phpHit {
+		t.Errorf("php's answer = %+v, want it untouched %+v", got, phpHit)
 	}
 
-	other := ImageVersion{Repository: "ghcr.io/a/b", Digest: ivB, CheckedAt: hostT0}
+	other := ImageVersion{Repository: "ghcr.io/a/b", Digest: ivB, ProductID: "litellm", CheckedAt: hostT0}
 	if _, err := s.PutImageVersion(ctx, other, nil, hostT0, hostOld); err != nil {
 		t.Fatal(err)
 	}
 	all, err := s.ImageVersions(ctx)
-	if err != nil || !reflect.DeepEqual(all, []ImageVersion{hit, other}) {
+	if err != nil || !reflect.DeepEqual(all, []ImageVersion{again, phpHit, other}) {
 		t.Errorf("ImageVersions = %+v, %v", all, err)
+	}
+
+	// Removing the product from the watchlist removes its answers.
+	if err := s.SyncWatchlist(ctx, load(t, hostsWatchlistNoLiteLLM), later); err != nil {
+		t.Fatal(err)
+	}
+	if all, err := s.ImageVersions(ctx); err != nil || !reflect.DeepEqual(all, []ImageVersion{phpHit}) {
+		t.Errorf("after litellm left the watchlist = %+v, %v", all, err)
 	}
 }
 
@@ -70,8 +79,8 @@ func TestPutImageVersion_setsImagesAndRunning(t *testing.T) {
 	unknown.HostID, tagged.HostID = h.ID, h.ID
 	unknown.Version, unknown.VersionSource = "1.2.3", "digest"
 	tagged.Version, tagged.VersionSource = "1.2.3", "digest" // has a version already: untouched
-	changed, err := s.PutImageVersion(ctx, ImageVersion{Repository: "ghcr.io/x/app", Digest: ivA, Version: "1.2.3",
-		CheckedAt: hostT0}, []HostImage{unknown, tagged}, hostT0, hostOld)
+	changed, err := s.PutImageVersion(ctx, ImageVersion{Repository: "ghcr.io/x/app", Digest: ivA, ProductID: "litellm",
+		Version: "1.2.3", CheckedAt: hostT0}, []HostImage{unknown, tagged}, hostT0, hostOld)
 	if err != nil || !changed {
 		t.Fatalf("changed = %v, err = %v", changed, err)
 	}
@@ -107,8 +116,8 @@ func TestPutImages_keepsDigestVersionOfAnEarlierMapping(t *testing.T) {
 		}
 		im := ims[0]
 		im.Version, im.VersionSource = "1.2.3", "digest"
-		if _, err := s.PutImageVersion(ctx, ImageVersion{Repository: "ghcr.io/x/app", Digest: ivA, Version: "1.2.3",
-			CheckedAt: hostT0}, []HostImage{im}, hostT0, hostOld); err != nil {
+		if _, err := s.PutImageVersion(ctx, ImageVersion{Repository: "ghcr.io/x/app", Digest: ivA,
+			ProductID: "litellm", Version: "1.2.3", CheckedAt: hostT0}, []HostImage{im}, hostT0, hostOld); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -157,19 +166,24 @@ func TestDeleteOrphanImageVersions(t *testing.T) {
 	used := img("app", "litellm", "")
 	used.Digest = ivA
 	put(t, s, h.ID, HostReport{HasImages: true, Images: []HostImage{used}}, hostT0, hostOld, hostOld)
-	for _, d := range []string{ivA, ivB} {
-		if _, err := s.PutImageVersion(ctx, ImageVersion{Repository: ivRepo, Digest: d, CheckedAt: hostT0}, nil,
-			hostT0, hostOld); err != nil {
+	// The used digest under the image's product stays; the same digest under another product and an unused digest go.
+	for _, iv := range []ImageVersion{
+		{Repository: ivRepo, Digest: ivA, ProductID: "litellm"},
+		{Repository: ivRepo, Digest: ivA, ProductID: "php"},
+		{Repository: ivRepo, Digest: ivB, ProductID: "litellm"},
+	} {
+		iv.CheckedAt = hostT0
+		if _, err := s.PutImageVersion(ctx, iv, nil, hostT0, hostOld); err != nil {
 			t.Fatal(err)
 		}
 	}
 	n, err := s.DeleteOrphanImageVersions(ctx)
-	if err != nil || n != 1 {
-		t.Fatalf("deleted %d, %v; want 1", n, err)
+	if err != nil || n != 2 {
+		t.Fatalf("deleted %d, %v; want 2", n, err)
 	}
 	all, err := s.ImageVersions(ctx)
-	if err != nil || len(all) != 1 || all[0].Digest != ivA {
-		t.Errorf("left = %+v, %v; want only the used digest", all, err)
+	if err != nil || len(all) != 1 || all[0].Digest != ivA || all[0].ProductID != "litellm" {
+		t.Errorf("left = %+v, %v; want only the used digest of litellm", all, err)
 	}
 	if err := s.DeleteHost(ctx, "web1"); err != nil {
 		t.Fatal(err)

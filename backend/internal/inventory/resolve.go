@@ -69,8 +69,8 @@ func awaitsDigest(im store.HostImage) bool {
 	return im.ProductID != "" && im.Version == "" && im.Digest != ""
 }
 
-// digestVersion is the stored registry answer for an image awaiting its digest's version, "" when there is none
-// yet, it was a miss, or it is no version of the image's product (the watchlist changed since).
+// digestVersion is the stored registry answer for an image awaiting its digest's version under its product, "" when
+// there is none yet, it was a miss, or it no longer passes the product's tag rule (its majors changed since).
 func (s *Service) digestVersion(ctx context.Context, im store.HostImage) (string, error) {
 	if !awaitsDigest(im) {
 		return "", nil
@@ -79,20 +79,20 @@ func (s *Service) digestVersion(ctx context.Context, im store.HostImage) (string
 	if !ok {
 		return "", nil
 	}
-	iv, found, err := s.o.Store.ImageVersionOf(ctx, repo, im.Digest)
-	if err != nil || !found || !s.validHit(iv, im.ProductID) {
+	iv, found, err := s.o.Store.ImageVersionOf(ctx, repo, im.Digest, im.ProductID)
+	if err != nil || !found || !s.validHit(iv) {
 		return "", err
 	}
 	return iv.Version, nil
 }
 
-// validHit reports whether iv is a hit that is a version of productID (under its tag rule, unchanged by it). A hit
-// stored for another product (the watchlist or the image's mapping changed since) is none.
-func (s *Service) validHit(iv store.ImageVersion, productID string) bool {
+// validHit reports whether iv is a hit that still passes its product's tag rule, unchanged by it. The rule can change
+// under a stored answer (the watchlist's majors for that product id); an answer failing it counts as never given.
+func (s *Service) validHit(iv store.ImageVersion) bool {
 	if iv.Version == "" {
 		return false
 	}
-	valid, _, ok := s.o.Mapper.TagRule(productID)
+	valid, _, ok := s.o.Mapper.TagRule(iv.ProductID)
 	if !ok {
 		return false
 	}
@@ -158,9 +158,9 @@ func (s *Service) resolvePass(ctx context.Context) {
 }
 
 // pendingDigests is the distinct (repository, digest, product) of the stored images awaiting their digest's version
-// that are due, sorted: never asked; a stored hit that is no version of the image's product (asked again from the
-// newest version on); a miss with older versions left, after resolveContinue (the search goes on where it stopped);
-// a miss whose search was exhausted, after resolveRetry (from the newest version on).
+// that are due, sorted: never asked for that product (a stored hit failing the product's rule counts as never
+// asked); a miss with older versions left, after resolveContinue (the search goes on where it stopped); a miss whose
+// search was exhausted, after resolveRetry (from the newest version on).
 func (s *Service) pendingDigests(ctx context.Context) ([]pendingDigest, error) {
 	images, err := s.o.Store.HostImages(ctx, 0)
 	if err != nil {
@@ -170,9 +170,9 @@ func (s *Service) pendingDigests(ctx context.Context) ([]pendingDigest, error) {
 	if err != nil {
 		return nil, err
 	}
-	answered := make(map[[2]string]store.ImageVersion, len(ivs))
+	answered := make(map[[3]string]store.ImageVersion, len(ivs))
 	for _, iv := range ivs {
-		answered[[2]string{iv.Repository, iv.Digest}] = iv
+		answered[[3]string{iv.Repository, iv.Digest, iv.ProductID}] = iv
 	}
 	now := s.o.Now()
 	seen := map[pendingDigest]bool{}
@@ -189,10 +189,10 @@ func (s *Service) pendingDigests(ctx context.Context) ([]pendingDigest, error) {
 			continue
 		}
 		skip := 0
-		if iv, ok := answered[[2]string{repo, im.Digest}]; ok {
+		if iv, ok := answered[[3]string{repo, im.Digest, im.ProductID}]; ok {
 			switch {
 			case iv.Version != "":
-				if s.validHit(iv, im.ProductID) {
+				if s.validHit(iv) {
 					continue
 				}
 			case iv.Searched > 0:
@@ -217,12 +217,12 @@ func (s *Service) pendingDigests(ctx context.Context) ([]pendingDigest, error) {
 	return out, nil
 }
 
-// resolveOne asks the registry about one digest, from p.skip on, and stores the answer, replacing the stored one. A
-// miss with older versions left records how far the search got (searched), so it goes on after resolveContinue; one
-// that ran out of versions or reached resolveMaxSearched starts over after resolveRetry. A failed lookup is logged
-// and stored as an exhausted miss, so a broken registry is asked again after resolveRetry, not on every pass. A hit
-// goes to every image of that repository, digest and product still without a version, and the running versions
-// follow.
+// resolveOne asks the registry about one digest for p's product, from p.skip on, and stores the answer, replacing
+// that product's stored one. A miss with older versions left records how far the search got (searched), so it goes
+// on after resolveContinue; one that ran out of versions or reached resolveMaxSearched starts over after
+// resolveRetry. A failed lookup is logged and stored as a miss that keeps the progress it had: asked again after
+// resolveContinue when the search had progress, after resolveRetry when it had none, never on every pass. A hit goes
+// to every image of that repository, digest and product still without a version, and the running versions follow.
 func (s *Service) resolveOne(ctx context.Context, p pendingDigest) error {
 	valid, less, ok := s.o.Mapper.TagRule(p.productID)
 	if !ok {
@@ -237,7 +237,9 @@ func (s *Service) resolveOne(ctx context.Context, p pendingDigest) error {
 		}
 		host, _, _ := strings.Cut(p.repository, "/")
 		s.o.Log.Warn("registry lookup failed", "registry", host, "repository", p.repository, logging.Err(err))
-		version, next = "", 0
+		// No answer (a truncated tag list, a rate limit): the search keeps its progress and is asked again later,
+		// from where it stood; it is neither exhausted nor started over.
+		version, next = "", p.skip
 	}
 	if version != "" {
 		next = 0
@@ -246,12 +248,12 @@ func (s *Service) resolveOne(ctx context.Context, p pendingDigest) error {
 		}
 	}
 	searched := 0
-	if version == "" && next > p.skip && next < resolveMaxSearched {
+	if version == "" && next >= p.skip && next > 0 && next < resolveMaxSearched {
 		searched = next
 	}
 	now := s.o.Now()
-	iv := store.ImageVersion{Repository: p.repository, Digest: p.digest, Version: version, Searched: searched,
-		CheckedAt: now}
+	iv := store.ImageVersion{Repository: p.repository, Digest: p.digest, ProductID: p.productID, Version: version,
+		Searched: searched, CheckedAt: now}
 	var hits []store.HostImage
 	full := false
 	if version != "" {

@@ -327,9 +327,18 @@ Go types:
 | --- | --- | --- | --- | --- |
 | `repository` | TEXT | no |  | 1 |
 | `digest` | TEXT | no |  | 2 |
+| `product_id` | TEXT | no |  | 3 |
 | `version` | TEXT | no | `''` |  |
 | `checked_at` | INTEGER | no |  |  |
 | `searched` | INTEGER | no | `0` |  |
+
+Foreign keys:
+
+- `product_id` → `product` (`id`), on delete CASCADE
+
+Indexes:
+
+- `image_version_product` (`product_id`)
 
 ## llm_output
 
@@ -705,6 +714,7 @@ erDiagram
     image_version {
         TEXT repository PK
         TEXT digest PK
+        TEXT product_id PK, FK
         TEXT version
         INTEGER checked_at
         INTEGER searched
@@ -841,6 +851,7 @@ erDiagram
     host_image_product }o--|| product : "product_id"
     host_package }o--o| product : "product_id"
     host_package }o--|| host : "host_id"
+    image_version }o--|| product : "product_id"
     llm_output }o--|| vuln : "vuln_id"
     mute |o--|| finding : "finding_id"
     release }o--|| product : "product_id"

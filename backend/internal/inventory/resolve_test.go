@@ -39,6 +39,7 @@ type fakeResolver struct {
 	version string
 	err     error
 	answer  func(skip int) (version string, next int)
+	pick    []string // when set: answers the first of these the caller's rule accepts, "" when none
 	calls   []resolveCall
 	called  chan struct{} // gets a value per call when set
 }
@@ -51,12 +52,21 @@ func (f *fakeResolver) Resolve(_ context.Context, repository, digest string, ski
 	if f.answer != nil {
 		version, next = f.answer(skip)
 	}
+	pick := f.pick
 	f.mu.Unlock()
 	if f.called != nil {
 		f.called <- struct{}{}
 	}
 	if valid == nil || less == nil {
 		return "", 0, errors.New("no rule")
+	}
+	if pick != nil {
+		version = ""
+		for _, v := range pick {
+			if got, ok := valid(v); ok && got == v {
+				return v, 0, err
+			}
+		}
 	}
 	return version, next, err
 }
@@ -169,7 +179,7 @@ func TestResolve_missRetriedAfterSixHours(t *testing.T) {
 	h := e.host(t, "web1")
 	e.ingest(t, h, report([]agentwire.Container{latest("proxy", liteRepo+":latest", liteRepo)}, nil))
 	e.svc.resolvePass(ctx)
-	iv, ok, err := e.st.ImageVersionOf(ctx, liteRepo, digest)
+	iv, ok, err := e.st.ImageVersionOf(ctx, liteRepo, digest, "litellm")
 	if err != nil || !ok || iv.Version != "" || !iv.CheckedAt.Equal(e.now) {
 		t.Fatalf("miss = %+v, %v, %v", iv, ok, err)
 	}
@@ -195,7 +205,7 @@ func TestResolve_secondPassFindsThe30thNewest(t *testing.T) {
 	h := e.host(t, "web1")
 	e.ingest(t, h, report([]agentwire.Container{latest("proxy", liteRepo+":latest", liteRepo)}, nil))
 	e.svc.resolvePass(ctx)
-	if iv, _, err := e.st.ImageVersionOf(ctx, liteRepo, digest); err != nil || iv.Version != "" || iv.Searched != 25 {
+	if iv, _, err := e.st.ImageVersionOf(ctx, liteRepo, digest, "litellm"); err != nil || iv.Version != "" || iv.Searched != 25 {
 		t.Fatalf("after the first pass = %+v, %v; want a miss with 25 searched", iv, err)
 	}
 	e.now = e.now.Add(resolveContinue - time.Minute)
@@ -211,13 +221,43 @@ func TestResolve_secondPassFindsThe30thNewest(t *testing.T) {
 	if im := onlyImage(t, e, h.ID); im.Version != "1.0.10" || im.VersionSource != SourceDigest {
 		t.Errorf("image = %+v, want the 30th-newest version", im)
 	}
-	if iv, _, _ := e.st.ImageVersionOf(ctx, liteRepo, digest); iv.Version != "1.0.10" || iv.Searched != 0 {
+	if iv, _, _ := e.st.ImageVersionOf(ctx, liteRepo, digest, "litellm"); iv.Version != "1.0.10" || iv.Searched != 0 {
 		t.Errorf("stored = %+v", iv)
 	}
 	e.now = e.now.Add(48 * time.Hour)
 	e.svc.resolvePass(ctx)
 	if r.count() != 2 {
 		t.Errorf("calls = %d, want a hit to be final", r.count())
+	}
+}
+
+// A failed lookup (a truncated tag list) is no exhausted miss: the search keeps its progress.
+func TestResolve_errorKeepsSearchProgress(t *testing.T) {
+	e, r, _ := resolveEnv(t, "", nil)
+	r.answer = versionsResolver(100, 0)
+	h := e.host(t, "web1")
+	e.ingest(t, h, report([]agentwire.Container{latest("proxy", liteRepo+":latest", liteRepo)}, nil))
+	e.svc.resolvePass(ctx)
+	r.mu.Lock()
+	r.err = errors.New("registry ghcr.io: berriai/litellm: tag list truncated after 20 pages")
+	r.mu.Unlock()
+	e.now = e.now.Add(resolveContinue)
+	e.svc.resolvePass(ctx)
+	iv, _, err := e.st.ImageVersionOf(ctx, liteRepo, digest, "litellm")
+	if err != nil || iv.Version != "" || iv.Searched != 25 || !iv.CheckedAt.Equal(e.now) {
+		t.Fatalf("after the error = %+v, %v; want the miss with its 25 searched kept", iv, err)
+	}
+	r.mu.Lock()
+	r.err = nil
+	r.mu.Unlock()
+	e.now = e.now.Add(resolveContinue)
+	e.svc.resolvePass(ctx)
+	var skips []int
+	for _, c := range r.calls {
+		skips = append(skips, c.skip)
+	}
+	if !slices.Equal(skips, []int{0, 25, 25}) {
+		t.Errorf("skips = %v, want the search to go on from 25 after the error", skips)
 	}
 }
 
@@ -246,7 +286,7 @@ func TestResolve_exhaustedSearchStartsOverAfterSixHours(t *testing.T) {
 			if !slices.Equal(got, tc.skips) {
 				t.Fatalf("skips = %v, want %v", got, tc.skips)
 			}
-			iv, _, err := e.st.ImageVersionOf(ctx, liteRepo, digest)
+			iv, _, err := e.st.ImageVersionOf(ctx, liteRepo, digest, "litellm")
 			if err != nil || iv.Version != "" || iv.Searched != 0 {
 				t.Fatalf("stored = %+v, %v; want an exhausted miss", iv, err)
 			}
@@ -264,7 +304,8 @@ func TestResolve_exhaustedSearchStartsOverAfterSixHours(t *testing.T) {
 	}
 }
 
-// A hit stored for the image's earlier product is no answer for its current one: the digest is asked again.
+// A hit stored for the image's earlier product is no answer for its current one: the digest is asked again for it, and
+// the earlier product's answer stays.
 func TestResolve_hitOfAnotherProductAskedAgain(t *testing.T) {
 	temurin := func(id string, major int) watch.Product {
 		return watch.Product{ID: id, Name: id, Kind: watch.KindJDK, Major: major, Distribution: "temurin",
@@ -304,8 +345,113 @@ func TestResolve_hitOfAnotherProductAskedAgain(t *testing.T) {
 	if im := onlyImage(t, e, h.ID); im.Version != "21.0.5" || im.VersionSource != SourceDigest {
 		t.Errorf("image = %+v, want java21's version", im)
 	}
-	if iv, _, _ := e.st.ImageVersionOf(ctx, repo, digest); iv.Version != "21.0.5" {
-		t.Errorf("stored = %+v, want the new answer", iv)
+	if iv, _, _ := e.st.ImageVersionOf(ctx, repo, digest, "java21"); iv.Version != "21.0.5" {
+		t.Errorf("stored = %+v, want java21's answer", iv)
+	}
+	if iv, _, _ := e.st.ImageVersionOf(ctx, repo, digest, "java25"); iv.Version != "25.0.1" {
+		t.Errorf("java25's answer = %+v, want it kept", iv)
+	}
+}
+
+// A stored hit that no longer passes its product's rule (the product's major changed in the watchlist) counts as
+// never given: the digest is asked again.
+func TestResolve_hitFailingTheProductsRuleAskedAgain(t *testing.T) {
+	java := func(major int) watch.Product {
+		return watch.Product{ID: "java", Name: "Java", Kind: watch.KindJDK, Major: major, Distribution: "temurin",
+			Images: []string{"**/eclipse-temurin"}}
+	}
+	e := newSvcEnv(t, watch.Watchlist{Products: []watch.Product{java(25)}})
+	r := &fakeResolver{version: "25.0.1"}
+	e.svc.o.Resolver = r
+	h := e.host(t, "web1")
+	e.ingest(t, h, report([]agentwire.Container{latest("jre", "eclipse-temurin:latest", "eclipse-temurin")}, nil))
+	e.svc.resolvePass(ctx)
+
+	e.svc = e.service(watch.Watchlist{Products: []watch.Product{java(21)}})
+	e.svc.o.Resolver = r
+	if err := e.svc.Remap(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if im := onlyImage(t, e, h.ID); im.Version != "" {
+		t.Fatalf("after the remap = %+v, want no version from the stale hit", im)
+	}
+	pending, err := e.svc.pendingDigests(ctx)
+	if err != nil || len(pending) != 1 || pending[0].skip != 0 {
+		t.Fatalf("pending = %+v, %v; want the digest asked again from the newest", pending, err)
+	}
+}
+
+// Two products map containers of one repository digest (jdk-21 by its tag, jdk-17 by :latest): each keeps its own
+// answer, a miss for one never touches the other's hit, and a restart's remap keeps both.
+func TestResolve_twoProductsOneDigest(t *testing.T) {
+	temurin := func(id string, major int) watch.Product {
+		return watch.Product{ID: id, Name: id, Kind: watch.KindJDK, Major: major, Distribution: "temurin",
+			Images: []string{"**/eclipse-temurin"}}
+	}
+	const repo = "docker.io/library/eclipse-temurin"
+	wl := watch.Watchlist{Products: []watch.Product{temurin("jdk-17", 17), temurin("jdk-21", 21)}}
+	e := newSvcEnv(t, wl)
+	r := &fakeResolver{pick: []string{"21.0.5"}} // jdk-17's rule finds nothing: a miss
+	e.svc.o.Resolver = r
+	h := e.host(t, "web1")
+	e.ingest(t, h, report([]agentwire.Container{
+		latest("by-tag", "eclipse-temurin:21", "eclipse-temurin"),
+		latest("floating", "eclipse-temurin:latest", "eclipse-temurin"),
+	}, nil))
+	byContainer := func() map[string]store.HostImage {
+		t.Helper()
+		out := map[string]store.HostImage{}
+		for _, im := range e.images(t) {
+			out[im.Container] = im
+		}
+		return out
+	}
+	if ims := byContainer(); ims["by-tag"].ProductID != "jdk-21" || ims["floating"].ProductID != "jdk-17" {
+		t.Fatalf("mapping = %+v", ims)
+	}
+	e.svc.resolvePass(ctx)
+	if r.count() != 2 {
+		t.Fatalf("calls = %+v, want one per product", r.calls)
+	}
+	hit, _, _ := e.st.ImageVersionOf(ctx, repo, digest, "jdk-21")
+	miss, ok, _ := e.st.ImageVersionOf(ctx, repo, digest, "jdk-17")
+	if hit.Version != "21.0.5" || !ok || miss.Version != "" {
+		t.Fatalf("answers: jdk-21 %+v, jdk-17 %+v (%v)", hit, miss, ok)
+	}
+
+	// jdk-17's retry is a miss again: jdk-21's hit stays.
+	e.now = e.now.Add(resolveRetry + time.Minute)
+	e.svc.resolvePass(ctx)
+	if r.count() != 3 || r.calls[2].repository != repo {
+		t.Fatalf("calls = %+v, want jdk-17 asked again only", r.calls)
+	}
+	if got, _, _ := e.st.ImageVersionOf(ctx, repo, digest, "jdk-21"); got != hit {
+		t.Errorf("jdk-21's answer = %+v, want %+v", got, hit)
+	}
+
+	e.now = e.now.Add(resolveRetry + time.Minute)
+	r.mu.Lock()
+	r.pick = []string{"21.0.5", "17.0.13"}
+	r.mu.Unlock()
+	e.svc.resolvePass(ctx)
+	if ims := byContainer(); ims["by-tag"].Version != "21.0.5" || ims["floating"].Version != "17.0.13" {
+		t.Fatalf("versions = %+v", ims)
+	}
+
+	// A restart's remap reads both answers back.
+	e.svc = e.service(wl)
+	if err := e.svc.Remap(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ims := byContainer()
+	if ims["by-tag"].Version != "21.0.5" || ims["by-tag"].VersionSource != SourceDigest ||
+		ims["floating"].Version != "17.0.13" || ims["floating"].VersionSource != SourceDigest {
+		t.Errorf("after the remap = %+v", ims)
+	}
+	for id, want := range map[string]string{"jdk-21": "21.0.5", "jdk-17": "17.0.13"} {
+		if rvs := e.running(t, id); len(rvs) != 1 || rvs[0].Version != want {
+			t.Errorf("%s running = %+v", id, rvs)
+		}
 	}
 }
 
@@ -314,7 +460,7 @@ func TestResolve_errorStoredAsMissAndWarned(t *testing.T) {
 	h := e.host(t, "web1")
 	e.ingest(t, h, report([]agentwire.Container{latest("proxy", liteRepo+":latest", liteRepo)}, nil))
 	e.svc.resolvePass(ctx)
-	if iv, ok, err := e.st.ImageVersionOf(ctx, liteRepo, digest); err != nil || !ok || iv.Version != "" {
+	if iv, ok, err := e.st.ImageVersionOf(ctx, liteRepo, digest, "litellm"); err != nil || !ok || iv.Version != "" {
 		t.Fatalf("after the error = %+v, %v, %v; want a stored miss", iv, ok, err)
 	}
 	out := logs.String()
@@ -402,7 +548,8 @@ func TestRun_startsResolver(t *testing.T) {
 
 func TestSweep_deletesOrphanImageVersions(t *testing.T) {
 	e := newSvcEnv(t, resolveWatchlist)
-	if _, err := e.st.PutImageVersion(ctx, store.ImageVersion{Repository: liteRepo, Digest: digest, CheckedAt: e.now},
+	if _, err := e.st.PutImageVersion(ctx, store.ImageVersion{Repository: liteRepo, Digest: digest,
+		ProductID: "litellm", CheckedAt: e.now},
 		nil, e.now, e.now); err != nil {
 		t.Fatal(err)
 	}
