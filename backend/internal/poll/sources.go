@@ -495,6 +495,10 @@ func (s *realSources) Cycles(ctx context.Context, p store.Product) ([]source.Cyc
 		s.mu.Unlock()
 		name = "moodle"
 	}
+	if p.Kind == string(watch.KindGo) {
+		// The watchlist names a go product's slug; without one there is nothing to look up.
+		name, ok = p.EOL, p.EOL != ""
+	}
 	if !ok {
 		return nil, nil
 	}

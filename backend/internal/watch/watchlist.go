@@ -57,6 +57,7 @@ type Product struct {
 	Images       []string    `yaml:"images,omitempty"` // repository globs, no tag; leading "**/" = any registry+path
 	Icon         string      `yaml:"icon,omitempty"`
 	Note         string      `yaml:"note,omitempty"`
+	EOL          string      `yaml:"eol,omitempty"` // endoflife.date product slug; kind go only
 }
 
 // Watchlist is conf/watchlist.yaml.
@@ -73,6 +74,7 @@ var (
 	// goModulePattern is a Go module path: a host with a dot, then at least one more segment, e.g.
 	// "github.com/traefik/traefik/v3".
 	goModulePattern = regexp.MustCompile(`^[A-Za-z0-9_~-]+(?:\.[A-Za-z0-9_~-]+)+(?:/[A-Za-z0-9._~-]+)+$`)
+	eolPattern      = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*$`)
 )
 
 // Load reads and checks path, then fills the defaults. Unknown keys are an error, so a typo cannot silently drop a
@@ -250,9 +252,12 @@ func checkKind(p Product, fault func(string, ...any)) {
 			fault("kind packagist needs package as vendor/name, got %q", p.Package)
 		}
 	case KindGo:
-		allowed = map[string]bool{"package": true}
+		allowed = map[string]bool{"package": true, "eol": true}
 		if !goModulePattern.MatchString(p.Package) {
 			fault("kind go needs package as a module path, got %q", p.Package)
+		}
+		if p.EOL != "" && !eolPattern.MatchString(p.EOL) {
+			fault("eol: want an endoflife.date product slug, got %q", p.EOL)
 		}
 	case KindJDK:
 		allowed = map[string]bool{"major": true, "distribution": true}
@@ -280,8 +285,9 @@ func checkKind(p Product, fault func(string, ...any)) {
 		"distribution": p.Distribution != "",
 		"components":   len(p.Components) > 0,
 		"plugins":      len(p.Plugins) > 0,
+		"eol":          p.EOL != "",
 	}
-	for _, field := range []string{"package", "major", "distribution", "components", "plugins"} {
+	for _, field := range []string{"package", "major", "distribution", "components", "plugins", "eol"} {
 		if set[field] && !allowed[field] {
 			fault("%s does not belong to kind %s", field, p.Kind)
 		}

@@ -19,6 +19,7 @@ products:
     name: Traefik
     kind: go
     package: github.com/traefik/traefik/v3
+    eol: traefik
     images: ["**/traefik"]
 intervals:
   osv: 30m

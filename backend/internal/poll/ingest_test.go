@@ -623,6 +623,42 @@ func TestRealSourcesGoReleases(t *testing.T) {
 	}
 }
 
+func TestRealSourcesGoCycles(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		paths []string
+	)
+	body, err := os.ReadFile(filepath.Join("..", "source", "release", "testdata", "eol-php.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		if r.URL.Path != "/eol/api/traefik.json" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+	s := NewSources(nil, realConfig(srv.URL))
+	cs, err := s.Cycles(ctx, store.Product{ID: "traefik", Kind: "go", EOL: "traefik"})
+	if err != nil || len(cs) == 0 {
+		t.Fatalf("cycles = %v, %v", cs, err)
+	}
+	cs, err = s.Cycles(ctx, store.Product{ID: "other", Kind: "go"})
+	if err != nil || cs != nil {
+		t.Errorf("cycles without a slug = %v, %v", cs, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"/eol/api/traefik.json"}; !slices.Equal(paths, want) {
+		t.Errorf("paths = %v, want %v", paths, want)
+	}
+}
+
 func TestRealSourcesFailures(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "down", http.StatusBadGateway)

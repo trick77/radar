@@ -45,7 +45,8 @@ func TestLoad_example(t *testing.T) {
 	if p := w.Products[5]; !reflect.DeepEqual(p.Plugins, []string{"elementor"}) || p.Repo != "WordPress/wordpress-develop" {
 		t.Errorf("wordpress = %+v", p)
 	}
-	if p := w.Products[6]; p.Kind != KindGo || p.Package != "github.com/traefik/traefik/v3" || p.Repo != "traefik/traefik" {
+	if p := w.Products[6]; p.Kind != KindGo || p.Package != "github.com/traefik/traefik/v3" || p.Repo != "traefik/traefik" ||
+		p.EOL != "traefik" {
 		t.Errorf("traefik = %+v", p)
 	}
 }
@@ -63,7 +64,7 @@ func TestLoad_keepsGivenValues(t *testing.T) {
 		!reflect.DeepEqual(jdk.Images, []string{"**/eclipse-temurin", "docker.io/library/openjdk"}) {
 		t.Errorf("jdk = %+v", jdk)
 	}
-	if g := w.Products[2]; g.Kind != KindGo || g.Package != "github.com/traefik/traefik/v3" ||
+	if g := w.Products[2]; g.Kind != KindGo || g.Package != "github.com/traefik/traefik/v3" || g.EOL != "traefik" ||
 		!reflect.DeepEqual(g.Images, []string{"**/traefik"}) {
 		t.Errorf("go = %+v", g)
 	}
@@ -140,6 +141,10 @@ func TestValidate_faults(t *testing.T) {
 			"major does not belong to kind go"},
 		{"go with plugins", ok(func(p *Product) { p.Kind, p.Package, p.Plugins = KindGo, "github.com/a/b", []string{"y"} }),
 			"plugins does not belong to kind go"},
+		{"go with a bad eol", ok(func(p *Product) { p.Kind, p.Package, p.EOL = KindGo, "github.com/a/b", "Traefik!" }),
+			`eol: want an endoflife.date product slug, got "Traefik!"`},
+		{"pypi with eol", ok(func(p *Product) { p.Kind, p.Package, p.EOL = KindPyPI, "x", "x" }),
+			"eol does not belong to kind pypi"},
 		{"jdk without major", ok(func(p *Product) { p.Kind = KindJDK }), "kind jdk needs a positive major"},
 		{"jdk with package", ok(func(p *Product) { p.Kind, p.Major, p.Package = KindJDK, 21, "x" }),
 			"package does not belong to kind jdk"},
@@ -233,7 +238,7 @@ func TestValidate_acceptsEveryKind(t *testing.T) {
 		{ID: "wp", Name: "WP", Kind: KindWordPress, Plugins: []string{"elementor", "akismet"},
 			Images: []string{"localhost:5000/wp?/[a-z]*"}},
 		{ID: "traefik", Name: "Traefik", Kind: KindGo, Package: "github.com/traefik/traefik/v3", Repo: "traefik/traefik",
-			Images: []string{"**/traefik"}},
+			EOL: "traefik", Images: []string{"**/traefik"}},
 	}, Intervals: map[string]string{"osv": "1m"}}
 	if err := w.Validate(); err != nil {
 		t.Fatal(err)
