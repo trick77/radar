@@ -45,7 +45,7 @@ func TestOverview(t *testing.T) {
 		t.Errorf("litellm newest = %+v", lite.Newest)
 	}
 	if len(lite.Running) != 1 || lite.Running[0].Support != "unknown" || lite.Running[0].Line != "1.98" ||
-		lite.Running[0].Since != "2026-10-01T00:00:00Z" || lite.Running[0].Hosts != 1 || lite.Running[0].Behind {
+		lite.Running[0].Since != "2026-10-01T00:00:00Z" || lite.Running[0].Hosts != 0 || lite.Running[0].Behind {
 		t.Errorf("litellm running = %+v", lite.Running)
 	}
 
@@ -54,7 +54,7 @@ func TestOverview(t *testing.T) {
 		boot.Baselined {
 		t.Errorf("boot = %+v", boot)
 	}
-	want := RunningRow{Version: "3.4.1", Line: "3.4", Hosts: 1, Since: "2026-10-01T00:00:00Z", Support: "unknown",
+	want := RunningRow{Version: "3.4.1", Line: "3.4", Hosts: 0, Since: "2026-10-01T00:00:00Z", Support: "unknown",
 		LatestInLine: "3.4.2", Latest: "3.5.0", Behind: true,
 		LatestInLineCheck: &TargetCheck{Affected: 1, Unknown: 1, Complete: true},
 		LatestCheck:       &TargetCheck{Complete: true}}
@@ -206,7 +206,7 @@ func TestProduct(t *testing.T) {
 			LatestInLine: true, Checked: true, Complete: true, Affected: []string{}, Unknown: []string{}},
 		{Version: "3.4.2", Line: "3.4", Published: published("2026-02-10T00:00:00Z"), LatestInLine: true,
 			Checked: true, Complete: true, Affected: []string{vulnB.ID}, Unknown: []string{vulnC.ID}},
-		{Version: "3.4.1", Line: "3.4", Published: published("2026-01-10T00:00:00Z"), Running: true, Hosts: 1,
+		{Version: "3.4.1", Line: "3.4", Published: published("2026-01-10T00:00:00Z"), Running: true,
 			Checked: true, Affected: []string{vulnB.ID}, Unknown: []string{}},
 	}
 	if !reflect.DeepEqual(boot.Versions, wantVersions) {
@@ -670,8 +670,27 @@ func TestOverview_watchlistVersionReportedByAgent(t *testing.T) {
 		t.Errorf("litellm running = %+v, want the agent's 2 hosts, the watchlist's earlier since, reported",
 			lite.Running)
 	}
-	// A version only the watchlist lists keeps its host and is not reported.
-	if boot := ov.Products[1]; len(boot.Running) != 1 || boot.Running[0].Hosts != 1 || boot.Running[0].Reported {
+	// A version only the watchlist lists counts no host and is not reported.
+	if boot := ov.Products[1]; len(boot.Running) != 1 || boot.Running[0].Hosts != 0 || boot.Running[0].Reported {
 		t.Errorf("boot running = %+v", boot.Running)
+	}
+}
+
+func TestOverview_hostsCountAgentsOnly(t *testing.T) {
+	fx := newFixture(t)
+	other, err := fx.st.AddHost(ctx, "web2", []byte("other-hash"), now)
+	must(t, err)
+	must(t, fx.inv.Ingest(ctx, fx.host, reportOf("1.99.0")))
+	must(t, fx.inv.Ingest(ctx, other, reportOf("1.99.0")))
+
+	var ov Overview
+	fx.getJSON(t, "/api/v1/overview", &ov)
+	hosts := map[string]int{}
+	for _, rv := range ov.Products[0].Running {
+		hosts[rv.Version] = rv.Hosts
+	}
+	// 1.99.0 only the agents report, 1.98.4 only the watchlist lists.
+	if want := map[string]int{"1.99.0": 2, "1.98.4": 0}; !reflect.DeepEqual(hosts, want) {
+		t.Errorf("litellm hosts = %v, want %v", hosts, want)
 	}
 }

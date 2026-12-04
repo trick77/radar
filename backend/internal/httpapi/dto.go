@@ -712,8 +712,6 @@ func (r *reader) productFacts(p store.Product) (*productFacts, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The watchlist's row of a version another source also lists adds no host: it is one of the hosts that source
-	// counted, not another one.
 	counted := map[string]bool{}
 	for _, rv := range running {
 		if rv.Source != store.SourceFile {
@@ -723,7 +721,9 @@ func (r *reader) productFacts(p store.Product) (*productFacts, error) {
 	byVersion := map[string]*store.RunningVersion{}
 	var versions []string
 	for _, rv := range running {
-		if rv.Source == store.SourceFile && counted[rv.Version] {
+		// Only hosts an agent reports count: a watchlist row is in use by its row, not by a host (older rows still
+		// say 1 until the next start's sync rewrites them).
+		if rv.Source != store.SourceAgent {
 			rv.Hosts = 0
 		}
 		if cur, ok := byVersion[rv.Version]; ok {
