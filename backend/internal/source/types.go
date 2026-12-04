@@ -102,7 +102,11 @@ type Advisory struct {
 	CWEs       []string
 	Withdrawn  bool
 	Affected   []Affected
-	Raw        json.RawMessage // the source's record, stored verbatim
+	// Complete lists the packages for which Affected is the source's whole answer (possibly no entry at all): the
+	// store replaces the record's stored entries for them instead of merging into them. Sources that ask one vuln
+	// several times with partial answers (NVD: one CVE through several CPEs) leave it empty.
+	Complete []PackageRef
+	Raw      json.RawMessage // the source's record, stored verbatim
 }
 
 // Release is one published version of a package.

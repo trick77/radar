@@ -185,7 +185,9 @@ func sortedCopy(xs []string) []string {
 // The vuln's own columns are recomputed from its non-withdrawn records: severity and cvss = the highest; summary and
 // details = the first non-empty in source order ghsa, osv, nvd, openjdk, wpvuln; published = earliest, modified =
 // latest; cwes = union, sorted.
-// The record's affected list is merged into the stored one (mergeAffected), not replaced, unless a is withdrawn.
+// The record's affected list is merged into the stored one (mergeAffected), not replaced, unless a is withdrawn;
+// the stored entries of a package in a.Complete are replaced by a's (none: the entry goes). An advisory with
+// a.Complete set but no affected entry and no stored record is not stored at all (vulnID "").
 // changed is false when the stored record was byte-identical in every column but fetched_at, after that merge.
 func (s *Store) UpsertAdvisory(ctx context.Context, a source.Advisory, now time.Time) (vulnID string, changed bool, err error) {
 	if a.Source == "" || normID(a.ID) == "" {
@@ -193,6 +195,17 @@ func (s *Store) UpsertAdvisory(ctx context.Context, a source.Advisory, now time.
 	}
 	ids := advisoryIDs(a)
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		if len(a.Affected) == 0 && len(a.Complete) > 0 {
+			// A complete answer that names no tracked package only clears a stored record; with none, nothing to do.
+			var n int
+			if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM source_record WHERE source = ? AND source_id = ?`,
+				a.Source, a.ID).Scan(&n); err != nil {
+				return err
+			}
+			if n == 0 {
+				return nil
+			}
+		}
 		owners, err := owningVulns(ctx, tx, a, ids)
 		if err != nil {
 			return err
@@ -449,7 +462,7 @@ func putRecord(ctx context.Context, tx *sql.Tx, vulnID string, a source.Advisory
 		if err != nil {
 			return false, err
 		}
-		merged = mergeAffected(stored, a.Affected)
+		merged = replaceComplete(mergeAffected(clearComplete(stored, a.Complete), a.Affected), a)
 	}
 	affected, err := jsonList(merged)
 	if err != nil {
@@ -525,7 +538,8 @@ func pruneAffected(ctx context.Context, tx *sql.Tx, src string, pkg source.Packa
 // of both (stored first, then the new ones, without duplicates), a package only one side names is kept as it is.
 // Adapters narrow a record to the one package and version they were asked about, so a pass that asks twice (two
 // running versions, two JDK majors, two tracked packages of one advisory) must not keep only the last answer. The
-// price: a package or range the source drops stays until the record is withdrawn, which replaces the list.
+// price: a package or range the source drops stays until the record is withdrawn, which replaces the list, or until
+// an answer marks the package complete (source.Advisory.Complete), which replaces that package's entry.
 func mergeAffected(stored, incoming []source.Affected) []source.Affected {
 	out := make([]source.Affected, 0, len(stored)+len(incoming))
 	index := map[source.PackageRef]int{}
@@ -550,6 +564,34 @@ func mergeAffected(stored, incoming []source.Affected) []source.Affected {
 		}
 	}
 	return out
+}
+
+// clearComplete empties the stored entries of the packages in complete, keeping their place, so the incoming
+// entries refill them in order: a record that two products' fetches share does not swap its entries every pass.
+func clearComplete(stored []source.Affected, complete []source.PackageRef) []source.Affected {
+	if len(complete) == 0 {
+		return stored
+	}
+	out := make([]source.Affected, len(stored))
+	for i, e := range stored {
+		if slices.Contains(complete, e.Package) {
+			e = source.Affected{Package: e.Package}
+		}
+		out[i] = e
+	}
+	return out
+}
+
+// replaceComplete drops the entries of a.Complete's packages that a itself does not carry: what clearComplete left
+// empty and no incoming entry refilled.
+func replaceComplete(merged []source.Affected, a source.Advisory) []source.Affected {
+	if len(a.Complete) == 0 {
+		return merged
+	}
+	return slices.DeleteFunc(merged, func(e source.Affected) bool {
+		return slices.Contains(a.Complete, e.Package) &&
+			!slices.ContainsFunc(a.Affected, func(in source.Affected) bool { return in.Package == e.Package })
+	})
 }
 
 // recomputeVuln derives the vuln's columns from its records that are not withdrawn.

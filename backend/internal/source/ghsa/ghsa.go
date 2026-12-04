@@ -183,7 +183,9 @@ func convert(raw json.RawMessage, pkg source.PackageRef) (source.Advisory, error
 		Modified:  modified,
 		Severity:  source.ParseSeverity(g.Severity),
 		Withdrawn: g.WithdrawnAt != nil,
-		Raw:       append(json.RawMessage(nil), raw...),
+		// One fetch returns the advisory whole: for pkg it replaces what an earlier fetch stored.
+		Complete: []source.PackageRef{pkg},
+		Raw:      append(json.RawMessage(nil), raw...),
 	}
 	// An advisory whose every entry names another major of pkg's module carries nothing for pkg: no Affected entry,
 	// so it matches nothing (an entry without ranges would read as "unknown").
