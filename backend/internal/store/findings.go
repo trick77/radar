@@ -107,14 +107,18 @@ func (s *Store) ResolveFinding(ctx context.Context, id int64, at time.Time) erro
 
 // InheritFinding hands what finding from has been told and decided over to finding to, its successor after the
 // running version changed: to takes from's baseline and first_seen, from's alerts move to to (dedup re-keyed
-// "f<to>:<trigger>", a key to already holds stays where it is) and from's mute is copied unless to has one. One
-// transaction.
+// "f<to>:<trigger>", a key to already holds stays where it is) and from's mute is copied unless to has one; from
+// records to as its successor, so a mute link signed for from finds to. One transaction.
 func (s *Store) InheritFinding(ctx context.Context, from, to int64) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE finding SET
 				baseline = (SELECT baseline FROM finding WHERE id = ?),
 				first_seen = (SELECT first_seen FROM finding WHERE id = ?)
 			WHERE id = ? AND EXISTS (SELECT 1 FROM finding WHERE id = ?)`, from, from, to, from); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE finding SET successor_id = ? WHERE id = ? AND id != ?`,
+			to, from, to); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE OR IGNORE alert SET finding_id = ?,
@@ -129,7 +133,7 @@ func (s *Store) InheritFinding(ctx context.Context, from, to int64) error {
 }
 
 const findingCols = `id, vuln_id, product_id, component, running, version, verdict, fixed_in, level, triggers,
-	baseline, first_seen, last_seen, resolved_at`
+	baseline, first_seen, last_seen, resolved_at, successor_id`
 
 // scanFinding reads a row of findingCols.
 func scanFinding(row interface{ Scan(dest ...any) error }) (Finding, error) {
@@ -137,10 +141,10 @@ func scanFinding(row interface{ Scan(dest ...any) error }) (Finding, error) {
 		f                   Finding
 		triggers            string
 		firstSeen, lastSeen int64
-		resolved            sql.NullInt64
+		resolved, successor sql.NullInt64
 	)
 	if err := row.Scan(&f.ID, &f.VulnID, &f.ProductID, &f.Component, &f.Running, &f.Version, &f.Verdict, &f.FixedIn,
-		&f.Level, &triggers, &f.Baseline, &firstSeen, &lastSeen, &resolved); err != nil {
+		&f.Level, &triggers, &f.Baseline, &firstSeen, &lastSeen, &resolved, &successor); err != nil {
 		return Finding{}, err
 	}
 	var err error
@@ -148,7 +152,33 @@ func scanFinding(row interface{ Scan(dest ...any) error }) (Finding, error) {
 		return Finding{}, err
 	}
 	f.FirstSeen, f.LastSeen, f.ResolvedAt = unixTime(firstSeen), unixTime(lastSeen), ptrFromNull(resolved)
+	f.SuccessorID = successor.Int64
 	return f, nil
+}
+
+// maxSuccessors bounds how far LatestFinding follows successors.
+const maxSuccessors = 100
+
+// LatestFinding reads a finding by id and follows its successors to the newest one; ok is false when id is unknown.
+// A chain that loops or is longer than 100 ends where it stands.
+func (s *Store) LatestFinding(ctx context.Context, id int64) (f Finding, ok bool, err error) {
+	f, ok, err = s.Finding(ctx, id)
+	seen := map[int64]bool{}
+	for i := 0; ok && err == nil && f.SuccessorID != 0 && i < maxSuccessors; i++ {
+		seen[f.ID] = true
+		if seen[f.SuccessorID] {
+			break
+		}
+		next, found, nerr := s.Finding(ctx, f.SuccessorID)
+		if nerr != nil {
+			return Finding{}, false, nerr
+		}
+		if !found {
+			break
+		}
+		f = next
+	}
+	return f, ok, err
 }
 
 // Finding reads a finding by id.

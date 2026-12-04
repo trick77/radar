@@ -259,7 +259,7 @@ func pluginRange(op *operator) (vercmp.Range, bool) {
 	if v := string(op.MinVersion); v != "" {
 		switch string(op.MinOperator) {
 		case "gt", "ge":
-			r.Introduced = v
+			r.Introduced, r.IntroducedExclusive = v, string(op.MinOperator) == "gt"
 		}
 	}
 	if string(op.Unfixed) == "1" {

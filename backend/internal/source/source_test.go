@@ -298,3 +298,26 @@ func TestRedact(t *testing.T) {
 		}
 	}
 }
+
+func TestCVSS3ScoreKnownVectors(t *testing.T) {
+	for vec, want := range map[string]float64{
+		"AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H":          9.8,
+		"CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H": 8.1,
+		"CVSS:3.0/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N": 6.1,
+		"AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H":          7.8,
+		"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H": 10,
+		"CVSS:3.1/AV:N/AC:L/PR:H/UI:N/S:C/C:L/I:N/A:N": 4.1,
+		"AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N/E:P":      0,
+	} {
+		if got, ok := CVSS3Score(vec); !ok || got != want {
+			t.Errorf("CVSS3Score(%s) = %v, %v; want %v", vec, got, ok, want)
+		}
+	}
+	for _, bad := range []string{"", "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N",
+		"AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H", "AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:X",
+		"AV:N/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", "AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/junk"} {
+		if got, ok := CVSS3Score(bad); ok {
+			t.Errorf("CVSS3Score(%q) = %v, want not ok", bad, got)
+		}
+	}
+}

@@ -178,7 +178,7 @@ func TestConvertFields(t *testing.T) {
 	want := []vercmp.Range{
 		{Fixed: "1.0"}, // "garbage!" does not parse: its patched version stands in
 		{Introduced: "1.0", Fixed: "1.4"},
-		{Introduced: "2.0"},
+		{Introduced: "2.0", IntroducedExclusive: true},
 		{Introduced: "3.0", LastAffected: "3.0"},
 		{LastAffected: "4.0"},
 		{Introduced: "5.0"},
@@ -414,6 +414,21 @@ func TestDefaultBaseURL(t *testing.T) {
 	}
 }
 
+func TestParseRangeGreaterThanIsExclusive(t *testing.T) {
+	rs, err := ParseRange("> 8.3.10, < 8.3.14")
+	if err != nil || len(rs) != 1 {
+		t.Fatal(rs, err)
+	}
+	for v, want := range map[string]bool{"8.3.10": false, "8.3.11": true, "8.3.14": false} {
+		if in, err := rs[0].Contains(vercmp.Dotted, v); err != nil || in != want {
+			t.Errorf("%s in %+v = %v, %v; want %v", v, rs[0], in, err, want)
+		}
+	}
+	if rs, _ := ParseRange(">= 8.3.10"); rs[0].IntroducedExclusive {
+		t.Error(">= read as exclusive")
+	}
+}
+
 func TestParseRange(t *testing.T) {
 	tests := []struct {
 		in   string
@@ -424,7 +439,7 @@ func TestParseRange(t *testing.T) {
 		{"<1.103.1", []vercmp.Range{{Fixed: "1.103.1"}}},
 		{">= 8.1.20, <= 8.1.34", []vercmp.Range{{Introduced: "8.1.20", LastAffected: "8.1.34"}}},
 		{"< 2.0, >= 1.0", []vercmp.Range{{Introduced: "1.0", Fixed: "2.0"}}},
-		{"> 1.0", []vercmp.Range{{Introduced: "1.0"}}},
+		{"> 1.0", []vercmp.Range{{Introduced: "1.0", IntroducedExclusive: true}}},
 		{"<= 3", []vercmp.Range{{LastAffected: "3"}}},
 		{"= 1.2.3", []vercmp.Range{{Introduced: "1.2.3", LastAffected: "1.2.3"}}},
 		{"1.2.3", []vercmp.Range{{Introduced: "1.2.3", LastAffected: "1.2.3"}}},

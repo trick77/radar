@@ -54,13 +54,30 @@ export function verdictText(
   return `${levelLabel[level]}: ${words.join(", ")}`;
 }
 
-// fixFor is the lowest release that fixes any of the findings: the open ones
-// when there are, else all.
-export function fixFor(findings: FindingRow[]): string {
+// Fix is the upgrade the page names. version is set only when every finding
+// counted agrees on it; perVersion counts the different upgrades when they do
+// not (each running version then needs its own).
+export interface Fix {
+  version: string;
+  perVersion: number;
+}
+
+// fixFor reads the fix of the open findings when there are, else of all.
+export function fixFor(findings: FindingRow[]): Fix {
   const open = findings.filter((f) => f.resolvedAt === null);
-  return lowestVersion(
-    (open.length > 0 ? open : findings).map((f) => f.fixedIn),
-  );
+  const fixes = [
+    ...new Set((open.length > 0 ? open : findings).map((f) => f.fixedIn)),
+  ];
+  if (fixes.length > 1) return { version: "", perVersion: fixes.length };
+  return { version: lowestVersion(fixes), perVersion: 0 };
+}
+
+// fixTile is the Fix tile's value and caption.
+function fixTile(fix: Fix): [string, string] {
+  if (fix.perVersion > 0)
+    return ["per version", `${fix.perVersion} different upgrades, see below`];
+  if (fix.version) return [fix.version, "fixed release for you"];
+  return ["no fix yet", "no fixed release known"];
 }
 
 const severityTone: Record<string, Tone> = {
@@ -72,6 +89,7 @@ const severityTone: Record<string, Tone> = {
 function Signals({ v }: { v: VulnDetail }) {
   const s = v.signals;
   const fix = fixFor(v.findings);
+  const [fixValue, fixCaption] = fixTile(fix);
   const score = s.cvss === null ? "" : `${s.cvss.toFixed(1)} `;
   return (
     <div className="panel sig">
@@ -113,10 +131,10 @@ function Signals({ v }: { v: VulnDetail }) {
       </SignalTile>
       <SignalTile
         label="Fix"
-        value={fix || "no fix yet"}
-        tone={fix ? "ok" : ""}
+        value={fixValue}
+        tone={fix.version || fix.perVersion > 0 ? "ok" : ""}
       >
-        {fix ? "lowest fixed release for you" : "no fixed release known"}
+        {fixCaption}
       </SignalTile>
     </div>
   );
@@ -138,8 +156,11 @@ function Verdict({ v }: { v: VulnDetail }) {
           {open.length === 1 ? "is" : "are"} affected
         </span>
       )}
-      {open.length > 0 && fix && (
-        <span className="verdict-go">upgrade to {fix}</span>
+      {open.length > 0 && fix.version && (
+        <span className="verdict-go">upgrade to {fix.version}</span>
+      )}
+      {open.length > 0 && fix.perVersion > 0 && (
+        <span className="verdict-go">see the upgrade per version below</span>
       )}
     </div>
   );

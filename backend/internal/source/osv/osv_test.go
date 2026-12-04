@@ -72,7 +72,7 @@ func TestConvertLiteLLM(t *testing.T) {
 	if a.Severity != source.SeverityCritical {
 		t.Errorf("severity = %v", a.Severity)
 	}
-	if a.CVSSVector != "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H" || a.CVSSScore != 0 {
+	if a.CVSSVector != "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H" || a.CVSSScore != 9.8 {
 		t.Errorf("cvss = %q %v", a.CVSSVector, a.CVSSScore)
 	}
 	if !slices.Equal(a.CWEs, []string{"CWE-89"}) {
@@ -307,5 +307,24 @@ func TestDefaultBaseURL(t *testing.T) {
 	_, err := (Client{HTTP: source.NewClient(nil)}).Package(ctx, litellm)
 	if err == nil || !strings.Contains(err.Error(), "api.osv.dev") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestConvertVectorOnlyGetsScoreAndSeverity(t *testing.T) {
+	raw := `{"id":"PYSEC-1","severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H"}],
+	"affected":[{"package":{"name":"litellm","ecosystem":"PyPI"},"versions":["1.0"]}]}`
+	a, ok, err := Convert(json.RawMessage(raw), litellm)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if a.CVSSScore != 8.1 || a.Severity != source.SeverityHigh {
+		t.Errorf("score %v severity %v, want 8.1 high", a.CVSSScore, a.Severity)
+	}
+	// A database severity still wins over the score's band.
+	rated := `{"id":"GHSA-1","severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H"}],
+	"database_specific":{"severity":"MODERATE"},
+	"affected":[{"package":{"name":"litellm","ecosystem":"PyPI"},"versions":["1.0"]}]}`
+	if a, _, _ = Convert(json.RawMessage(rated), litellm); a.Severity != source.SeverityMedium || a.CVSSScore != 8.1 {
+		t.Errorf("rated: score %v severity %v", a.CVSSScore, a.Severity)
 	}
 }

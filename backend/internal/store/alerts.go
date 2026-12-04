@@ -21,10 +21,15 @@ func (s *Store) CoverAlert(ctx context.Context, a *Alert) (queued bool, err erro
 }
 
 // QueueSummary queues summary and stores every alert of covered as covered (CoverAlert), in one transaction:
-// either the summary and all its covered rows are stored or none. A summary whose Dedup exists already stores
-// nothing; queued is false then. A covered row whose Dedup exists is left as it is.
+// either the summary and all its covered rows are stored or none. A summary with Covered set is itself stored as
+// covered (no channel to push it through). A summary whose Dedup exists already stores nothing; queued is false
+// then. A covered row whose Dedup exists is left as it is.
 func (s *Store) QueueSummary(ctx context.Context, summary *Alert, covered []Alert) (queued bool, err error) {
-	summary.Covered, summary.SentAt = false, nil
+	if summary.Covered {
+		asCovered(summary)
+	} else {
+		summary.SentAt = nil
+	}
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		if queued, err = insertAlert(ctx, tx, summary); err != nil || !queued {
 			return err
@@ -72,7 +77,7 @@ func insertAlert(ctx context.Context, q interface {
 }
 
 const alertCols = `id, finding_id, product_id, dedup, level, title, body, created_at, sent_at, attempts, last_error,
-	covered`
+	covered, last_attempt, gave_up_at`
 
 // queryAlerts reads the alerts of a query over alertCols.
 func (s *Store) queryAlerts(ctx context.Context, query string, args ...any) ([]Alert, error) {
@@ -84,25 +89,27 @@ func (s *Store) queryAlerts(ctx context.Context, query string, args ...any) ([]A
 	var out []Alert
 	for rows.Next() {
 		var (
-			a         Alert
-			findingID sql.NullInt64
-			created   int64
-			sent      sql.NullInt64
+			a          Alert
+			findingID  sql.NullInt64
+			created    int64
+			sent       sql.NullInt64
+			last, gave sql.NullInt64
 		)
 		if err := rows.Scan(&a.ID, &findingID, &a.ProductID, &a.Dedup, &a.Level, &a.Title, &a.Body, &created, &sent,
-			&a.Attempts, &a.LastError, &a.Covered); err != nil {
+			&a.Attempts, &a.LastError, &a.Covered, &last, &gave); err != nil {
 			return nil, err
 		}
 		a.FindingID, a.CreatedAt, a.SentAt = findingID.Int64, unixTime(created), ptrFromNull(sent)
+		a.LastAttempt, a.GaveUpAt = ptrFromNull(last), ptrFromNull(gave)
 		out = append(out, a)
 	}
 	return out, rows.Err()
 }
 
-// PendingAlerts lists the alerts not sent yet and tried fewer than maxAttempts times, oldest first.
-func (s *Store) PendingAlerts(ctx context.Context, maxAttempts int) ([]Alert, error) {
-	return s.queryAlerts(ctx, `SELECT `+alertCols+` FROM alert WHERE sent_at IS NULL AND attempts < ?
-		ORDER BY created_at, id`, maxAttempts)
+// PendingAlerts lists the alerts neither sent nor given up, oldest first.
+func (s *Store) PendingAlerts(ctx context.Context) ([]Alert, error) {
+	return s.queryAlerts(ctx, `SELECT `+alertCols+` FROM alert WHERE sent_at IS NULL AND gave_up_at IS NULL
+		ORDER BY created_at, id`)
 }
 
 // MarkAlertSent records an alert as sent at at.
@@ -111,10 +118,17 @@ func (s *Store) MarkAlertSent(ctx context.Context, id int64, at time.Time) error
 	return err
 }
 
-// MarkAlertFailed counts a failed attempt to send an alert and keeps its error.
-func (s *Store) MarkAlertFailed(ctx context.Context, id int64, errText string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE alert SET attempts = attempts + 1, last_error = ? WHERE id = ?`,
-		errText, id)
+// MarkAlertFailed counts a failed attempt to send an alert at at and keeps its error.
+func (s *Store) MarkAlertFailed(ctx context.Context, id int64, errText string, at time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE alert SET attempts = attempts + 1, last_error = ?, last_attempt = ?
+		WHERE id = ?`, errText, at.Unix(), id)
+	return err
+}
+
+// GiveUpAlert drops an alert for good at at with text as its last error; an alert given up already keeps its time.
+func (s *Store) GiveUpAlert(ctx context.Context, id int64, text string, at time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE alert SET gave_up_at = ?, last_error = ? WHERE id = ? AND gave_up_at IS NULL`,
+		at.Unix(), text, id)
 	return err
 }
 

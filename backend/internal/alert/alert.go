@@ -18,8 +18,18 @@ import (
 	"github.com/trick77/radar/internal/store"
 )
 
-// MaxAttempts is how often an alert is tried before it is given up.
-const MaxAttempts = 5
+// MaxAge is how long an alert may stay unsent: older, it is given up (activity alert-failed once). Retries are spaced
+// by time, not counted per pass: the passes of a short outage do not use them up.
+const MaxAge = 72 * time.Hour
+
+// retryAfter is the wait after the n-th failed attempt (n from 1): 5, 15, 60, 180 minutes, then every 6 hours.
+func retryAfter(n int) time.Duration {
+	steps := []time.Duration{5 * time.Minute, 15 * time.Minute, time.Hour, 3 * time.Hour}
+	if n >= 1 && n <= len(steps) {
+		return steps[n-1]
+	}
+	return 6 * time.Hour
+}
 
 // MaxSends caps the sends of one Run: a backlog drains over several passes instead of flooding the channels.
 const MaxSends = 20
@@ -215,7 +225,7 @@ func (p *planner) baseline(ctx context.Context, prod store.Product, open []store
 	title, body := baselineMessage(prod, counts, listed)
 	_, err = p.st.QueueSummary(ctx, &store.Alert{ProductID: prod.ID,
 		Dedup: fmt.Sprintf("baseline:%s:%d", prod.ID, prod.BaselineAt.Unix()), Title: title, Body: body,
-		CreatedAt: p.now}, cover)
+		CreatedAt: p.now, Covered: p.a.o.Sender == nil}, cover)
 	return err
 }
 
@@ -249,7 +259,7 @@ func (p *planner) components(ctx context.Context, prod store.Product, compBase m
 		}
 		title, body := componentMessage(prod, name, counts, listed)
 		if _, err := p.st.QueueSummary(ctx, &store.Alert{ProductID: prod.ID, Dedup: dedup, Title: title, Body: body,
-			CreatedAt: p.now}, cover); err != nil {
+			CreatedAt: p.now, Covered: p.a.o.Sender == nil}, cover); err != nil {
 			return err
 		}
 	}
@@ -261,21 +271,8 @@ func (p *planner) finding(ctx context.Context, prod store.Product, f store.Findi
 	if f.Level != store.LevelNow && f.Level != store.LevelSoon {
 		return nil
 	}
-	unmuted := false
-	if muted {
-		if store.LevelRank(f.Level) <= store.LevelRank(m.Level) {
-			return nil
-		}
-		if err := p.st.ClearMute(ctx, f.ID); err != nil {
-			return err
-		}
-		text := fmt.Sprintf("%s on %s %s escalated from %s to %s: unmuted", f.VulnID, f.Component, f.Version,
-			m.Level, f.Level)
-		if err := p.st.AddActivity(ctx, store.Activity{At: p.now, Kind: "unmuted", ProductID: f.ProductID,
-			VulnID: f.VulnID, Text: text}); err != nil {
-			return err
-		}
-		unmuted = true
+	if muted && store.LevelRank(f.Level) <= store.LevelRank(m.Level) {
+		return nil
 	}
 	rows, err := p.st.AlertsFor(ctx, f.ID)
 	if err != nil {
@@ -293,10 +290,13 @@ func (p *planner) finding(ctx context.Context, prod store.Product, f store.Findi
 			fresh = append(fresh, t)
 		}
 	}
+	slices.SortStableFunc(fresh, func(x, y string) int { return triggerRank(x) - triggerRank(y) })
+	if muted {
+		return p.escalation(ctx, prod, f, m, fresh)
+	}
 	if len(fresh) == 0 {
 		return nil
 	}
-	slices.SortStableFunc(fresh, func(x, y string) int { return triggerRank(x) - triggerRank(y) })
 	push := len(rows) == 0 || store.LevelRank(f.Level) > topRank
 	for _, t := range fresh {
 		push = push || strongTriggers[t]
@@ -316,11 +316,11 @@ func (p *planner) finding(ctx context.Context, prod store.Product, f store.Findi
 	if in.signal, err = p.st.Signal(ctx, f.VulnID); err != nil {
 		return err
 	}
-	if len(rows) > 0 || unmuted {
+	if len(rows) > 0 {
 		in.escalated = fresh
 	}
 	title, body := findingMessage(in, findingLinks(p.a.o.PublicURL, p.a.o.Secret, f))
-	if _, err := p.st.QueueAlert(ctx, &store.Alert{FindingID: f.ID, ProductID: f.ProductID,
+	if err := p.queue(ctx, &store.Alert{FindingID: f.ID, ProductID: f.ProductID,
 		Dedup: findingDedup(f.ID, fresh[0]), Level: f.Level, Title: title, Body: body, CreatedAt: p.now}); err != nil {
 		return err
 	}
@@ -330,6 +330,57 @@ func (p *planner) finding(ctx context.Context, prod store.Product, f store.Findi
 		}
 	}
 	return nil
+}
+
+// escalation pushes a muted finding whose level rose above its mute, then unmutes it: one push in any case, also
+// when every current trigger was told before (dedup "f<id>:escalated:<level>:<unix of the mute>"), its body
+// starting with "Escalated"; the fresh triggers are covered by it.
+func (p *planner) escalation(ctx context.Context, prod store.Product, f store.Finding, m store.Mute,
+	fresh []string) error {
+	in := findingInput{finding: f, product: prod, escalated: fresh}
+	if len(in.escalated) == 0 {
+		in.escalated = f.Triggers
+	}
+	if len(in.escalated) == 0 {
+		in.escalated = []string{"level " + f.Level}
+	}
+	var err error
+	if in.vuln, err = p.vuln(ctx, f.VulnID); err != nil {
+		return err
+	}
+	if in.signal, err = p.st.Signal(ctx, f.VulnID); err != nil {
+		return err
+	}
+	title, body := findingMessage(in, findingLinks(p.a.o.PublicURL, p.a.o.Secret, f))
+	dedup := fmt.Sprintf("f%d:escalated:%s:%d", f.ID, f.Level, m.MutedAt.Unix())
+	if err := p.queue(ctx, &store.Alert{FindingID: f.ID, ProductID: f.ProductID, Dedup: dedup, Level: f.Level,
+		Title: title, Body: body, CreatedAt: p.now}); err != nil {
+		return err
+	}
+	for _, t := range fresh {
+		if err := p.covered(ctx, f, t, fmt.Sprintf(coveredByPush, "the escalation")); err != nil {
+			return err
+		}
+	}
+	if err := p.st.ClearMute(ctx, f.ID); err != nil {
+		return err
+	}
+	text := fmt.Sprintf("%s on %s %s escalated from %s to %s: unmuted", f.VulnID, f.Component, f.Version,
+		m.Level, f.Level)
+	return p.st.AddActivity(ctx, store.Activity{At: p.now, Kind: "unmuted", ProductID: f.ProductID,
+		VulnID: f.VulnID, Text: text})
+}
+
+// queue queues a push; without a channel it is stored as covered instead, so a channel configured later does not
+// send a backlog.
+func (p *planner) queue(ctx context.Context, al *store.Alert) error {
+	var err error
+	if p.a.o.Sender == nil {
+		_, err = p.st.CoverAlert(ctx, al)
+	} else {
+		_, err = p.st.QueueAlert(ctx, al)
+	}
+	return err
 }
 
 // digestHour is the hour (UTC) on Monday from which the week's digest is due.
@@ -374,27 +425,21 @@ func (p *planner) digest(ctx context.Context, prods []store.Product, baselined m
 		lines = append(lines, dp)
 	}
 	title, body := digestMessage(week, total, lines, nowFindings)
-	_, err := p.st.QueueAlert(ctx, &store.Alert{Dedup: "digest:" + week, Title: title, Body: body,
-		CreatedAt: p.now})
-	return err
+	return p.queue(ctx, &store.Alert{Dedup: "digest:" + week, Title: title, Body: body, CreatedAt: p.now})
 }
 
 // Send delivers pending alerts, each on its own: one failing does not hold up the next. At most MaxSends go out per
-// call; without a Sender nothing is sent.
+// call. An alert tried before waits retryAfter its last attempt; one older than MaxAge is given up, also without a
+// Sender (a backlog from before a channel was configured never goes out). Without a Sender nothing is sent.
 func (a *Alerter) Send(ctx context.Context) error {
-	if a.o.Sender == nil {
-		return nil
-	}
 	st := a.o.Store
-	pending, err := st.PendingAlerts(ctx, MaxAttempts)
+	pending, err := st.PendingAlerts(ctx)
 	if err != nil {
 		return err
 	}
+	now := a.o.Now()
 	sends := 0
 	for _, al := range pending {
-		if sends >= MaxSends {
-			break
-		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -405,12 +450,24 @@ func (a *Alerter) Send(ctx context.Context) error {
 				return err
 			}
 			if !ok || f.ResolvedAt != nil {
-				if err := a.giveUp(ctx, al, resolvedText); err != nil {
+				if err := st.GiveUpAlert(ctx, al.ID, resolvedText, now); err != nil {
 					return err
 				}
 				continue
 			}
 			vulnID = f.VulnID
+		}
+		if now.Sub(al.CreatedAt) >= MaxAge {
+			if err := a.expire(ctx, al, vulnID, now); err != nil {
+				return err
+			}
+			continue
+		}
+		if a.o.Sender == nil || sends >= MaxSends {
+			continue
+		}
+		if al.LastAttempt != nil && now.Before(al.LastAttempt.Add(retryAfter(al.Attempts))) {
+			continue
 		}
 		sends++
 		if err := a.sendOne(ctx, al, vulnID); err != nil {
@@ -440,23 +497,19 @@ func (a *Alerter) sendOne(ctx context.Context, al store.Alert, vulnID string) er
 			VulnID: vulnID, Text: "Sent: " + al.Title})
 	}
 	a.o.Log.Warn("alert not sent", "alert", al.ID, "attempt", al.Attempts+1, logging.Err(sendErr))
-	if err := st.MarkAlertFailed(ctx, al.ID, sendErr.Error()); err != nil {
-		return err
-	}
-	if al.Attempts+1 < MaxAttempts {
-		return nil
-	}
-	return st.AddActivity(ctx, store.Activity{At: a.o.Now(), Kind: "alert-failed", ProductID: al.ProductID,
-		VulnID: vulnID, Text: fmt.Sprintf("Not sent after %d attempts: %s (%s)", MaxAttempts, al.Title,
-			sendErr.Error())})
+	return st.MarkAlertFailed(ctx, al.ID, sendErr.Error(), a.o.Now())
 }
 
-// giveUp marks an alert failed with text and spends its remaining attempts: it is never tried again.
-func (a *Alerter) giveUp(ctx context.Context, al store.Alert, text string) error {
-	for range MaxAttempts - al.Attempts {
-		if err := a.o.Store.MarkAlertFailed(ctx, al.ID, text); err != nil {
-			return err
-		}
+// expire gives an alert older than MaxAge up and writes the alert-failed activity, once.
+func (a *Alerter) expire(ctx context.Context, al store.Alert, vulnID string, now time.Time) error {
+	text := al.LastError
+	if text == "" {
+		text = "never tried: no channel"
 	}
-	return nil
+	if err := a.o.Store.GiveUpAlert(ctx, al.ID, text, now); err != nil {
+		return err
+	}
+	return a.o.Store.AddActivity(ctx, store.Activity{At: now, Kind: "alert-failed", ProductID: al.ProductID,
+		VulnID: vulnID, Text: fmt.Sprintf("Not sent within %d hours (%d attempts): %s (%s)",
+			int(MaxAge.Hours()), al.Attempts, al.Title, text)})
 }

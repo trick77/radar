@@ -43,6 +43,8 @@ Go types:
 | `attempts` | INTEGER | no | `0` |  |
 | `last_error` | TEXT | no | `''` |  |
 | `covered` | INTEGER | no | `0` |  |
+| `last_attempt` | INTEGER | yes |  |  |
+| `gave_up_at` | INTEGER | yes |  |  |
 
 Foreign keys:
 
@@ -168,9 +170,11 @@ Go types:
 | `first_seen` | INTEGER | no |  |  |
 | `last_seen` | INTEGER | no |  |  |
 | `resolved_at` | INTEGER | yes |  |  |
+| `successor_id` | INTEGER | yes |  |  |
 
 Foreign keys:
 
+- `successor_id` → `finding` (`id`), on delete SET NULL
 - `product_id` → `product` (`id`), on delete CASCADE
 - `vuln_id` → `vuln` (`id`), on delete CASCADE, on update CASCADE
 
@@ -426,6 +430,8 @@ erDiagram
         INTEGER attempts
         TEXT last_error
         INTEGER covered
+        INTEGER last_attempt
+        INTEGER gave_up_at
     }
     component {
         INTEGER id PK
@@ -473,6 +479,7 @@ erDiagram
         INTEGER first_seen
         INTEGER last_seen
         INTEGER resolved_at
+        INTEGER successor_id FK
     }
     llm_output {
         TEXT vuln_id PK, FK
@@ -584,6 +591,7 @@ erDiagram
     component_package }o--|| component : "component_id"
     component_version }o--|| product : "product_id"
     cycle }o--|| product : "product_id"
+    finding }o--o| finding : "successor_id"
     finding }o--|| product : "product_id"
     finding }o--|| vuln : "vuln_id"
     llm_output }o--|| vuln : "vuln_id"
