@@ -143,6 +143,7 @@ export function hostImage(over: Partial<HostImageRow> = {}): HostImageRow {
       "sha256:4f7c2a9e1b3d5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8",
     versionLabel: "",
     version: "1.98.1",
+    versionSource: "tag",
     product: { id: "litellm", name: "LiteLLM" },
     status: "assigned",
     lastSeen: hoursAgo(0.2),

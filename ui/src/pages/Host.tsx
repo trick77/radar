@@ -4,10 +4,12 @@ import { Fragment, type ReactNode } from "react";
 
 import { getHost } from "../api/client";
 import type {
+  AlsoRow,
   HostDetail,
   HostImageRow,
   HostPackageRow,
   ProductRef,
+  VersionSource,
 } from "../api/types";
 import { Cell } from "../components/Cell";
 import { Empty, SkeletonRows } from "../components/Empty";
@@ -20,16 +22,49 @@ import { HostStateText, platform } from "./Hosts";
 
 const dash = <span className="text-faint">{"—"}</span>;
 
-function ProductCell({ product }: { product: ProductRef | null }) {
+function productLink(product: ProductRef) {
+  return (
+    <Link className="lnk" to={`/p/${encodeURIComponent(product.id)}`}>
+      {product.name}
+    </Link>
+  );
+}
+
+// AlsoLine is a further product the container feeds, with its version on the
+// same line: split over the Product and Version cells, the pair would drift
+// apart on a phone card.
+function AlsoLine({ a }: { a: AlsoRow }) {
+  const hint = sourceHint[a.versionSource];
+  return (
+    <span className="l2">
+      {productLink(a.product)} <span className="ver">{a.version}</span>
+      {hint && (
+        <>
+          {sep}
+          {hint}
+        </>
+      )}
+    </span>
+  );
+}
+
+function ProductCell({
+  product,
+  also,
+}: {
+  product: ProductRef | null;
+  also?: AlsoRow[];
+}) {
   return (
     <Cell label="Product">
       {product ? (
-        <Link className="lnk" to={`/p/${encodeURIComponent(product.id)}`}>
-          {product.name}
-        </Link>
+        productLink(product)
       ) : (
         <span className="text-faint whitespace-nowrap">not assigned</span>
       )}
+      {also?.map((a) => (
+        <AlsoLine key={a.product.id} a={a} />
+      ))}
     </Cell>
   );
 }
@@ -60,9 +95,7 @@ function Meta({ d }: { d: HostDetail }) {
 }
 
 // sourceHint names where a version came from when it is not the image tag.
-const sourceHint: Partial<
-  Record<NonNullable<HostImageRow["versionSource"]>, string>
-> = {
+const sourceHint: Partial<Record<VersionSource, string>> = {
   label: "from label",
   env: "from variable",
   digest: "from digest",
@@ -71,7 +104,7 @@ const sourceHint: Partial<
 function ImageVersion({ im }: { im: HostImageRow }) {
   switch (im.status) {
     case "assigned": {
-      const hint = sourceHint[im.versionSource ?? ""];
+      const hint = sourceHint[im.versionSource];
       return (
         <>
           <span className="ver">{im.version}</span>
@@ -116,7 +149,7 @@ function ImagesTable({ images }: { images: HostImageRow[] }) {
                   </span>
                 )}
               </Cell>
-              <ProductCell product={im.product} />
+              <ProductCell product={im.product} also={im.also} />
               <Cell label="Version">
                 <ImageVersion im={im} />
               </Cell>

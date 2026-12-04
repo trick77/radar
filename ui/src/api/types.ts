@@ -212,6 +212,10 @@ export type HostRow = {
 
 export type ProductRef = { id: string; name: string };
 
+// VersionSource is where a container's version came from: the tag, an image
+// label, an image variable (env) or the registry tag of the digest; "" = none.
+export type VersionSource = "tag" | "label" | "env" | "digest" | "";
+
 // HostImageRow is a container a host's agent saw; product is null when no
 // watchlist entry claims the image.
 export type HostImageRow = {
@@ -222,12 +226,20 @@ export type HostImageRow = {
   digest: string;
   versionLabel: string;
   version: string;
-  // versionSource is where version came from: the tag, an image label, an
-  // image variable (env) or the registry tag of the digest; "" = none.
-  versionSource?: "tag" | "label" | "env" | "digest" | "";
+  versionSource: VersionSource;
   product: ProductRef | null;
   status: "assigned" | "version-unknown" | "unassigned";
   lastSeen: string;
+  // also are the further products the container feeds through a version
+  // variable (the wordpress image's PHP); absent when none.
+  also?: AlsoRow[];
+};
+
+// AlsoRow is a further product a container feeds, always with a version.
+export type AlsoRow = {
+  product: ProductRef;
+  version: string;
+  versionSource: VersionSource;
 };
 
 export type HostPackageRow = {

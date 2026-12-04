@@ -126,6 +126,53 @@ test("a version not from the tag says where it came from", async () => {
   }
 });
 
+test("a container feeding a further product names it with its version", async () => {
+  getHostMock.mockResolvedValue(
+    detail({
+      images: [
+        hostImage({
+          container: "wp",
+          image: "docker.io/library/wordpress:6.8.3",
+          version: "6.8.3",
+          versionSource: "tag",
+          product: { id: "wordpress", name: "WordPress" },
+          also: [
+            {
+              product: { id: "php", name: "PHP" },
+              version: "8.3.37",
+              versionSource: "env",
+            },
+          ],
+        }),
+        hostImage(),
+      ],
+    }),
+  );
+  render(<HostPage id="web1" />);
+  await screen.findByText("wp");
+
+  const wp = within(rowOf("docker.io/library/wordpress:6.8.3"));
+  const primary = wp.getByRole("link", { name: "WordPress" });
+  expect(primary).toHaveAttribute("href", "/p/wordpress");
+  expect(wp.getByText("6.8.3")).toHaveClass("ver");
+  const php = wp.getByRole("link", { name: "PHP" });
+  expect(php).toHaveAttribute("href", "/p/php");
+  // The further product sits under the primary, its version on its line.
+  const line = php.closest(".l2")!;
+  expect(line).toHaveTextContent("PHP 8.3.37 · from variable");
+  expect(within(line as HTMLElement).getByText("8.3.37")).toHaveClass("ver");
+  expect(
+    primary.compareDocumentPosition(php) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+
+  const plain = within(rowOf("ghcr.io/berriai/litellm:v1.98.1"));
+  expect(plain.getAllByRole("link")).toHaveLength(1);
+  expect(plain.queryByText(/from /)).toBeNull();
+  expect(
+    rowOf("ghcr.io/berriai/litellm:v1.98.1").querySelectorAll(".l2"),
+  ).toHaveLength(2);
+});
+
 test("a collection error and the packages section", async () => {
   getHostMock.mockResolvedValue(
     detail({
