@@ -102,6 +102,27 @@ test("only a baselined clear product row is quiet", () => {
   expect(row("Fresh")).not.toHaveClass("quiet");
 });
 
+test("quiet products come last, by name; the rest keep API order", () => {
+  const products = [
+    product({ id: "z", name: "Zeta", level: "clear" }),
+    product({ id: "php", name: "PHP", level: "now" }),
+    product({ id: "a", name: "Alpha", level: "clear" }),
+    product({ id: "f", name: "Fresh", level: "clear", baselined: false }),
+  ];
+  const o = overview({ products, activity: [] });
+  render(<OverviewPage state={state({ data: o })} />);
+  const names = [...document.querySelectorAll("tbody tr .prod a")].map(
+    (a) => a.textContent,
+  );
+  expect(names).toEqual(["PHP", "Fresh", "Alpha", "Zeta"]);
+  expect(o.products.map((p) => p.name)).toEqual([
+    "Zeta",
+    "PHP",
+    "Alpha",
+    "Fresh",
+  ]);
+});
+
 test("activity, sources and trend", () => {
   const o = overview();
   o.activity.push(
