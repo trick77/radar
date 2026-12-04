@@ -118,7 +118,10 @@ test("header, running, lines, components, findings", async () => {
     await screen.findByRole("heading", { name: "Spring Boot" }),
   ).toBeInTheDocument();
   expect(getProductMock).toHaveBeenCalledWith("spring-boot");
-  expect(document.title).toBe(`Radar${ensp}·${ensp}Spring Boot`);
+  // The title is set in an effect, which may run after the heading is already there.
+  await vi.waitFor(() =>
+    expect(document.title).toBe(`Radar${ensp}·${ensp}Spring Boot`),
+  );
   expect(screen.getByText("the API")).toBeInTheDocument();
   expect(screen.getAllByText("Patch now").length).toBeGreaterThan(0);
   expect(document.querySelector(".phead-side")).toHaveTextContent("2watch");
