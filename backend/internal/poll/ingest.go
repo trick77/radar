@@ -376,7 +376,9 @@ func (p *Poller) ingestEPSS(ctx context.Context, ps *pass) error {
 
 // ingestRedHat asks Red Hat about the CVEs of vulns with open findings, the vulns checked longest ago first, at most
 // maxRedHat lookups per pass. A vuln's rating is the highest over its CVEs. The pass counts as run for the baseline
-// whatever its lookups give: a failed lookup still leaves a Red Hat state behind.
+// whatever its lookups give: a failed lookup still leaves a Red Hat state behind. One CVE's odd answer is logged and
+// skipped (its vuln keeps the old rating but counts as checked, so it does not head every queue); the source fails
+// only on a rate limit or when every lookup of the pass failed.
 func (p *Poller) ingestRedHat(ctx context.Context, ps *pass) error {
 	ps.succeed(SrcRedHat)
 	open, err := p.openVulns(ctx, false)
@@ -410,38 +412,44 @@ func (p *Poller) ingestRedHat(ctx context.Context, ps *pass) error {
 		return strings.Compare(a.sg.VulnID, b.sg.VulnID)
 	})
 	budget := maxRedHat
+	succeeded := 0
+	var lastErr error
 	for _, d := range queue {
 		if budget < len(d.cves) {
 			break
 		}
 		budget -= len(d.cves)
-		sev, score, failed, limited := source.SeverityNone, 0.0, false, false
+		sev, score, failed := source.SeverityNone, 0.0, false
 		for _, cve := range d.cves {
 			r, ok, err := p.o.Sources.RedHat(ctx, cve)
-			if err != nil {
+			if err != nil && source.RateLimited(err) {
 				ps.fail(SrcRedHat, err)
-				failed, limited = true, source.RateLimited(err)
-				break
+				return nil
 			}
-			ps.succeed(SrcRedHat)
+			if err != nil {
+				p.o.Log.Warn("redhat lookup failed", "cve", cve, logging.Err(err))
+				failed, lastErr = true, err
+				continue
+			}
+			succeeded++
 			if ok && (r.Severity > sev || r.Severity == sev && r.Score > score) {
 				sev, score = r.Severity, r.Score
 			}
 		}
-		if limited {
-			break
-		}
-		if failed {
-			continue
-		}
 		sg := d.sg
-		if sg.RedHatSeverity != sev || sg.RedHatScore != score {
-			ps.changed = true
+		if !failed {
+			if sg.RedHatSeverity != sev || sg.RedHatScore != score {
+				ps.changed = true
+			}
+			sg.RedHatSeverity, sg.RedHatScore = sev, score
 		}
-		sg.RedHatSeverity, sg.RedHatScore, sg.RedHatChecked = sev, score, ps.now
+		sg.RedHatChecked = ps.now
 		if err := p.o.Store.PutSignal(ctx, sg, ps.now); err != nil {
 			return err
 		}
+	}
+	if lastErr != nil && succeeded == 0 {
+		ps.fail(SrcRedHat, lastErr)
 	}
 	return nil
 }

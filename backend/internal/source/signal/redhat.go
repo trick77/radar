@@ -1,6 +1,7 @@
 package signal
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -45,6 +46,17 @@ func (f Feeds) RedHat(ctx context.Context, cve string) (r RedHatRating, ok bool,
 			Score  string `json:"cvss3_base_score"`
 			Vector string `json:"cvss3_scoring_vector"`
 		} `json:"cvss3"`
+	}
+	if b := bytes.TrimSpace(body); len(b) > 0 && b[0] == '"' {
+		// Some answers carry the document wrapped in a JSON string.
+		var inner string
+		if err := json.Unmarshal(b, &inner); err != nil {
+			return RedHatRating{}, false, fmt.Errorf("signal: redhat: %s: decode: %w", id, err)
+		}
+		body = []byte(inner)
+		if b := bytes.TrimSpace(body); len(b) == 0 || b[0] != '{' {
+			return RedHatRating{}, false, nil
+		}
 	}
 	if err := json.Unmarshal(body, &doc); err != nil {
 		return RedHatRating{}, false, fmt.Errorf("signal: redhat: %s: decode: %w", id, err)

@@ -217,6 +217,67 @@ func TestRedHat(t *testing.T) {
 	}
 }
 
+// flakyRedHat answers one CVE's Red Hat lookup with an error, the rest from the fake.
+type flakyRedHat struct {
+	*fake
+	bad string
+}
+
+func (f flakyRedHat) RedHat(ctx context.Context, cve string) (signal.RedHatRating, bool, error) {
+	if cve == f.bad {
+		f.mu.Lock()
+		f.rhCalls = append(f.rhCalls, cve)
+		f.mu.Unlock()
+		return signal.RedHatRating{}, false, errors.New("signal: redhat: " + cve + ": decode: odd answer")
+	}
+	return f.fake.RedHat(ctx, cve)
+}
+
+// One CVE's odd answer is skipped: the source stays OK, the others are rated, and the odd one counts as checked.
+// Only a pass whose every lookup fails marks the source failed.
+func TestRedHatOneOddAnswerDoesNotFailTheSource(t *testing.T) {
+	p := litellmProduct
+	p.Repo = ""
+	e := newEnv(t, p)
+	var advs []source.Advisory
+	for _, id := range []string{"CVE-2026-10", "CVE-2026-11", "CVE-2026-12"} {
+		advs = append(advs, pypiAdvisory("osv", id, nil, source.SeverityLow, vercmp.Range{Introduced: "1.0"}))
+	}
+	e.src.add("litellm", SrcOSV, advs...)
+	e.run(t, e.p.PassFast)
+
+	e.p.o.Sources = flakyRedHat{fake: e.src, bad: "CVE-2026-11"}
+	e.src.redhat["CVE-2026-12"] = signal.RedHatRating{Severity: source.SeverityHigh, Score: 7.5}
+	e.run(t, e.p.PassDaily)
+	if st := e.state(t, SrcRedHat); st.LastOK == nil || st.LastErr != nil {
+		t.Errorf("redhat state = %+v, want OK", st)
+	}
+	if sg := e.signal(t, "CVE-2026-12"); sg.RedHatSeverity != source.SeverityHigh {
+		t.Errorf("rated vuln = %+v", sg)
+	}
+	odd := e.signal(t, "CVE-2026-11")
+	if odd.RedHatChecked.IsZero() || odd.RedHatSeverity != source.SeverityNone {
+		t.Errorf("odd vuln = %+v, want checked without a rating", odd)
+	}
+
+	// Next pass: the odd one is no longer first in line.
+	e.src.rhCalls = nil
+	e.clk.add(24 * time.Hour)
+	e.run(t, e.p.PassDaily)
+	if len(e.src.rhCalls) != 3 || e.src.rhCalls[0] == "CVE-2026-11" {
+		t.Errorf("calls = %v", e.src.rhCalls)
+	}
+
+	// Every lookup failing fails the source.
+	e.p.o.Sources = e.src
+	e.src.rhErr = errors.New("boom")
+	e.clk.add(24 * time.Hour)
+	e.run(t, e.p.PassDaily)
+	if st := e.state(t, SrcRedHat); st.LastErr == nil || !strings.Contains(st.ErrText, "boom") {
+		t.Errorf("redhat state = %+v, want failed", st)
+	}
+}
+
 func TestRedHatBudget(t *testing.T) {
 	p := litellmProduct
 	p.Repo = ""

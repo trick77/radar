@@ -102,6 +102,36 @@ func TestFeedsFromFixtures(t *testing.T) {
 	}
 }
 
+// Red Hat sometimes answers with the document wrapped in a JSON string; it is unwrapped, and a wrapped non-object is
+// no rating rather than an error.
+func TestRedHatDoubleEncodedAnswer(t *testing.T) {
+	wrapped := `  "{\n  \"threat_severity\" : \"Critical\",\n  \"cvss3\" : {\n` +
+		`    \"cvss3_base_score\" : \"8.1\",\n` +
+		`    \"cvss3_scoring_vector\" : \"CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H\"\n  }\n}"`
+	f := feeds(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/redhat/CVE-2026-129496.json":
+			_, _ = w.Write([]byte(wrapped))
+		case "/redhat/CVE-2026-5.json":
+			_, _ = w.Write([]byte(`"[1, 2]"`))
+		case "/redhat/CVE-2026-6.json":
+			_, _ = w.Write([]byte(`"unterminated`))
+		}
+	})
+	ctx := context.Background()
+	r, ok, err := f.RedHat(ctx, "CVE-2026-129496")
+	if err != nil || !ok || r.Severity != source.SeverityCritical || r.Score != 8.1 ||
+		r.Vector != "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H" {
+		t.Errorf("double-encoded = %+v %v %v", r, ok, err)
+	}
+	if _, ok, err := f.RedHat(ctx, "CVE-2026-5"); ok || err != nil {
+		t.Errorf("wrapped non-object: ok=%v err=%v", ok, err)
+	}
+	if _, ok, err := f.RedHat(ctx, "CVE-2026-6"); ok || err == nil {
+		t.Errorf("broken string: ok=%v err=%v", ok, err)
+	}
+}
+
 func TestEPSSBatching(t *testing.T) {
 	var mu sync.Mutex
 	var sizes []int
