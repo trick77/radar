@@ -222,6 +222,9 @@ export type HostImageRow = {
   digest: string;
   versionLabel: string;
   version: string;
+  // versionSource is where version came from: the tag, an image label, an
+  // image variable (env) or the registry tag of the digest; "" = none.
+  versionSource?: "tag" | "label" | "env" | "digest" | "";
   product: ProductRef | null;
   status: "assigned" | "version-unknown" | "unassigned";
   lastSeen: string;
