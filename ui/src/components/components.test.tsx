@@ -1,11 +1,18 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 
-import { finding, overview } from "../test/fixtures";
+import { bazarrFinding, finding, overview } from "../test/fixtures";
 import { Cell } from "./Cell";
 import { Empty, SkeletonRows } from "./Empty";
 import { ErrorNote } from "./ErrorNote";
 import { Header } from "./Header";
-import { ActionBadge, countsKnown, isLevel, LevelBadge } from "./LevelBadge";
+import {
+  ActionBadge,
+  actions,
+  countsKnown,
+  findingAction,
+  isLevel,
+  LevelBadge,
+} from "./LevelBadge";
 import { iconFor, ProductIcon } from "./ProductIcon";
 import { SignalChips } from "./SignalChips";
 import { gridStep, TrendChart } from "./TrendChart";
@@ -251,6 +258,30 @@ test("UpgradeCell names the fix and what it carries", () => {
   expect(
     within(none).getByText("has 3 other known vulnerabilities"),
   ).toBeInTheDocument();
+});
+
+test("UpgradeCell names a prerelease fix as no stable fix yet", () => {
+  const { container } = render(<UpgradeCell f={bazarrFinding()} />);
+  expect(container).toHaveTextContent("no stable fix yet · 1.6.3-beta.11");
+  expect(container).not.toHaveTextContent("→");
+  expect(within(container).getByText(/1\.6\.3-beta\.11/)).toHaveClass(
+    "text-faint",
+  );
+  // Without an action the level decides, as before.
+  const old = render(
+    <UpgradeCell f={bazarrFinding({ action: undefined })} />,
+  ).container;
+  expect(old).toHaveTextContent(/^→ 1\.6\.3-beta\.11$/);
+});
+
+test("LevelBadge says no fix yet on its own colour", () => {
+  render(<LevelBadge level="nofix" />);
+  expect(screen.getByText("No fix yet")).toHaveClass("do", "do-nofix");
+  expect(actions).toEqual(["now", "soon", "nofix", "watch"]);
+  expect(countsKnown({ level: "nofix", baselined: false })).toBe(true);
+  expect(findingAction(bazarrFinding())).toBe("nofix");
+  expect(findingAction(bazarrFinding({ action: undefined }))).toBe("now");
+  expect(isLevel("nofix")).toBe(false);
 });
 
 test("Header marks Hosts on the hosts list and on a host's page", () => {

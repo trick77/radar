@@ -3,9 +3,20 @@
 
 export type Level = "now" | "soon" | "watch";
 
+// Action is what a finding asks for: its level, or "nofix" for a now or soon
+// finding without a stable release that fixes it.
+export type Action = Level | "nofix";
+
 export type Severity = "none" | "low" | "medium" | "high" | "critical";
 
-export type Counts = { now: number; soon: number; watch: number };
+// Counts is open findings per action: a finding without a stable fix counts
+// under nofix, not under its level.
+export type Counts = {
+  now: number;
+  soon: number;
+  nofix: number;
+  watch: number;
+};
 
 export type Signals = {
   severity: Severity;
@@ -34,7 +45,9 @@ export type FindingRow = {
   // fixKnown is how many known vulnerabilities fixedIn has, null when it was
   // not checked.
   fixKnown: number | null;
+  // level is the stored level; action is what to do about it now.
   level: Level;
+  action?: Action;
   triggers: string[];
   signals: Signals;
   needs: string;
@@ -82,11 +95,12 @@ export type ProductRow = {
   latest: string;
   latestAt: string | null;
   counts: Counts;
-  level: Level | "clear";
+  // level is the highest action of the open findings, clear when none is open.
+  level: Action | "clear";
   newest: {
     vulnId: string;
     summary: string;
-    level: Level;
+    level: Action;
     firstSeen: string;
   } | null;
   baselined: boolean;

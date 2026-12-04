@@ -17,9 +17,9 @@ import { FindingsTable } from "../components/FindingsTable";
 import { HostLinks } from "../components/HostLinks";
 import {
   ActionBadge,
+  actions,
   countsKnown,
   levelLabel,
-  levels,
 } from "../components/LevelBadge";
 import { isNotFound, NotFound } from "../components/NotFound";
 import { ProductIcon } from "../components/ProductIcon";
@@ -47,7 +47,7 @@ function Header({ d }: { d: ProductDetail }) {
       <div className="phead-side">
         <ActionBadge level={p.level} baselined={p.baselined} />
         {countsKnown(p) &&
-          levels.map((lv) => (
+          actions.map((lv) => (
             <span key={lv} className="phead-cnt">
               <Count n={p.counts[lv]} level={lv} />
               {levelLabel[lv].toLowerCase()}
@@ -221,7 +221,7 @@ function ComponentsTable({
           <tr>
             <th>Component</th>
             <th>Version</th>
-            {levels.map((lv) => (
+            {actions.map((lv) => (
               <th key={lv} className="num">
                 {levelLabel[lv]}
               </th>
@@ -250,7 +250,7 @@ function ComponentsTable({
                       </span>
                     ))}
               </Cell>
-              {levels.map((lv) => (
+              {actions.map((lv) => (
                 <Cell key={lv} className="num" label={levelLabel[lv]}>
                   <Count n={c.counts[lv]} level={lv} />
                 </Cell>
