@@ -285,7 +285,7 @@ is never a flag (it would land in shell history): use --token-file or the
 hidden prompt.
 
 Options:
-      --hub-url URL        Radar server, scheme and host only
+      --hub-url URL        Radar hub, scheme and host only
                            (e.g. https://radar.example.com).
       --token-file PATH    Read the agent token (rda_...) from the first line of PATH.
       --runtime NAME       docker or podman, instead of asking.
@@ -664,12 +664,12 @@ configure() {
     _cf_hub=$(env_file_value "$ENV_FILE" AGENT_HUB_URL)
     _cf_tok=$(env_file_value "$ENV_FILE" AGENT_TOKEN)
     if [ -z "$HUB_URL" ]; then
-        radar_ask_value "Radar URL, scheme and host (e.g. https://radar.example.com)" "$_cf_hub"
-        [ -n "$ASK_REPLY" ] || die "the Radar URL is required."
+        radar_ask_value "Radar hub URL, scheme and host (e.g. https://radar.example.com)" "$_cf_hub"
+        [ -n "$ASK_REPLY" ] || die "the Radar hub URL is required."
         normalize_hub_url "$ASK_REPLY"
     fi
     case "$HUB_URL" in
-    http://*) warn "the Radar URL is plain http: the agent token travels unencrypted." ;;
+    http://*) warn "the Radar hub URL is plain http: the agent token travels unencrypted." ;;
     esac
     if [ -z "$TOKEN" ]; then
         if [ -n "$_cf_tok" ]; then

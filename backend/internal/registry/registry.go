@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -44,10 +45,23 @@ type Client struct {
 	hc        *http.Client
 	creds     Creds
 	userAgent string
-	scheme    string // "https"; tests talk to plain-http fakes
+	scheme    string       // "https"; tests talk to plain-http fakes
+	log       *slog.Logger // nil = slog.Default(); see SetLogger
 
-	mu   sync.Mutex
-	auth map[authKey]string // Authorization value per registry host and repository
+	mu       sync.Mutex
+	auth     map[authKey]string // Authorization value per registry host and repository
+	rejected map[string]bool    // registry hosts whose rejected login was logged
+}
+
+// SetLogger sends the Client's warnings to l instead of slog's default logger. Call it before the first Resolve.
+func (c *Client) SetLogger(l *slog.Logger) { c.log = l }
+
+// logger is the logger SetLogger set, else slog's default.
+func (c *Client) logger() *slog.Logger {
+	if c.log != nil {
+		return c.log
+	}
+	return slog.Default()
 }
 
 type authKey struct{ host, path string }
@@ -62,7 +76,8 @@ func New(hc *http.Client, creds Creds, userAgent string) *Client {
 	for host, l := range creds {
 		cp[strings.ToLower(host)] = l
 	}
-	return &Client{hc: hc, creds: cp, userAgent: userAgent, scheme: "https", auth: map[authKey]string{}}
+	return &Client{hc: hc, creds: cp, userAgent: userAgent, scheme: "https", auth: map[authKey]string{},
+		rejected: map[string]bool{}}
 }
 
 // repo is a parsed repository: host as configured ("docker.io"), path below it, endpoint the host asked.

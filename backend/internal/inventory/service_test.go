@@ -198,7 +198,7 @@ func TestIngest_skipsOddEntries(t *testing.T) {
 		wantNote                 string
 	}{
 		{"long image", func(r *agentwire.Report) { r.Containers[0].Image = over }, 1, 2,
-			"1 entries skipped by the server: container 0: a field is longer than 512 bytes"},
+			"1 entries skipped by the hub: container 0: a field is longer than 512 bytes"},
 		{"long image id", func(r *agentwire.Report) { r.Containers[1].ImageID = over }, 1, 2, "container 1"},
 		{"long name", func(r *agentwire.Report) { r.Containers[0].Name = over }, 1, 2, "container 0"},
 		{"long socket", func(r *agentwire.Report) { r.Containers[0].Socket = over }, 1, 2, "container 0"},
@@ -212,7 +212,7 @@ func TestIngest_skipsOddEntries(t *testing.T) {
 		{"two skipped", func(r *agentwire.Report) {
 			r.Containers[1].Runtime = ""
 			r.Packages[0].Version = ""
-		}, 1, 1, "2 entries skipped by the server: container 1: runtime"},
+		}, 1, 1, "2 entries skipped by the hub: container 1: runtime"},
 		{"long label cleared", func(r *agentwire.Report) { r.Containers[0].VersionLabel = over }, 2, 2, ""},
 		{"long repo digest cleared", func(r *agentwire.Report) { r.Containers[0].RepoDigests = []string{over} }, 2, 2,
 			""},
@@ -263,7 +263,7 @@ func TestCollectError_noteKeptWhole(t *testing.T) {
 	errs := []string{strings.Repeat("a", 500), strings.Repeat("b", 500), strings.Repeat("c", 500)}
 	got := collectError(errs, skipped{n: 3, first: "package 7: empty ecosystem, name or version"})
 	if len(got) > maxCollectErr || !strings.HasPrefix(got, "aaa") ||
-		!strings.HasSuffix(got, "; 3 entries skipped by the server: package 7: empty ecosystem, name or version") {
+		!strings.HasSuffix(got, "; 3 entries skipped by the hub: package 7: empty ecosystem, name or version") {
 		t.Errorf("collectError = %q (%d bytes)", got, len(got))
 	}
 	if got := collectError(nil, skipped{}); got != "" {

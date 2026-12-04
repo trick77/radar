@@ -1,4 +1,4 @@
-// Command radar-agent reports the containers of the host's Docker/Podman sockets to the Radar server.
+// Command radar-agent reports the containers of the host's Docker/Podman sockets to the Radar hub.
 package main
 
 import (

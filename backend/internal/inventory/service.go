@@ -42,7 +42,7 @@ const (
 )
 
 // sweepEvery is how often Run recomputes the agent running versions, so a silent host drops out without a report and
-// a host removed by `radar host rm` (another process, which leaves the recompute to the server) is noticed, published
+// a host removed by `radar host rm` (another process, which leaves the recompute to the hub) is noticed, published
 // and kicked within a minute. One cheap statement.
 const sweepEvery = time.Minute
 
@@ -77,7 +77,7 @@ func New(o Options) *Service {
 	return &Service{o: o, wake: make(chan struct{}, 1)}
 }
 
-// InvalidError is a report the server refuses; the handler answers 400 with its text.
+// InvalidError is a report the hub refuses; the handler answers 400 with its text.
 type InvalidError struct{ Msg string }
 
 func (e *InvalidError) Error() string { return e.Msg }
@@ -219,7 +219,7 @@ func collectError(errs []string, sk skipped) string {
 	if sk.n == 0 {
 		return cut(text, maxCollectErr)
 	}
-	note := cut(fmt.Sprintf("%d entries skipped by the server: %s", sk.n, sk.first), maxCollectErr)
+	note := cut(fmt.Sprintf("%d entries skipped by the hub: %s", sk.n, sk.first), maxCollectErr)
 	if text == "" {
 		return note
 	}
@@ -395,7 +395,7 @@ func (s *Service) notify(versionsChanged, full bool) {
 }
 
 // Remap re-runs the mapper over every stored image and package and stores the assignments that changed. It runs at
-// start, after the watchlist sync, as the watchlist may have changed while the server was down.
+// start, after the watchlist sync, as the watchlist may have changed while the hub was down.
 func (s *Service) Remap(ctx context.Context) error {
 	images, err := s.o.Store.HostImages(ctx, 0)
 	if err != nil {
@@ -470,7 +470,7 @@ func (s *Service) Remap(ctx context.Context) error {
 	return nil
 }
 
-// Run recomputes the agent running versions at once (covering a host removed while the server was down) and then
+// Run recomputes the agent running versions at once (covering a host removed while the hub was down) and then
 // every sweepEvery until ctx ends, so a silent or removed host drops out without depending on reports arriving.
 // With a Resolver it also runs the digest worker, woken by every sweep and accepted report, and waits for it to end.
 // Errors are logged; Run returns nil when ctx ends.

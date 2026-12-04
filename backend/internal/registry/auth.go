@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -107,20 +106,14 @@ type loginRejectedError struct{ msg string }
 
 func (e *loginRejectedError) Error() string { return e.msg }
 
-// rejectedMark is the c.auth value marking a host whose rejected login was logged. Its key has an empty path, which
-// no repository has (parseRepository), so it never stands in for an Authorization value.
-const rejectedMark = "login-rejected"
-
-// warnRejected logs a rejected login once per registry host for the Client's lifetime, through slog's default logger;
-// host only, never the login.
+// warnRejected logs a rejected login once per registry host for the Client's lifetime; host only, never the login.
 func (c *Client) warnRejected(host string) {
-	key := authKey{host: host}
 	c.mu.Lock()
-	first := c.auth[key] != rejectedMark
-	c.auth[key] = rejectedMark
+	first := !c.rejected[host]
+	c.rejected[host] = true
 	c.mu.Unlock()
 	if first {
-		slog.Warn("registry login rejected, continuing anonymously", "registry", host)
+		c.logger().Warn("registry login rejected, continuing anonymously", "registry", host)
 	}
 }
 

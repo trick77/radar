@@ -68,7 +68,7 @@ type Product struct {
 	CPEs []string `yaml:"cpes,omitempty"`
 }
 
-// MaxVersionEnvLen caps the name of a version variable (and the server's reported values): longer ones are dropped
+// MaxVersionEnvLen caps the name of a version variable (and the hub's reported values): longer ones are dropped
 // from agent reports, so a watchlist naming one could never match.
 const MaxVersionEnvLen = 64
 

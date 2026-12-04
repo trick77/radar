@@ -1,4 +1,4 @@
-// Command radar is the server: the JSON API and the embedded UI.
+// Command radar is the hub: the JSON API and the embedded UI.
 package main
 
 import (
@@ -100,7 +100,7 @@ func notifyTest(log *slog.Logger) error {
 	return nil
 }
 
-// hostCmd runs one `radar host` verb against the server's database.
+// hostCmd runs one `radar host` verb against the hub's database.
 func hostCmd(args []string) error {
 	cfg, err := config.Load(os.Getenv)
 	if err != nil {
@@ -206,7 +206,7 @@ func browserSignIn(ctx context.Context, cfg config.Config, log *slog.Logger, wg 
 }
 
 func serve(log *slog.Logger) error {
-	log.Info("starting radar", "version", version.String())
+	log.Info("starting radar hub", "version", version.String())
 	cfg, err := config.Load(os.Getenv)
 	if err != nil {
 		return err
@@ -291,11 +291,12 @@ func serve(log *slog.Logger) error {
 	if cfg.Offline {
 		log.Info("offline: image digests are not looked up at their registry")
 	} else {
-		invOpts.Resolver = registry.New(nil, cfg.RegistryAuth,
-			"radar/"+version.String()+" (+https://github.com/trick77/radar)")
+		rc := registry.New(nil, cfg.RegistryAuth, "radar/"+version.String()+" (+https://github.com/trick77/radar)")
+		rc.SetLogger(log.With("component", "registry"))
+		invOpts.Resolver = rc
 	}
 	inv := inventory.New(invOpts)
-	// The watchlist may have changed while the server was down.
+	// The watchlist may have changed while the hub was down.
 	if err := inv.Remap(ctx); err != nil {
 		return fmt.Errorf("remap inventory: %w", err)
 	}

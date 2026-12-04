@@ -1,5 +1,5 @@
 #!/bin/sh
-# Server and agent share one go.mod, so nothing in the compiler stops an agent package from importing the store or
+# Hub and agent share one go.mod, so nothing in the compiler stops an agent package from importing the store or
 # the watchlist: it would link sqlite and yaml into the agent image and every build would stay green.
 #
 # Fails closed: an allowlist, not a denylist, and every step is a plain assignment set -e checks (no pipe), so a

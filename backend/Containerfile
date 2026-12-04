@@ -1,9 +1,9 @@
 # syntax=docker/dockerfile:1
 # Build from the repository root: docker build -f backend/Containerfile .
-# Two images from one file. The server is the LAST stage, so a build without
+# Two images from one file. The hub is the LAST stage, so a build without
 # --target produces it; the agent is built with --target radar-agent.
 
-# --- Server: build the SPA ---
+# --- Hub: build the SPA ---
 FROM node:26-alpine AS node
 WORKDIR /app
 COPY ui/package.json ui/package-lock.json ./ui/
@@ -34,7 +34,7 @@ COPY --from=agent-build /out/radar-agent /radar-agent
 USER 65532:65532
 ENTRYPOINT ["/radar-agent"]
 
-# --- Server: build the binary with the embedded SPA ---
+# --- Hub: build the binary with the embedded SPA ---
 FROM gosrc AS build
 # The context leaves the host's web/dist out (.dockerignore): //go:embed all:dist
 # bakes this stage's build into the binary.
@@ -44,7 +44,7 @@ COPY --from=node /app/backend/web/dist ./web/dist
 ARG VERSION=dev
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/trick77/ship/kit/version.Version=${VERSION}" -o /out/radar ./cmd/radar
 
-# --- Server: minimal runtime ---
+# --- Hub: minimal runtime ---
 FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=build /out/radar /radar
 # distroless nonroot's own uid, never 1000 (the host's first user).

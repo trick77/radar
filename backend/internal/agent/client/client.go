@@ -1,4 +1,4 @@
-// Package client posts the agent's report to the Radar server.
+// Package client posts the agent's report to the Radar hub.
 package client
 
 import (

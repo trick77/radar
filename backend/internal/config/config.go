@@ -1,4 +1,4 @@
-// Package config reads the server's configuration from BACKEND_* environment variables.
+// Package config reads the hub's configuration from BACKEND_* environment variables.
 package config
 
 import (
@@ -51,7 +51,7 @@ type OIDCConfig struct {
 // credential is a misconfiguration Load rejects, not a silent fallback to token-only sign-in.
 func (c OIDCConfig) Enabled() bool { return c.Issuer != "" }
 
-// Config holds the server's runtime settings.
+// Config holds the hub's runtime settings.
 type Config struct {
 	// AdminToken is the fallback sign-in, the Bearer token of /api/v1 and the session cookie's signing key. Required
 	// even with OIDC: it is the way back in when the identity provider is down. Never log it.
@@ -60,7 +60,7 @@ type Config struct {
 	OIDC OIDCConfig
 	// Addr is the HTTP listen address, host:port (":8080" for every interface).
 	Addr string
-	// DataDir holds the server's state.
+	// DataDir holds the hub's state.
 	DataDir string
 	// ConfDir holds the operator's configuration files.
 	ConfDir string
@@ -118,7 +118,7 @@ func Load(lookup func(string) string) (Config, error) {
 			ClientSecret: r.String("BACKEND_OIDC_CLIENT_SECRET", ""),
 		},
 	}
-	// Longer would start a server whose login form answers every attempt 413.
+	// Longer would start a hub whose login form answers every attempt 413.
 	if len(cfg.AdminToken) > MaxAdminTokenBytes {
 		r.Fail("BACKEND_ADMIN_TOKEN is longer than %d bytes", MaxAdminTokenBytes)
 	}
