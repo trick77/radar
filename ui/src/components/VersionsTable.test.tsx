@@ -375,4 +375,90 @@ describe("VersionsTable", () => {
     );
     expect(container).toBeEmptyDOMElement();
   });
+
+  test("no checked row, nothing at all", () => {
+    const { container } = render(
+      <VersionsTable
+        product={product()}
+        rows={[
+          v("7.1.6", { latest: true, checked: false, complete: false }),
+          v("7.1.5", { running: true, checked: false, complete: false }),
+        ]}
+        vulns={{}}
+      />,
+    );
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  test("versions waiting for advisory data stay apart from checked ones", () => {
+    const partial = { complete: false };
+    const rows = [
+      v("7.1.9", { latest: true, latestInLine: true }),
+      v("7.1.8", partial),
+      v("7.1.7", partial),
+      v("7.1.6", partial),
+      v("7.1.5", { running: true }),
+      v("6.0.3", { latestInLine: true, affected: ["CVE-1"] }),
+      v("6.0.2", { affected: ["CVE-1"], ...partial }),
+      v("6.0.1", { affected: ["CVE-1"], ...partial }),
+      v("6.0.0", { affected: ["CVE-1"], ...partial }),
+    ];
+    const g = groupVersions(rows);
+    expect(shape(g[0].items)).toEqual([
+      "7.1.9",
+      "7.1.8",
+      "[7.1.7 7.1.6]",
+      "7.1.5",
+    ]);
+    expect(shape(g[1].items)).toEqual(["6.0.3", "6.0.2", "[6.0.1 6.0.0]"]);
+
+    render(<VersionsTable product={product()} rows={rows} vulns={vulns} />);
+    expect(
+      screen.getByRole("button", {
+        name: "▸ 7.1.6 – 7.1.7 · 2 releases, same as 7.1.8 · not fully checked",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", {
+        name: "▸ 6.0.0 – 6.0.1 · 2 releases, same as 6.0.2 · 1 affected each, not fully checked",
+      }),
+    ).toBeInTheDocument();
+    const lines = document.querySelectorAll("tr.vline");
+    expect(lines[0].textContent).toBe(
+      `7.1${sep}5 releases${sep}none with known vulnerabilities${sep}3 not fully checked${sep}your line`,
+    );
+    expect(lines[1].textContent).toBe(
+      `6.0${sep}4 releases${sep}all with 1 known vulnerability${sep}3 not fully checked`,
+    );
+    expect(document.querySelector(".vfoot")).toHaveTextContent(
+      'Rows marked "not fully checked" wait for their advisory data.',
+    );
+  });
+
+  test("an unchecked running version is compared with nothing", () => {
+    const yours = v("3.4.0", {
+      running: true,
+      checked: false,
+      complete: false,
+    });
+    const top = v("3.5.0", { latest: true, affected: ["CVE-2"] });
+    expect(compareWithRunning(top, [yours])).toBeNull();
+
+    render(
+      <VersionsTable product={product()} rows={[top, yours]} vulns={vulns} />,
+    );
+    const row = screen.getByText("3.5.0").closest("tr")!;
+    const cells = row.querySelectorAll("td");
+    expect(cells[3].textContent).toBe("");
+    expect(cells[3]).not.toHaveAttribute("data-label");
+    fireEvent.click(within(row).getByRole("button", { name: "1 affected" }));
+    expect(screen.getByRole("link", { name: "CVE-2" })).toBeInTheDocument();
+    expect(screen.queryByText("new")).toBeNull();
+    // The unchecked row reads "not checked"; the footer sentence about rows
+    // waiting for data is for checked ones only.
+    expect(screen.getByText("not checked")).toBeInTheDocument();
+    expect(document.querySelector(".vfoot")).not.toHaveTextContent(
+      "not fully checked",
+    );
+  });
 });
