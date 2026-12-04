@@ -541,8 +541,15 @@ a {
     padding-bottom: 1px;
   }
   a.lnk::after {
-    content: " \2192";
-    color: var(--color-accent);
+    content: "";
+    display: inline-block;
+    width: 0.38em;
+    height: 0.38em;
+    margin: 0 0.14em 0 0.22em;
+    border-top: 1.5px solid var(--color-accent);
+    border-right: 1.5px solid var(--color-accent);
+    vertical-align: 0.07em;
+    transform: rotate(45deg);
   }
   a.lnk:hover {
     border-color: var(--color-accent);
@@ -621,9 +628,14 @@ a {
     border-bottom: 0;
   }
   .act li.go::after {
-    content: "\2192";
-    color: var(--color-accent);
-    font-size: 14px;
+    content: "";
+    width: 0.4em;
+    height: 0.4em;
+    align-self: center;
+    justify-self: center;
+    border-top: 1.5px solid var(--color-accent);
+    border-right: 1.5px solid var(--color-accent);
+    transform: rotate(45deg);
   }
   .act .when {
     color: var(--color-muted);
