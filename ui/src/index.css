@@ -170,14 +170,50 @@ a {
     background: var(--color-active);
     color: var(--color-ink);
   }
-  .meta {
+  .top-end {
     margin-left: auto;
+    min-width: 0;
+    display: flex;
+    gap: 6px 22px;
+    align-items: center;
+  }
+  .meta {
     color: var(--color-muted);
     font-size: 13px;
     display: flex;
     gap: 6px 16px;
     align-items: center;
     flex-wrap: wrap;
+  }
+  .user {
+    min-width: 0;
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    color: var(--color-muted);
+    font-size: 13px;
+  }
+  .user-name {
+    min-width: 0;
+    max-width: 220px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .signout {
+    flex: none;
+    padding: 5px 11px;
+    border-radius: 8px;
+    border: 1px solid var(--color-border);
+    background: transparent;
+    color: var(--color-muted);
+    font: 500 13px var(--font-sans);
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .signout:hover {
+    color: var(--color-ink);
+    border-color: var(--color-border-strong);
   }
   .dot {
     flex: none;
@@ -1213,9 +1249,17 @@ a {
     gap: 10px 14px;
     padding: 12px 14px;
   }
-  .meta {
+  .top-end {
     margin-left: 0;
     width: 100%;
+    gap: 6px 14px;
+  }
+  .meta {
+    flex: 1;
+    min-width: 0;
+  }
+  .user {
+    margin-left: auto;
   }
   .page {
     padding: 4px 14px 40px;

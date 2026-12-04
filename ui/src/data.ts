@@ -2,7 +2,7 @@
 // minute, and keeps the last answer on screen while the next one loads.
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { subscribe } from "./api/client";
+import { me, subscribe, type Me } from "./api/client";
 
 export const refreshMs = 60_000;
 
@@ -91,4 +91,10 @@ export function useApi<T>(
     loading: result.done !== request,
     reload,
   };
+}
+
+// useMe is who is signed in. Its regular refetch also notices an ended
+// session: the 401 sends the browser to the login page.
+export function useMe(): ApiState<Me> {
+  return useApi(me, []);
 }

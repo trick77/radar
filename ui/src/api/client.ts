@@ -24,12 +24,22 @@ export class ApiError extends Error {
   }
 }
 
+// Me is who the session belongs to.
+export type Me = { name: string };
+
+// signInAgain leaves the app for the server-rendered login page; a full page
+// load, so the server can remember the page for the way back.
+export function signInAgain(): void {
+  window.location.assign("/login");
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(base + path, {
     ...init,
     headers: { Accept: "application/json", ...init?.headers },
   });
   if (!res.ok) {
+    if (res.status === 401) signInAgain();
     throw new ApiError(res.status, await errorMessage(res));
   }
   return (await res.json()) as T;
@@ -53,6 +63,10 @@ async function errorMessage(res: Response): Promise<string> {
 }
 
 const seg = encodeURIComponent;
+
+export function me(): Promise<Me> {
+  return request<Me>("/me");
+}
 
 export function getOverview(): Promise<Overview> {
   return request<Overview>("/overview");
@@ -105,13 +119,23 @@ export function postMute(
 }
 
 // subscribe calls onChange whenever the backend's data changed; the returned
-// function closes the stream. EventSource reconnects by itself.
+// function closes the stream. EventSource reconnects by itself, except when
+// the server refused the stream: then one probe of /me tells an ended session
+// (a 401, which redirects to the login page) apart from anything else.
 export function subscribe(onChange: () => void): () => void {
   const es = new EventSource(`${base}/events`);
   const listener = () => onChange();
+  let probed = false;
+  const onError = () => {
+    if (probed || es.readyState !== EventSource.CLOSED) return;
+    probed = true;
+    me().catch(() => {});
+  };
   es.addEventListener("change", listener);
+  es.addEventListener("error", onError);
   return () => {
     es.removeEventListener("change", listener);
+    es.removeEventListener("error", onError);
     es.close();
   };
 }
