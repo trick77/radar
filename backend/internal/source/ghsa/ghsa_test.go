@@ -529,21 +529,98 @@ func TestTraefikModuleMajors(t *testing.T) {
 	match(t, a, v3, "3.6.5", source.AffectedYes, "3.6.7")
 	match(t, a, v3, "3.6.7", source.NotAffected, "")
 
+	// The unsuffixed name carries no explicit major: it applies, and its own range keeps 3.x out.
 	v1 := `{"ghsa_id":"GHSA-tr02","vulnerabilities":[
 	  {"package":{"ecosystem":"Go","name":"github.com/traefik/traefik"},"vulnerable_version_range":"<= v1.7.34","patched_versions":null}]}`
 	if a, err = convert(json.RawMessage(v1), v3); err != nil {
 		t.Fatal(err)
 	}
-	if len(a.Affected) != 0 || !slices.Equal(a.Complete, []source.PackageRef{v3}) {
-		t.Errorf("v1-only advisory for v3 = %+v complete %+v, want no affected entry, complete for v3", a.Affected, a.Complete)
+	if want := []vercmp.Range{{LastAffected: "1.7.34"}}; len(a.Affected) != 1 || !slices.Equal(a.Affected[0].Ranges, want) {
+		t.Errorf("v1 advisory for v3 = %+v", a.Affected)
 	}
-	match(t, a, v3, "3.6.5", source.NotAffected, "")
+	match(t, a, v3, "3.8.0", source.NotAffected, "")
 
 	unsuffixed := source.PackageRef{Ecosystem: "Go", Name: "github.com/traefik/traefik"}
 	if a, err = convert(json.RawMessage(v1), unsuffixed); err != nil {
 		t.Fatal(err)
 	}
 	match(t, a, unsuffixed, "1.7.30", source.AffectedYes, "")
+
+	// An advisory whose only entry is another explicit major gives the product nothing, but stays complete for it.
+	v2only := `{"ghsa_id":"GHSA-tr04","vulnerabilities":[
+	  {"package":{"ecosystem":"go","name":"github.com/traefik/traefik/v2"},"vulnerable_version_range":">= 2.0.0"}]}`
+	if a, err = convert(json.RawMessage(v2only), v3); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Affected) != 0 || !slices.Equal(a.Complete, []source.PackageRef{v3}) {
+		t.Errorf("v2-only advisory for v3 = %+v complete %+v, want no affected entry, complete for v3", a.Affected, a.Complete)
+	}
+	match(t, a, v3, "3.6.5", source.NotAffected, "")
+	// For an unsuffixed product an explicit "/v2" is another major.
+	if a, err = convert(json.RawMessage(v2only), unsuffixed); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Affected) != 0 {
+		t.Errorf("v2-only advisory for unsuffixed = %+v", a.Affected)
+	}
+}
+
+// Gotenberg GHSA-5q7p-7jgv-ww56 names the unsuffixed module for 8.x releases.
+func TestUnsuffixedNameForSuffixedProduct(t *testing.T) {
+	raw := json.RawMessage(`{"ghsa_id":"GHSA-5q7p-7jgv-ww56","vulnerabilities":[
+	  {"package":{"ecosystem":"go","name":"github.com/gotenberg/gotenberg"},"vulnerable_version_range":"<= 8.30.1","patched_versions":"8.31.0"}]}`)
+	v8 := source.PackageRef{Ecosystem: "Go", Name: "github.com/gotenberg/gotenberg/v8"}
+	v9 := source.PackageRef{Ecosystem: "Go", Name: "github.com/gotenberg/gotenberg/v9"}
+	a, err := convert(raw, v8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	match(t, a, v8, "8.30.0", source.AffectedYes, "8.31.0")
+	if a, err = convert(raw, v9); err != nil {
+		t.Fatal(err)
+	}
+	match(t, a, v9, "9.12.0", source.NotAffected, "")
+}
+
+func TestOtherMajor(t *testing.T) {
+	v3 := source.PackageRef{Ecosystem: "Go", Name: "github.com/traefik/traefik/v3"}
+	plain := source.PackageRef{Ecosystem: "Go", Name: "github.com/traefik/traefik"}
+	yaml3 := source.PackageRef{Ecosystem: "Go", Name: "gopkg.in/yaml.v3"}
+	tests := []struct {
+		pkg  source.PackageRef
+		name string
+		skip bool
+	}{
+		{v3, "github.com/traefik/traefik/v2", true},
+		{v3, "github.com/traefik/traefik/v2/pkg/middlewares", true},
+		{v3, "GitHub.com/Traefik/Traefik/v2", true},
+		{v3, "github.com/traefik/traefik/v3", false},
+		{v3, "github.com/traefik/traefik/v3/pkg/middlewares", false},
+		{v3, "github.com/traefik/traefik", false},
+		{v3, "github.com/traefik/traefik/pkg/x", false},
+		{v3, "github.com/traefik/traefik/vendor/x", false},
+		{v3, "github.com/traefik/traefik/v2x", false},
+		{v3, "github.com/traefik/traefikx/v2", false},
+		{v3, "traefik", false},
+		{v3, "", false},
+		{plain, "github.com/traefik/traefik/v2", true},
+		{plain, "github.com/traefik/traefik/v2/pkg/x", true},
+		{plain, "github.com/traefik/traefik/pkg/x", false},
+		{plain, "github.com/traefik/traefik/v1", false},
+		{yaml3, "gopkg.in/yaml.v2", true},
+		{yaml3, "gopkg.in/yaml.v2/sub", true},
+		{yaml3, "gopkg.in/yaml.v3", false},
+		{yaml3, "gopkg.in/yaml", false},
+		{source.PackageRef{Ecosystem: "GitHub", Name: "traefik/traefik"}, "github.com/traefik/traefik/v2", false},
+	}
+	for _, tt := range tests {
+		if got := otherMajor(tt.pkg, "go", tt.name); got != tt.skip {
+			t.Errorf("otherMajor(%s, %q) = %v, want %v", tt.pkg.Name, tt.name, got, tt.skip)
+		}
+	}
+	if otherMajor(v3, "npm", "github.com/traefik/traefik/v2") {
+		t.Error("non-go entry skipped")
+	}
 }
 
 // Entries without a module path of the product's family keep applying; so does every entry of a non-Go product.
