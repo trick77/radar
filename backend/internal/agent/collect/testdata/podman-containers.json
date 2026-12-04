@@ -1,0 +1,3 @@
+[
+  {"Id": "p1", "Names": ["/redis"], "Image": "docker.io/library/redis:7", "ImageID": "sha256:ddd", "Labels": null}
+]

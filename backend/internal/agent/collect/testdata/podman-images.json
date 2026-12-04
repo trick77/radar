@@ -1,0 +1,3 @@
+[
+  {"Id": "sha256:ddd", "RepoDigests": ["docker.io/library/redis@sha256:3333"], "Labels": {"org.opencontainers.image.version": "7.4.1"}}
+]
