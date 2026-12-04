@@ -71,11 +71,26 @@ function Latest({ p }: { p: ProductRow }) {
   );
 }
 
+// A product with nothing to do; one still in its first scan is not quiet.
+function isQuiet(p: ProductRow): boolean {
+  return p.level === "clear" && p.baselined;
+}
+
+// Products that need action keep the watchlist order; the quiet ones follow,
+// by name.
+function ordered(products: ProductRow[]): ProductRow[] {
+  const quiet = products
+    .filter(isQuiet)
+    .sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+    );
+  return [...products.filter((p) => !isQuiet(p)), ...quiet];
+}
+
 function ProductRowView({ p }: { p: ProductRow }) {
-  const quiet = p.level === "clear" && p.baselined;
   return (
     <tr
-      className={quiet ? "go quiet" : "go"}
+      className={isQuiet(p) ? "go quiet" : "go"}
       onClick={rowClick(`/p/${encodeURIComponent(p.id)}`)}
     >
       <Cell className="cell-head">
@@ -151,7 +166,9 @@ function Products({ data }: { data: OverviewData | undefined }) {
         </thead>
         <tbody>
           {data ? (
-            data.products.map((p) => <ProductRowView key={p.id} p={p} />)
+            ordered(data.products).map((p) => (
+              <ProductRowView key={p.id} p={p} />
+            ))
           ) : (
             <SkeletonRows cols={8} />
           )}
