@@ -153,8 +153,12 @@ type ImageVersion struct {
 	// Repository is the normalised repository, docker.io/library/wordpress.
 	Repository string
 	Digest     string
-	// Version is "" when no tag had the digest (a miss, asked again later); a hit is kept for good.
+	// Version is "" when no tag had the digest (a miss, asked again later); a hit is kept until it is no version of
+	// the image's product any more.
 	Version string
+	// Searched is how many of the newest versions a miss has asked so far, the search going on with older ones; 0
+	// with a hit and once the search ran out (it starts over from the newest).
+	Searched int
 	// CheckedAt is when the registry last answered.
 	CheckedAt time.Time
 }

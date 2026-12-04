@@ -328,6 +328,28 @@ func TestMapper_ImageJDKMajor(t *testing.T) {
 			t.Errorf("Image(%q, label %q) = %+v, want %+v", tc.image, tc.label, got, tc.want)
 		}
 	}
+	// jdk-25 reads no variable and would be the image's own; JAVA_VERSION names a 21 image, so jdk-21 takes it.
+	java21 := temurin("jdk-21", 21)
+	java21.VersionEnv = "JAVA_VERSION"
+	mixed := NewMapper(watch.Watchlist{Products: []watch.Product{temurin("jdk-25", 25), java21}})
+	for _, tc := range []struct {
+		image, label string
+		env          map[string]string
+		want         Assignment
+	}{
+		{"eclipse-temurin:latest", "", map[string]string{"JAVA_VERSION": "21.0.5+11"}, Assignment{"jdk-21", "21.0.5", SourceEnv}},
+		{"eclipse-temurin:latest", "", map[string]string{"JAVA_VERSION": "jdk-21.0.5+11"},
+			Assignment{"jdk-21", "21.0.5", SourceEnv}},
+		{"eclipse-temurin:latest", "", map[string]string{"JAVA_VERSION": "25.0.1+8"}, Assignment{"jdk-25", "", ""}},
+		{"eclipse-temurin:latest", "", nil, Assignment{"jdk-25", "", ""}},
+		{"eclipse-temurin:25.0.1_8-jdk", "", map[string]string{"JAVA_VERSION": "25.0.1+8"},
+			Assignment{"jdk-25", "25.0.1", SourceTag}},
+		{"eclipse-temurin:21-jre", "", nil, Assignment{"jdk-21", "", ""}},
+	} {
+		if got := mixed.Image(tc.image, nil, tc.label, tc.env); got != tc.want {
+			t.Errorf("mixed Image(%q, env %v) = %+v, want %+v", tc.image, tc.env, got, tc.want)
+		}
+	}
 	only25 := NewMapper(watch.Watchlist{Products: []watch.Product{temurin("java25", 25)}})
 	if got := only25.Image("eclipse-temurin:21.0.5_11-jre", nil, "", nil); got != (Assignment{}) {
 		t.Errorf("a jdk-25 product took a 21 image: %+v", got)

@@ -324,6 +324,11 @@ func (s *Store) PutHostReport(ctx context.Context, hostID int64, r HostReport, n
 	return versionsChanged, err
 }
 
+// keepDigestVersion is putImages' condition for keeping the stored version: the report has none, and the stored one
+// came from the registry for the same product and digest.
+const keepDigestVersion = `excluded.version = '' AND host_image.version_source = 'digest'
+	AND host_image.product_id IS excluded.product_id AND host_image.digest = excluded.digest`
+
 func putImages(ctx context.Context, tx *sql.Tx, hostID int64, images []HostImage, keepSockets []string, now,
 	goneBefore time.Time) error {
 	for _, im := range images {
@@ -331,13 +336,18 @@ func putImages(ctx context.Context, tx *sql.Tx, hostID int64, images []HostImage
 		if err != nil {
 			return err
 		}
+		// A report without a version keeps a registry version the resolver stored for the same product and digest
+		// since the report was mapped: the report read the image_version table before the answer landed, and the
+		// resolver does not ask again for a digest it has answered. Both CASEs read the row as it was.
 		if _, err := tx.ExecContext(ctx, `INSERT INTO host_image (host_id, socket, container, runtime, image, digest,
 			image_id, version_label, product_id, version, version_env, version_source, last_seen)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (host_id, socket, container) DO UPDATE SET runtime = excluded.runtime, image = excluded.image,
 				digest = excluded.digest, image_id = excluded.image_id, version_label = excluded.version_label,
-				product_id = excluded.product_id, version = excluded.version, version_env = excluded.version_env,
-				version_source = excluded.version_source, last_seen = excluded.last_seen`,
+				product_id = excluded.product_id, version_env = excluded.version_env, last_seen = excluded.last_seen,
+				version = CASE WHEN `+keepDigestVersion+` THEN host_image.version ELSE excluded.version END,
+				version_source = CASE WHEN `+keepDigestVersion+` THEN host_image.version_source
+					ELSE excluded.version_source END`,
 			hostID, im.Socket, im.Container, im.Runtime, im.Image, im.Digest, im.ImageID, im.VersionLabel,
 			nullString(im.ProductID), im.Version, env, im.VersionSource, now.Unix()); err != nil {
 			return err

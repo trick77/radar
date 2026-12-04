@@ -3,10 +3,14 @@ package registry
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -19,21 +23,32 @@ type Creds map[string]Login
 // Login is a registry account: user name and a token or password.
 type Login struct{ User, Token string }
 
-// realmAliases maps a token realm host to the registry host whose login it takes.
-var realmAliases = map[string]string{"auth.docker.io": "docker.io"}
+// realmAliases are the token realm hosts a registry host may name besides itself and its parent and child domains.
+var realmAliases = map[string][]string{
+	"docker.io":            {"auth.docker.io"},
+	"registry-1.docker.io": {"auth.docker.io"},
+	"lscr.io":              {"ghcr.io"},
+}
+
+// loginAliases are the registry hosts that take another configured host's login: the alias table read the other way.
+var loginAliases = map[string]string{
+	"registry-1.docker.io": "docker.io",
+	"index.docker.io":      "docker.io",
+	"lscr.io":              "ghcr.io",
+}
+
+// plausibleHost is what a configured host looks like: letters, digits, dots and dashes, an optional port.
+var plausibleHost = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?$`)
 
 // ParseCreds reads "host=user:token host=user:token" (space separated). An empty string gives an empty map.
-// Faults name the entry's host only, never the secret.
+// A fault names the entry's host when it looks like one, else the entry's position; never anything right of "=".
 func ParseCreds(s string) (Creds, error) {
 	creds := Creds{}
 	for i, entry := range strings.Fields(s) {
 		host, login, ok := strings.Cut(entry, "=")
-		if !ok {
-			return nil, fmt.Errorf("registry creds: entry %d: want host=user:token", i+1)
-		}
 		host = strings.ToLower(host)
-		if host == "" {
-			return nil, fmt.Errorf("registry creds: entry %d: empty host", i+1)
+		if !ok || !plausibleHost.MatchString(host) {
+			return nil, fmt.Errorf("registry creds: entry %d: want host=user:token", i+1)
 		}
 		user, token, ok := strings.Cut(login, ":")
 		if !ok {
@@ -69,12 +84,22 @@ func (c *Client) authorize(ctx context.Context, r repo, challenge string) (strin
 	return "", statusErr(r, http.StatusUnauthorized)
 }
 
-// fetchToken gets a pull token for r from the challenge's realm. The login goes along only to an https realm whose
-// host has one configured: a registry pointing its realm at a foreign host never receives a login.
+// fetchToken gets a pull token for r from the challenge's realm. The realm must be https and belong to the registry
+// (realmFits): the challenge comes from a host an agent named, and the hub must not be sent to fetch from anywhere
+// else. The login goes along only when the operator configured one for the registry host itself (loginFor): a
+// registry nobody configured asks its realm anonymously, even when that realm is a configured host's.
 func (c *Client) fetchToken(ctx context.Context, r repo, params map[string]string) (string, error) {
 	realm, err := url.Parse(params["realm"])
-	if err != nil || (realm.Scheme != "https" && realm.Scheme != "http") || realm.Host == "" {
+	if err != nil || realm.Host == "" {
 		return "", fmt.Errorf("registry %s: %s: unusable token realm", r.host, r.path)
+	}
+	realmHost := hostname(realm.Host)
+	if realm.Scheme != "https" && realm.Scheme != c.scheme {
+		return "", fmt.Errorf("registry %s: %s: token realm on %s refused: not https", r.host, r.path, realmHost)
+	}
+	if !realmFits(r, realmHost) {
+		return "", fmt.Errorf("registry %s: %s: token realm on %s refused: not the registry's", r.host, r.path,
+			realmHost)
 	}
 	q := realm.Query()
 	if s := params["service"]; s != "" {
@@ -82,9 +107,8 @@ func (c *Client) fetchToken(ctx context.Context, r repo, params map[string]strin
 	}
 	q.Set("scope", "repository:"+r.path+":pull")
 	realm.RawQuery = q.Encode()
-	realmHost := strings.ToLower(realm.Host)
 
-	l, withLogin := c.loginForRealm(realmHost)
+	l, withLogin := c.loginFor(r.host)
 	withLogin = withLogin && realm.Scheme == "https"
 	auth := ""
 	if withLogin {
@@ -142,17 +166,15 @@ func (c *Client) requestToken(ctx context.Context, r repo, realm *url.URL, realm
 		}
 		return "", errors.New(msg)
 	}
-	var body struct {
-		Token       string `json:"token"`
-		AccessToken string `json:"access_token"`
-	}
+	// Keys are matched exactly: encoding/json would also read "Token" (a cloud metadata answer's field) into token.
 	// The decode error is dropped: it can quote the body, which holds the token.
+	var body map[string]json.RawMessage
 	if readJSON(resp.Body, maxTokenBody, &body) != nil {
 		return "", fmt.Errorf("registry %s: %s: token endpoint %s: unreadable response", r.host, r.path, realmHost)
 	}
-	tok := body.Token
+	tok := jsonString(body["token"])
 	if tok == "" {
-		tok = body.AccessToken
+		tok = jsonString(body["access_token"])
 	}
 	if tok == "" {
 		return "", fmt.Errorf("registry %s: %s: token endpoint %s: no token", r.host, r.path, realmHost)
@@ -160,15 +182,58 @@ func (c *Client) requestToken(ctx context.Context, r repo, realm *url.URL, realm
 	return "Bearer " + tok, nil
 }
 
-// loginForRealm looks a login up by the realm's host, auth.docker.io standing for docker.io. Keyed by the realm, not
-// the registry: lscr.io answers with realm https://ghcr.io/token and takes the ghcr.io login.
-func (c *Client) loginForRealm(host string) (Login, bool) {
-	host = strings.TrimSuffix(host, ":443")
-	if alias, ok := realmAliases[host]; ok {
-		host = alias
+// jsonString is raw as a JSON string, "" when it is none.
+func jsonString(raw json.RawMessage) string {
+	var s string
+	if len(raw) == 0 || json.Unmarshal(raw, &s) != nil {
+		return ""
 	}
-	l, ok := c.creds[host]
-	return l, ok
+	return s
+}
+
+// realmFits reports whether a token realm on realmHost belongs to registry r: the registry host (or the host asked,
+// registry-1.docker.io for docker.io) itself, a parent or child domain of it on a dot boundary (registry.gitlab.com
+// and gitlab.com), or a realm the alias table names (auth.docker.io for Docker Hub, ghcr.io for lscr.io).
+func realmFits(r repo, realmHost string) bool {
+	for _, h := range []string{hostname(r.host), hostname(r.endpoint)} {
+		if related(h, realmHost) || slices.Contains(realmAliases[h], realmHost) {
+			return true
+		}
+	}
+	return false
+}
+
+// related reports whether two host names are equal or one is a parent domain of the other on a dot boundary. An IP
+// literal is related only to itself, and a bare top-level name ("com") is no parent.
+func related(a, b string) bool {
+	if a == b {
+		return true
+	}
+	if _, err := netip.ParseAddr(a); err == nil {
+		return false
+	}
+	if _, err := netip.ParseAddr(b); err == nil {
+		return false
+	}
+	return strings.HasSuffix(a, "."+b) && strings.Contains(b, ".") ||
+		strings.HasSuffix(b, "."+a) && strings.Contains(a, ".")
+}
+
+// loginFor is the login for a registry host: the one configured for it (with its port, else by name), else the one
+// of the host it is an alias of (lscr.io takes ghcr.io's, registry-1.docker.io docker.io's).
+func (c *Client) loginFor(host string) (Login, bool) {
+	if l, ok := c.creds[host]; ok {
+		return l, true
+	}
+	name := hostname(host)
+	if l, ok := c.creds[name]; ok {
+		return l, true
+	}
+	if target, ok := loginAliases[name]; ok {
+		l, ok := c.creds[target]
+		return l, ok
+	}
+	return Login{}, false
 }
 
 func basicAuth(l Login) string {
