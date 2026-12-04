@@ -351,7 +351,8 @@ func (s *realSources) Advisories(ctx context.Context, p store.Product, comps []T
 			c.add(SrcGHSA, as, s.scrub(err))
 		}
 	case watch.KindGitHub:
-		// Software published only in a repo: its own advisories are the only source (no OSV ecosystem, no CPE).
+		// Software published only in a repo: no OSV ecosystem, so its own advisories here; NVD adds the CVEs of its
+		// cpes in the slow pass.
 		if p.Repo != "" && hasSelf {
 			as, err := s.ghsa.Repo(ctx, p.Repo, selfPkg)
 			c.add(SrcGHSA, as, s.scrub(err))

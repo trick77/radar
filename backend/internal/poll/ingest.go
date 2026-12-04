@@ -13,6 +13,7 @@ import (
 
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
+	"github.com/trick77/radar/internal/vercmp"
 	"github.com/trick77/radar/internal/watch"
 )
 
@@ -61,10 +62,18 @@ func (p *Poller) runningVersions(ctx context.Context, productID string) ([]strin
 
 // ingestAdvisories fetches and stores a product's advisories; ok is false when a source failed.
 func (p *Poller) ingestAdvisories(ctx context.Context, ps *pass, prod store.Product, targets []Target, since time.Time) (ok bool, err error) {
+	ok, _, err = p.ingestAdvisoriesStored(ctx, ps, prod, targets, since)
+	return ok, err
+}
+
+// ingestAdvisoriesStored is ingestAdvisories that also reports whether every advisory was stored: one the store
+// refuses is logged and skipped, so the others still count, and stored is false.
+func (p *Poller) ingestAdvisoriesStored(ctx context.Context, ps *pass, prod store.Product, targets []Target,
+	since time.Time) (ok, stored bool, err error) {
 	var plan *wpPlan
 	if since.IsZero() && prod.Kind == string(watch.KindWordPress) {
 		if targets, plan, err = p.planWordPress(ctx, ps, prod, targets); err != nil {
-			return false, err
+			return false, false, err
 		}
 	}
 	advs, ferr := p.o.Sources.Advisories(ctx, prod, targets, since)
@@ -80,9 +89,10 @@ func (p *Poller) ingestAdvisories(ctx context.Context, ps *pass, prod store.Prod
 	}
 	if plan != nil {
 		if advs, err = p.recordWordPress(ctx, ps, prod, plan, advs, se); err != nil {
-			return false, err
+			return false, false, err
 		}
 	}
+	stored = true
 	for _, src := range slices.Sorted(maps.Keys(advs)) {
 		if se == nil || se.Errs[src] == nil {
 			ps.succeed(src)
@@ -91,19 +101,20 @@ func (p *Poller) ingestAdvisories(ctx context.Context, ps *pass, prod store.Prod
 			_, changed, err := p.o.Store.UpsertAdvisory(ctx, a, ps.now)
 			if err != nil {
 				if ctx.Err() != nil {
-					return false, ctx.Err()
+					return false, false, ctx.Err()
 				}
 				p.o.Log.Warn("advisory not stored", "source", src, "id", a.ID, logging.Err(err))
+				stored = false
 				continue
 			}
 			ps.changed = ps.changed || changed
 		}
 	}
-	return ferr == nil || se != nil && len(se.Errs) == 0, nil
+	return ferr == nil || se != nil && len(se.Errs) == 0, stored, nil
 }
 
-// ingestReleases fetches and stores the releases of every component; a new non-prerelease version after the
-// product's baseline goes to the activity feed.
+// ingestReleases fetches and stores the releases of every component; a new or newly stable non-prerelease version
+// after the product's baseline goes to the activity feed, unless it is a backfilled old GitHub release.
 func (p *Poller) ingestReleases(ctx context.Context, ps *pass, prod store.Product, targets []Target) error {
 	src := releaseSource(prod.Kind)
 	for _, t := range targets {
@@ -134,7 +145,7 @@ func (p *Poller) ingestReleases(ctx context.Context, ps *pass, prod store.Produc
 		}
 		skip := map[string]bool{}
 		for _, r := range rs {
-			skip[r.Version] = r.Prerelease || r.Yanked
+			skip[r.Version] = r.Prerelease || r.Yanked || backfilled(prod, t, known, r)
 		}
 		for _, v := range added {
 			if skip[v] {
@@ -150,6 +161,35 @@ func (p *Poller) ingestReleases(ctx context.Context, ps *pass, prod store.Produc
 		}
 	}
 	return nil
+}
+
+// backfillAge is how much older than the newest known release a GitHub release must be to count as backfilled.
+const backfillAge = 30 * 24 * time.Hour
+
+// backfilled reports whether r, new to the store, is an old GitHub release that paging further back surfaced rather
+// than a new one: not newer than the highest stable version known before, and published more than backfillAge before
+// the newest known release. The age keeps a patch on an older line (4.38.20 while 4.39.x exists) announced; a
+// release without a date is announced too.
+func backfilled(prod store.Product, t Target, known []store.Release, r source.Release) bool {
+	if prod.Kind != string(watch.KindGitHub) || r.Published.IsZero() {
+		return false
+	}
+	sc, ok := schemeOf(t)
+	if !ok {
+		return false
+	}
+	var newest time.Time
+	for _, k := range known {
+		if k.Published.After(newest) {
+			newest = k.Published
+		}
+	}
+	stable := stableVersions(sc, known)
+	if newest.IsZero() || len(stable) == 0 || !r.Published.Before(newest.Add(-backfillAge)) {
+		return false
+	}
+	c, err := vercmp.Compare(sc, r.Version, stable[len(stable)-1])
+	return err == nil && c <= 0
 }
 
 // ingestBoot stores the component versions each running Spring Boot version carries.
@@ -309,17 +349,23 @@ func (p *Poller) ingestNVD(ctx context.Context, ps *pass) error {
 	}
 	cursor, cerr := time.Parse(time.RFC3339, state.Cursor)
 	for _, prod := range prods {
+		stale := prod.Kind == string(watch.KindGitHub) && prod.NVDCPEs != nil
 		if !needsNVD(prod) {
-			// A github product whose cpes went forgets its full fetch: one added back later is fetched in full
-			// again, as the incremental passes skipped it meanwhile.
-			if prod.Kind == string(watch.KindGitHub) && prod.NVDCPEs != nil {
-				if err := p.o.Store.SetNVDCPEs(ctx, prod.ID, nil); err != nil {
+			// A github product whose cpes went drops what NVD said about it and forgets its full fetch: cpes added
+			// back later are fetched in full again, as the incremental passes skipped it meanwhile.
+			if stale {
+				if err := p.resetNVD(ctx, prod); err != nil {
 					return err
 				}
 			}
 			continue
 		}
 		full := nvdFull(prod)
+		if full {
+			if err := p.startBackfill(ctx, prod, stale); err != nil {
+				return err
+			}
+		}
 		since := cursor
 		if cerr != nil || prod.BaselineAt == nil {
 			since = ps.now.Add(-nvdFirstBack)
@@ -328,14 +374,15 @@ func (p *Poller) ingestNVD(ctx context.Context, ps *pass) error {
 		if err != nil {
 			return err
 		}
-		ok, err := p.ingestAdvisories(ctx, ps, prod, targets, since)
+		ok, stored, err := p.ingestAdvisoriesStored(ctx, ps, prod, targets, since)
 		if err != nil {
 			return err
 		}
 		p.slowOK[prod.ID] = ok
 		p.noteIngest(prod)
-		// Only a fetch that fully succeeded marks the set as fetched; a failed one is retried in full next pass.
-		if full && ok {
+		// Only a fetch that fully succeeded and whose every advisory was stored marks the set as fetched; otherwise
+		// the full fetch runs again next pass.
+		if full && ok && stored {
 			if err := p.o.Store.SetNVDCPEs(ctx, prod.ID, prod.CPEs); err != nil {
 				return err
 			}
@@ -344,6 +391,47 @@ func (p *Poller) ingestNVD(ctx context.Context, ps *pass) error {
 	if ps.ok[SrcNVD] {
 		ps.cursor[SrcNVD] = ps.now.UTC().Format(time.RFC3339)
 	}
+	return nil
+}
+
+// resetNVD drops the NVD entries of a github product's package and its full-fetch marker (store.ResetNVD).
+func (p *Poller) resetNVD(ctx context.Context, prod store.Product) error {
+	targets, err := p.targets(ctx, prod)
+	if err != nil {
+		return err
+	}
+	if _, pkg, ok := selfTarget(targets); ok {
+		return p.o.Store.ResetNVD(ctx, pkg)
+	}
+	return nil
+}
+
+// startBackfill prepares a github product's full NVD fetch. A changed CPE set (stale: an earlier set was fetched)
+// first loses what NVD said for the old one, so a removed CPE's CVEs stop matching. A baselined product's self
+// component waits for its baseline again: the backfill's findings, years of old CVEs, are judged quietly and told
+// in one component summary once the scan is complete, instead of a push each.
+func (p *Poller) startBackfill(ctx context.Context, prod store.Product, stale bool) error {
+	if stale {
+		if err := p.resetNVD(ctx, prod); err != nil {
+			return err
+		}
+	}
+	if prod.BaselineAt == nil {
+		return nil // the product's own baseline summary covers the backfill
+	}
+	targets, err := p.targets(ctx, prod)
+	if err != nil {
+		return err
+	}
+	self, _, ok := selfTarget(targets)
+	if !ok {
+		return nil
+	}
+	if err := p.o.Store.ClearComponentBaseline(ctx, prod.ID, self.Component.Name); err != nil {
+		return err
+	}
+	// Its first complete scan counts from now on, as for a component added to a baselined product.
+	delete(p.ingestAt, prod.ID+"\x00"+self.Component.Name)
 	return nil
 }
 

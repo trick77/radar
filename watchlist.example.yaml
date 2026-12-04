@@ -29,7 +29,7 @@ products:
     running: ["1.98.1"]
     # images: container repository globs ("**/" = any registry); agents feed the running version through them. Optional.
     images: ["**/litellm", "**/litellm-non_root"]
-    # version_env: an image variable holding the version, for images without a version tag or label (NGINX_VERSION). Needs images.
+    # version_env: an image variable holding the version (NGINX_VERSION); when the image has it, it wins over tag and label. Needs images.
     # note: a free-text remark the UI shows. Optional, every kind. (icon: likewise optional.)
     note: proxy
 

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -477,6 +478,47 @@ func putRecord(ctx context.Context, tx *sql.Tx, vulnID string, a source.Advisory
 		return false, err
 	}
 	return have != want, nil
+}
+
+// pruneAffected removes pkg's affected entry from every record of src: the one way an entry mergeAffected kept goes
+// again. The records stay (other packages, the vuln's text); a record left without entries matches nothing.
+func pruneAffected(ctx context.Context, tx *sql.Tx, src string, pkg source.PackageRef) error {
+	type rec struct{ id, affected string }
+	rows, err := tx.QueryContext(ctx, `SELECT source_id, affected FROM source_record WHERE source = ?`, src)
+	if err != nil {
+		return err
+	}
+	var recs []rec
+	for rows.Next() {
+		var r rec
+		if err := rows.Scan(&r.id, &r.affected); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		recs = append(recs, r)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	for _, r := range recs {
+		stored, err := decodeList[source.Affected](r.affected)
+		if err != nil {
+			return fmt.Errorf("store: %s record %s: %w", src, r.id, err)
+		}
+		kept := slices.DeleteFunc(slices.Clone(stored), func(e source.Affected) bool { return e.Package == pkg })
+		if len(kept) == len(stored) {
+			continue
+		}
+		affected, err := jsonList(kept)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE source_record SET affected = ? WHERE source = ? AND source_id = ?`,
+			affected, src, r.id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // mergeAffected is stored with incoming folded in, keyed by package: a package's ranges and versions are the union

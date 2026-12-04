@@ -12,8 +12,8 @@ import (
 )
 
 // PutReleases upserts a component's releases; a stored release keeps its first_seen, and its published date when
-// the new one is unknown. added lists the versions not
-// stored before, in the order of rs.
+// the new one is unknown. added lists the versions not stored before and the stored pre-releases now marked stable
+// (a GitHub release promoted under the same tag), in the order of rs.
 func (s *Store) PutReleases(ctx context.Context, productID, component string, rs []source.Release, now time.Time) (added []string, err error) {
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		added = nil
@@ -30,6 +30,14 @@ func (s *Store) PutReleases(ctx context.Context, productID, component string, rs
 			} else if n == 1 {
 				added = append(added, r.Version)
 				continue
+			}
+			var wasPre bool
+			if err := tx.QueryRowContext(ctx, `SELECT prerelease FROM release WHERE product_id = ? AND component = ?
+				AND version = ?`, productID, component, r.Version).Scan(&wasPre); err != nil {
+				return err
+			}
+			if wasPre && !r.Prerelease {
+				added = append(added, r.Version)
 			}
 			// No source takes a date back; an adapter that did not fetch one (the Go proxy past its newest releases,
 			// a failed request) must not erase the stored one.

@@ -61,8 +61,8 @@ type Product struct {
 	Icon         string      `yaml:"icon,omitempty"`
 	Note         string      `yaml:"note,omitempty"`
 	EOL          string      `yaml:"eol,omitempty"` // endoflife.date product slug; kinds go and github only
-	// VersionEnv names an image variable holding the version (NGINX_VERSION), read when an image's tag and label give
-	// none; needs Images.
+	// VersionEnv names an image variable holding the version (NGINX_VERSION); when the image has it, it wins over tag
+	// and label. Needs Images.
 	VersionEnv string `yaml:"version_env,omitempty"`
 	// CPEs are NVD vendor:product pairs ("f5:nginx") whose CVEs NVD is asked for; kind github only, at most MaxCPEs.
 	CPEs []string `yaml:"cpes,omitempty"`
