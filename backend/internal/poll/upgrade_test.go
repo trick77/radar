@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
@@ -83,7 +84,7 @@ func TestWindow(t *testing.T) {
 
 func TestCleanTarget(t *testing.T) {
 	hitsOf := func(m map[string]int) func(string) int { return func(v string) int { return m[v] } }
-	stable := []string{"1.3", "1.0", "1.1", "1.2"}
+	stable := []string{"1.0", "1.1", "1.2", "1.3"}
 	if got := cleanTarget(vercmp.PEP440, stable, "1.0", hitsOf(nil)); got != "1.0" {
 		t.Errorf("fix clean = %q", got)
 	}
@@ -144,30 +145,55 @@ func TestWordPressReleaseChecks(t *testing.T) {
 	}
 }
 
-// checkReleases stores nothing without a self component of a known scheme, and an unparsable running version gets
-// no row.
+// An unparsable running version gets no row, a core fetch of a version outside the window is dropped, and without
+// a self component of a known scheme the stored checks and core fetches are dropped.
 func TestCheckReleasesSkips(t *testing.T) {
 	e := newEnv(t, litellmProduct)
 	ps := e.p.begin()
 	prod := e.product(t, "litellm")
 	ck := newChecker(recordIndex{})
 	self := store.Component{Name: "litellm", Role: store.RoleSelf}
-	for _, targets := range [][]Target{
-		nil,
-		{{Component: store.Component{Name: "x", Role: store.RoleManaged}, Packages: []source.PackageRef{litellmPkg}}},
-		{{Component: self}},
-	} {
-		if err := e.p.checkReleases(ctx, ps, prod, targets, nil, ck); err != nil {
-			t.Fatal(err)
+	tg := []Target{{Component: self, Packages: []source.PackageRef{litellmPkg}, Running: []string{"bogus", "1.0"}}}
+	fetch := func(versions ...string) {
+		t.Helper()
+		for _, v := range versions {
+			if err := e.st.PutCoreFetch(ctx, store.CoreFetch{ProductID: "litellm", Version: v, TriedAt: ps.now}); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
-	tg := []Target{{Component: self, Packages: []source.PackageRef{litellmPkg}, Running: []string{"bogus", "1.0"}}}
+	fetch("1.0", "0.9")
 	if err := e.p.checkReleases(ctx, ps, prod, tg, nil, ck); err != nil {
 		t.Fatal(err)
 	}
 	got, err := e.st.ReleaseChecks(ctx, "litellm")
 	if err != nil || len(got) != 1 || got[0].Version != "1.0" || !got[0].Complete || !ps.changed {
 		t.Errorf("release checks = %+v, %v", got, err)
+	}
+	if fs, err := e.st.CoreFetches(ctx, "litellm"); err != nil || len(fs) != 1 || fs[0].Version != "1.0" {
+		t.Errorf("core fetches = %+v, %v", fs, err)
+	}
+
+	for _, targets := range [][]Target{
+		nil,
+		{{Component: store.Component{Name: "x", Role: store.RoleManaged}, Packages: []source.PackageRef{litellmPkg}}},
+		{{Component: self}},
+	} {
+		if err := e.p.checkReleases(ctx, ps, prod, tg, nil, ck); err != nil {
+			t.Fatal(err)
+		}
+		fetch("1.0")
+		ps.changed = false
+		if err := e.p.checkReleases(ctx, ps, prod, targets, nil, ck); err != nil {
+			t.Fatal(err)
+		}
+		got, err := e.st.ReleaseChecks(ctx, "litellm")
+		if err != nil || len(got) != 0 || !ps.changed {
+			t.Errorf("release checks of %+v = %+v, %v", targets, got, err)
+		}
+		if fs, err := e.st.CoreFetches(ctx, "litellm"); err != nil || len(fs) != 0 {
+			t.Errorf("core fetches of %+v = %+v, %v", targets, fs, err)
+		}
 	}
 
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "closed.db"))
@@ -178,5 +204,53 @@ func TestCheckReleasesSkips(t *testing.T) {
 	closed := New(Options{Store: st, Sources: newFake()})
 	if err := closed.checkReleases(ctx, ps, prod, tg, nil, ck); err == nil {
 		t.Error("checkReleases on a closed store succeeded")
+	}
+	if err := closed.checkReleases(ctx, ps, prod, nil, nil, ck); err == nil {
+		t.Error("dropping the checks on a closed store succeeded")
+	}
+	if _, err := e.st.DB().ExecContext(ctx, `DROP TABLE core_fetch`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.p.checkReleases(ctx, ps, prod, nil, nil, ck); err == nil {
+		t.Error("dropping the checks without the core fetches succeeded")
+	}
+}
+
+// A target's releases are read once, its stable list derived once; a failed read is an error.
+func TestTargetReleases(t *testing.T) {
+	e := newEnv(t, litellmProduct)
+	if _, err := e.st.PutReleases(ctx, "litellm", "litellm", []source.Release{{Version: "1.1"}, {Version: "1.0"},
+		{Version: "1.2rc1"}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	r := &targetReleases{st: e.st, productID: "litellm", component: "litellm"}
+	if s, err := r.stableSorted(ctx, vercmp.PEP440); err != nil || !slices.Equal(s, []string{"1.0", "1.1"}) {
+		t.Errorf("stable = %v, %v", s, err)
+	}
+	if _, err := e.st.DB().ExecContext(ctx, `DELETE FROM release`); err != nil {
+		t.Fatal(err)
+	}
+	if all, err := r.all(ctx); err != nil || len(all) != 3 {
+		t.Errorf("releases read again: %v, %v", all, err)
+	}
+	if s, _ := r.stableSorted(ctx, vercmp.PEP440); len(s) != 2 {
+		t.Errorf("stable derived again: %v", s)
+	}
+
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "closed.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+	closed := &targetReleases{st: st, productID: "litellm", component: "litellm"}
+	if _, err := closed.stableSorted(ctx, vercmp.PEP440); err == nil {
+		t.Error("stable of a closed store succeeded")
+	}
+}
+
+func TestOtherHits(t *testing.T) {
+	c := check{affected: []string{"A", "B"}, unknown: []string{"C"}}
+	if otherHits(c, "A") != 1 || otherHits(c, "C") != 2 || otherHits(check{}, "A") != 0 {
+		t.Error("otherHits")
 	}
 }

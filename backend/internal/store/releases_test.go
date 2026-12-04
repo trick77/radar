@@ -169,6 +169,80 @@ func TestReleaseChecks(t *testing.T) {
 	}
 }
 
+func TestReleaseCheckCounts(t *testing.T) {
+	s := open(t)
+	ctx := t.Context()
+	addProduct(t, s, "p")
+	if got, err := s.ReleaseCheckCounts(ctx, "p", "core", nil); err != nil || len(got) != 0 {
+		t.Errorf("no versions = %v, %v", got, err)
+	}
+	if _, err := s.PutReleaseChecks(ctx, "p", []ReleaseCheck{
+		{ProductID: "p", Component: "core", Version: "1.0", Affected: []string{"CVE-1", "CVE-2"}, Unknown: []string{"CVE-3"},
+			Complete: true, CheckedAt: t0},
+		{ProductID: "p", Component: "core", Version: "1.1", CheckedAt: t0},
+		{ProductID: "p", Component: "lib", Version: "1.0", Affected: []string{"CVE-4"}, CheckedAt: t0},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ReleaseCheckCounts(ctx, "p", "core", []string{"1.0", "1.1", "2.0"})
+	want := map[string]ReleaseCheckCount{"1.0": {Affected: 2, Unknown: 1, Complete: true}, "1.1": {}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("counts = %+v, %v", got, err)
+	}
+	if _, err := s.DB().ExecContext(ctx, `UPDATE release_check SET affected = 'x'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReleaseCheckCounts(ctx, "p", "core", []string{"1.0"}); err == nil {
+		t.Error("a bad affected list was counted")
+	}
+}
+
+func TestCoreFetches(t *testing.T) {
+	s := open(t)
+	ctx := t.Context()
+	addProduct(t, s, "p")
+	t1 := t0.Add(time.Hour)
+	for _, f := range []CoreFetch{
+		{ProductID: "p", Version: "7.1.5", TriedAt: t0, Fails: 2},
+		{ProductID: "p", Version: "7.1.4", FetchedAt: &t0, TriedAt: t0, IDs: []string{"A", "B"}},
+		{ProductID: "p", Version: "7.1.5", FetchedAt: &t1, TriedAt: t1, IDs: []string{"C"}},
+		{ProductID: "p", Version: "7.1.6", FetchedAt: &t0, TriedAt: t1, Fails: 1, IDs: []string{"D"}},
+	} {
+		if err := s.PutCoreFetch(ctx, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []CoreFetch{
+		{ProductID: "p", Version: "7.1.4", FetchedAt: &t0, TriedAt: t0, IDs: []string{"A", "B"}},
+		{ProductID: "p", Version: "7.1.5", FetchedAt: &t1, TriedAt: t1, IDs: []string{"C"}},
+		{ProductID: "p", Version: "7.1.6", FetchedAt: &t0, TriedAt: t1, Fails: 1, IDs: []string{"D"}},
+	}
+	if got, err := s.CoreFetches(ctx, "p"); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("fetches = %+v, %v\nwant %+v", got, err, want)
+	}
+	if err := s.PruneCoreFetches(ctx, "p", []string{"7.1.5", "7.1.9"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.CoreFetches(ctx, "p"); err != nil || !reflect.DeepEqual(got, want[1:2]) {
+		t.Errorf("fetches after prune = %+v, %v", got, err)
+	}
+	if err := s.PutCoreFetch(ctx, CoreFetch{ProductID: "missing", Version: "1", TriedAt: t0}); err == nil {
+		t.Error("core fetch of a missing product stored")
+	}
+	if _, err := s.DB().ExecContext(ctx, `UPDATE core_fetch SET ids = 'x'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CoreFetches(ctx, "p"); err == nil {
+		t.Error("a bad id list was read")
+	}
+	if err := s.PruneCoreFetches(ctx, "p", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.CoreFetches(ctx, "p"); err != nil || len(got) != 0 {
+		t.Errorf("fetches after pruning all = %+v, %v", got, err)
+	}
+}
+
 func TestReleaseQueries_closedStore(t *testing.T) {
 	s := open(t)
 	_ = s.Close()
@@ -182,6 +256,10 @@ func TestReleaseQueries_closedStore(t *testing.T) {
 	_, checks["ComponentVersions"] = s.ComponentVersions(ctx, "p")
 	_, checks["PutReleaseChecks"] = s.PutReleaseChecks(ctx, "p", nil)
 	_, checks["ReleaseChecks"] = s.ReleaseChecks(ctx, "p")
+	_, checks["ReleaseCheckCounts"] = s.ReleaseCheckCounts(ctx, "p", "c", []string{"1"})
+	checks["PutCoreFetch"] = s.PutCoreFetch(ctx, CoreFetch{ProductID: "p", Version: "1"})
+	_, checks["CoreFetches"] = s.CoreFetches(ctx, "p")
+	checks["PruneCoreFetches"] = s.PruneCoreFetches(ctx, "p", nil)
 	for name, err := range checks {
 		if err == nil {
 			t.Errorf("%s on a closed store succeeded", name)

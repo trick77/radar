@@ -17,3 +17,14 @@ CREATE TABLE release_check (
     checked_at INTEGER NOT NULL,
     PRIMARY KEY (product_id, component, version)
 ) STRICT;
+
+-- A product's last WPVulnerability core fetch of one version (running or checked around the running ones).
+CREATE TABLE core_fetch (
+    product_id TEXT NOT NULL REFERENCES product(id) ON DELETE CASCADE,
+    version    TEXT NOT NULL,
+    fetched_at INTEGER,                     -- last successful fetch; NULL = never succeeded
+    tried_at   INTEGER NOT NULL,            -- last attempt
+    fails      INTEGER NOT NULL DEFAULT 0,  -- failed attempts since the last success
+    ids        TEXT NOT NULL DEFAULT '[]',  -- JSON array of the advisory ids the last successful fetch returned, sorted
+    PRIMARY KEY (product_id, version)
+) STRICT;

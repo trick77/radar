@@ -3,7 +3,6 @@ package poll
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"maps"
 	"math"
 	"slices"
@@ -158,14 +157,14 @@ func window(sc vercmp.Scheme, stable, running []string) []string {
 }
 
 // cleanTarget is the version to upgrade to for a fix in fixed: fixed itself when hits(fixed) is 0, else the lowest
-// stable release above fixed with no hit, out of the cleanCap lowest above it; "" when none.
+// stable release above fixed with no hit, out of the cleanCap lowest above it; "" when none. stable must be sorted
+// ascending under sc (stableVersions is).
 func cleanTarget(sc vercmp.Scheme, stable []string, fixed string, hits func(string) int) string {
 	if hits(fixed) == 0 {
 		return fixed
 	}
-	sorted, _ := vercmp.Sort(sc, stable)
 	tried := 0
-	for _, v := range sorted {
+	for _, v := range stable {
 		if !lower(sc, fixed, v) {
 			continue
 		}
@@ -184,17 +183,17 @@ func cleanTarget(sc vercmp.Scheme, stable []string, fixed string, hits func(stri
 // stands before the version is asked again; running versions are asked every fast pass.
 const wpRefetch = 24 * time.Hour
 
-// wpFetch is one version's last successful WPVulnerability core fetch: when (unix seconds) and the ids of the
-// advisories it returned.
-type wpFetch struct {
-	At  int64    `json:"at"`
-	IDs []string `json:"ids,omitempty"`
-}
+// wpRetryBase and wpRetryMax bound the wait before a window version whose core fetch failed is asked again:
+// wpRetryBase doubled per failure since the last success, at most wpRetryMax.
+const (
+	wpRetryBase = 15 * time.Minute
+	wpRetryMax  = 24 * time.Hour
+)
 
-// wpFetches maps product id → version → its last successful core fetch. It is kept as JSON in the cursor of the
-// wpvuln source_state row, so it is stored only by a pass whose wpvuln source succeeded; after a failed one the
-// versions it fetched are asked again.
-type wpFetches map[string]map[string]wpFetch
+// wpRetryAfter is the wait after the last attempt before a version with fails failures is asked again.
+func wpRetryAfter(fails int) time.Duration {
+	return min(wpRetryMax, wpRetryBase<<min(fails, 7)) // 15m<<7 is past a day already
+}
 
 // wpPlan is one WordPress product's core fetch in a fast pass.
 type wpPlan struct {
@@ -203,25 +202,21 @@ type wpPlan struct {
 	// window is the versions of the stored release checks other than the running ones, asked those of them asked
 	// this pass: the due ones, at most wpWindowPerPass.
 	window, asked []string
-	rec           wpFetches
+	// rec is the stored core fetches by version.
+	rec map[string]store.CoreFetch
 }
 
-// wpFetchRecord reads the core fetch record: the one this pass updated, else the stored one; an unreadable cursor
-// counts as empty.
-func (p *Poller) wpFetchRecord(ctx context.Context, ps *pass) (wpFetches, error) {
-	raw := ps.cursor[SrcWPVuln]
-	if raw == "" {
-		st, err := p.o.Store.SourceState(ctx, SrcWPVuln)
-		if err != nil {
-			return nil, err
-		}
-		raw = st.Cursor
+// coreFetches reads a product's stored core fetches by version.
+func (p *Poller) coreFetches(ctx context.Context, productID string) (map[string]store.CoreFetch, error) {
+	fs, err := p.o.Store.CoreFetches(ctx, productID)
+	if err != nil {
+		return nil, err
 	}
-	rec := wpFetches{}
-	if err := json.Unmarshal([]byte(raw), &rec); err != nil || rec == nil {
-		rec = wpFetches{}
+	out := make(map[string]store.CoreFetch, len(fs))
+	for _, f := range fs {
+		out[f.Version] = f
 	}
-	return rec, nil
+	return out, nil
 }
 
 // wpWindowPerPass is how many window versions one fast pass asks WPVulnerability for at most; running versions do
@@ -229,17 +224,18 @@ func (p *Poller) wpFetchRecord(ctx context.Context, ps *pass) (wpFetches, error)
 const wpWindowPerPass = 10
 
 // planWordPress returns targets with the self component's Window set to the versions checked in the previous pass
-// (other than the running ones) whose last successful core fetch is missing or wpRefetch old: at most
-// wpWindowPerPass of them, the never fetched first, then the oldest fetch first; the rest wait for a later pass.
-// The release checks of the current pass are made after its advisories, hence the previous pass's. targets itself
-// is not changed; plan is nil without a self component with a package.
+// (other than the running ones) that are due: never asked, last fetch failed and its retry wait (wpRetryAfter)
+// over, or last fetch succeeded wpRefetch ago. At most wpWindowPerPass of them are asked, the never asked first,
+// then the oldest attempt first; the rest wait for a later pass. The release checks of the current pass are made
+// after its advisories, hence the previous pass's. targets itself is not changed; plan is nil without a self
+// component with a package.
 func (p *Poller) planWordPress(ctx context.Context, ps *pass, prod store.Product, targets []Target) ([]Target, *wpPlan, error) {
 	i := slices.IndexFunc(targets, func(t Target) bool { return t.Component.Role == store.RoleSelf && len(t.Packages) > 0 })
 	if i < 0 {
 		return targets, nil, nil
 	}
 	self := targets[i]
-	rec, err := p.wpFetchRecord(ctx, ps)
+	rec, err := p.coreFetches(ctx, prod.ID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -248,7 +244,7 @@ func (p *Poller) planWordPress(ctx context.Context, ps *pass, prod store.Product
 		return nil, nil, err
 	}
 	plan := &wpPlan{core: self.Packages[0], running: self.Running, rec: rec}
-	// due holds the versions to ask with the time of their last fetch; never fetched sorts first, as math.MinInt64.
+	// due holds the versions to ask with the time of their last attempt; never asked sorts first, as math.MinInt64.
 	type dueVersion struct {
 		v  string
 		at int64
@@ -259,12 +255,16 @@ func (p *Poller) planWordPress(ctx context.Context, ps *pass, prod store.Product
 			continue
 		}
 		plan.window = append(plan.window, c.Version)
-		f, ok := rec[prod.ID][c.Version]
+		f, ok := rec[c.Version]
 		switch {
 		case !ok:
 			due = append(due, dueVersion{v: c.Version, at: math.MinInt64})
-		case ps.now.Sub(time.Unix(f.At, 0)) >= wpRefetch:
-			due = append(due, dueVersion{v: c.Version, at: f.At})
+		case f.Fails > 0:
+			if !ps.now.Before(f.TriedAt.Add(wpRetryAfter(f.Fails))) {
+				due = append(due, dueVersion{v: c.Version, at: f.TriedAt.Unix()})
+			}
+		case f.FetchedAt == nil || ps.now.Sub(*f.FetchedAt) >= wpRefetch:
+			due = append(due, dueVersion{v: c.Version, at: f.TriedAt.Unix()})
 		}
 	}
 	slices.SortStableFunc(due, func(a, b dueVersion) int { return cmp.Compare(a.at, b.at) })
@@ -276,30 +276,30 @@ func (p *Poller) planWordPress(ctx context.Context, ps *pass, prod store.Product
 	return targets, plan, nil
 }
 
-// recordWordPress logs the failed window fetches, records the pass's successful core fetches in ps's wpvuln cursor
-// and merges the core advisories that share an id into one naming all their versions, plus the versions not fetched
-// this pass whose last fetch returned that id: one record per advisory id is stored, so the versions of a skipped
-// fetch would drop out of it. Running versions count as fetched only when the wpvuln source did not fail.
-func (p *Poller) recordWordPress(ps *pass, prod store.Product, plan *wpPlan, advs map[string][]source.Advisory,
-	se *SourceErrors) map[string][]source.Advisory {
-	var failed map[string]error
+// recordWordPress logs the failed window fetches, stores every core fetch of the pass (running and asked window
+// versions) as the version's core_fetch row, whatever the state of the wpvuln source as a whole, and merges the
+// core advisories that share an id into one naming all their versions, plus the running and window versions not
+// fetched this pass (failed or not asked) whose last successful fetch returned that id: one record per advisory id
+// is stored, so the versions of a skipped fetch would drop out of it. Nothing is stored when the wpvuln source did
+// not answer at all.
+func (p *Poller) recordWordPress(ctx context.Context, ps *pass, prod store.Product, plan *wpPlan,
+	advs map[string][]source.Advisory, se *SourceErrors) (map[string][]source.Advisory, error) {
+	failed := map[string]error{}
 	if se != nil {
-		failed = se.Window
-	}
-	for _, v := range slices.Sorted(maps.Keys(failed)) {
-		p.o.Log.Warn("source failed", "source", SrcWPVuln, "product", prod.ID, "version", v, logging.Err(failed[v]))
+		maps.Copy(failed, se.Window)
+		for _, v := range slices.Sorted(maps.Keys(se.Window)) {
+			p.o.Log.Warn("source failed", "source", SrcWPVuln, "product", prod.ID, "version", v,
+				logging.Err(se.Window[v]))
+		}
+		maps.Copy(failed, se.Running)
 	}
 	got, answered := advs[SrcWPVuln]
+	if !answered {
+		return advs, nil
+	}
 	fetched := map[string]bool{}
-	if answered {
-		if se == nil || se.Errs[SrcWPVuln] == nil {
-			for _, v := range plan.running {
-				fetched[v] = true
-			}
-		}
-		for _, v := range plan.asked {
-			fetched[v] = failed[v] == nil
-		}
+	for _, v := range slices.Concat(plan.running, plan.asked) {
+		fetched[v] = failed[v] == nil
 	}
 	ids := map[string][]string{}
 	for _, a := range got {
@@ -309,29 +309,32 @@ func (p *Poller) recordWordPress(ps *pass, prod store.Product, plan *wpPlan, adv
 			}
 		}
 	}
-	prior := plan.rec[prod.ID]
-	now := map[string]wpFetch{}
+	now := ps.now
+	for _, v := range slices.Concat(plan.running, plan.asked) {
+		f := store.CoreFetch{ProductID: prod.ID, Version: v, FetchedAt: &now, TriedAt: now}
+		if fetched[v] {
+			slices.Sort(ids[v])
+			f.IDs = slices.Compact(ids[v])
+		} else {
+			prev := plan.rec[v]
+			f.FetchedAt, f.Fails, f.IDs = prev.FetchedAt, prev.Fails+1, prev.IDs
+		}
+		if err := p.o.Store.PutCoreFetch(ctx, f); err != nil {
+			return nil, err
+		}
+		plan.rec[v] = f
+	}
 	extra := map[string][]string{}
 	for _, v := range slices.Concat(plan.running, plan.window) {
 		if fetched[v] {
-			slices.Sort(ids[v])
-			now[v] = wpFetch{At: ps.now.Unix(), IDs: slices.Compact(ids[v])}
 			continue
 		}
-		if f, ok := prior[v]; ok {
-			now[v] = f
-			for _, id := range f.IDs {
-				extra[id] = append(extra[id], v)
-			}
+		for _, id := range plan.rec[v].IDs {
+			extra[id] = append(extra[id], v)
 		}
 	}
-	plan.rec[prod.ID] = now
-	b, _ := json.Marshal(plan.rec) // maps of strings and ints always marshal
-	ps.cursor[SrcWPVuln] = string(b)
-	if answered {
-		advs[SrcWPVuln] = mergeCore(got, plan.core, extra)
-	}
-	return advs
+	advs[SrcWPVuln] = mergeCore(got, plan.core, extra)
+	return advs, nil
 }
 
 // coreVersions is the versions a per-version WPVulnerability core advisory names (one affected entry on core, no
@@ -374,26 +377,26 @@ func mergeCore(advs []source.Advisory, core source.PackageRef, extra map[string]
 
 // checkReleases checks the window of prod's self component and stores it as the product's release checks; an
 // unparsable version is not stored. A WordPress version is complete when it is running or a WPVulnerability core
-// fetch of it succeeded (wpFetches): the core data comes per version.
+// fetch of it succeeded (core_fetch): the core data comes per version; the core fetches of versions that left the
+// window are dropped. Without a self component of a known scheme the stored checks and core fetches are dropped.
 func (p *Poller) checkReleases(ctx context.Context, ps *pass, prod store.Product, targets []Target,
 	compVer map[[2]string]string, ck *checker) error {
 	i := slices.IndexFunc(targets, func(t Target) bool { return t.Component.Role == store.RoleSelf })
 	if i < 0 {
-		return nil
+		return p.putReleaseChecks(ctx, ps, prod.ID, nil, nil)
 	}
 	t := targets[i]
 	sc, ok := schemeOf(t)
 	if !ok {
-		return nil
+		return p.putReleaseChecks(ctx, ps, prod.ID, nil, nil)
 	}
 	wordpress := prod.Kind == string(watch.KindWordPress)
-	var coreFetched map[string]wpFetch
+	var coreFetched map[string]store.CoreFetch
 	if wordpress {
-		rec, err := p.wpFetchRecord(ctx, ps)
-		if err != nil {
+		var err error
+		if coreFetched, err = p.coreFetches(ctx, prod.ID); err != nil {
 			return err
 		}
-		coreFetched = rec[prod.ID]
 	}
 	rels, err := p.o.Store.Releases(ctx, prod.ID, t.Component.Name)
 	if err != nil {
@@ -405,23 +408,33 @@ func (p *Poller) checkReleases(ctx context.Context, ps *pass, prod store.Product
 		isRunning[v] = true
 	}
 	start := time.Now()
+	win := window(sc, stableVersions(sc, rels), running)
 	var rows []store.ReleaseCheck
-	for _, v := range window(sc, stableVersions(sc, rels), running) {
+	for _, v := range win {
 		if !vercmp.Valid(sc, v) {
 			continue
 		}
 		c := ck.version(t, v)
-		_, fetched := coreFetched[v]
+		fetched := coreFetched[v].FetchedAt != nil
 		rows = append(rows, store.ReleaseCheck{ProductID: prod.ID, Component: t.Component.Name, Version: v,
 			Affected: c.affected, Unknown: c.unknown, Complete: !wordpress || isRunning[v] || fetched,
 			CheckedAt: ps.now})
 	}
 	p.o.Log.Debug("release checks", "product", prod.ID, "versions", len(rows), "took", time.Since(start))
-	changed, err := p.o.Store.PutReleaseChecks(ctx, prod.ID, rows)
+	return p.putReleaseChecks(ctx, ps, prod.ID, rows, win)
+}
+
+// putReleaseChecks stores rows as the product's release checks and drops its core fetches of versions not in keep.
+func (p *Poller) putReleaseChecks(ctx context.Context, ps *pass, productID string, rows []store.ReleaseCheck,
+	keep []string) error {
+	changed, err := p.o.Store.PutReleaseChecks(ctx, productID, rows)
+	if err != nil {
+		return err
+	}
 	if changed {
 		ps.changed = true
 	}
-	return err
+	return p.o.Store.PruneCoreFetches(ctx, productID, keep)
 }
 
 // selfVersions is the self component's version at each running version: the stored component version, else the

@@ -2,7 +2,7 @@
 
 # Database schema
 
-20 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+21 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## activity
 
@@ -123,6 +123,25 @@ Go types:
 | `component` | TEXT | no |  | 2 |
 | `running` | TEXT | no |  | 3 |
 | `version` | TEXT | no |  |  |
+
+Foreign keys:
+
+- `product_id` → `product` (`id`), on delete CASCADE
+
+## core_fetch
+
+Go types:
+
+- `store.CoreFetch` (internal/store): CoreFetch is a product's last WPVulnerability core fetch of one version.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `product_id` | TEXT | no |  | 1 |
+| `version` | TEXT | no |  | 2 |
+| `fetched_at` | INTEGER | yes |  |  |
+| `tried_at` | INTEGER | no |  |  |
+| `fails` | INTEGER | no | `0` |  |
+| `ids` | TEXT | no | `'[]'` |  |
 
 Foreign keys:
 
@@ -477,6 +496,14 @@ erDiagram
         TEXT running PK
         TEXT version
     }
+    core_fetch {
+        TEXT product_id PK, FK
+        TEXT version PK
+        INTEGER fetched_at
+        INTEGER tried_at
+        INTEGER fails
+        TEXT ids
+    }
     cycle {
         TEXT product_id PK, FK
         TEXT line PK
@@ -623,6 +650,7 @@ erDiagram
     component_baseline }o--|| product : "product_id"
     component_package }o--|| component : "component_id"
     component_version }o--|| product : "product_id"
+    core_fetch }o--|| product : "product_id"
     cycle }o--|| product : "product_id"
     finding }o--o| finding : "successor_id"
     finding }o--|| product : "product_id"

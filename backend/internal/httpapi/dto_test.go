@@ -196,16 +196,26 @@ func TestVersionRows(t *testing.T) {
 		t.Errorf("litellm version vulns = %v, %v", vulns, err)
 	}
 
-	// A failing vuln read fails the rows, in either list.
+	// A failing vuln read fails the rows, in either list; so does a failing check read, and the overview's check
+	// counts.
 	for _, id := range []string{"php", "boot"} {
 		cctx, cancel := context.WithCancel(ctx)
 		rd, err := newReader(cctx, fx.st, now)
 		must(t, err)
-		_, err = rd.productFacts(rd.byID[id])
+		pf, err := rd.productFacts(rd.byID[id])
+		must(t, err)
+		_, err = rd.releaseChecks(rd.byID[id], pf)
 		must(t, err)
 		cancel()
 		if _, _, err := rd.versionRows(rd.byID[id]); err == nil {
 			t.Errorf("%s: versionRows on a cancelled read succeeded", id)
+		}
+		pf.checks = nil
+		if _, _, err := rd.versionRows(rd.byID[id]); err == nil {
+			t.Errorf("%s: versionRows with a cancelled check read succeeded", id)
+		}
+		if _, err := rd.productRow(rd.byID[id], nil); err == nil {
+			t.Errorf("%s: productRow with a cancelled count read succeeded", id)
 		}
 		if _, _, err := rd.versionRows(rd.byID["quiet"]); err == nil {
 			t.Errorf("%s: versionRows without product facts succeeded", id)
@@ -214,15 +224,15 @@ func TestVersionRows(t *testing.T) {
 }
 
 func TestTargetCheck_nilWhenUnchecked(t *testing.T) {
-	pf := &productFacts{checks: map[string]store.ReleaseCheck{
-		"1.0": {Version: "1.0", Affected: []string{"a", "b"}, Unknown: []string{"c"}},
+	counts := map[string]store.ReleaseCheckCount{
+		"1.0": {Affected: 2, Unknown: 1},
 		"":    {Complete: true},
-	}}
-	if got := pf.check("1.0"); got == nil || *got != (TargetCheck{Affected: 2, Unknown: 1}) {
+	}
+	if got := targetCheck(counts, "1.0"); got == nil || *got != (TargetCheck{Affected: 2, Unknown: 1}) {
 		t.Errorf("check(1.0) = %+v", got)
 	}
 	for _, v := range []string{"2.0", ""} {
-		if got := pf.check(v); got != nil {
+		if got := targetCheck(counts, v); got != nil {
 			t.Errorf("check(%q) = %+v, want nil", v, got)
 		}
 	}
