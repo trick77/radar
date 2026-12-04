@@ -294,13 +294,96 @@ func TestPlan_levelRiseAndMute(t *testing.T) {
 		t.Errorf("unmuted activity = %+v", acts)
 	}
 
-	// Muted at now: a strong new trigger stays silent.
+	// Muted at now: a strong new trigger pushes once and clears the mute.
 	if err := e.st.SetMute(t.Context(), store.Mute{FindingID: f.ID, MutedAt: e.now, Level: store.LevelNow}); err != nil {
 		t.Fatal(err)
 	}
 	e.finding("litellm", "CVE-2026-1", store.LevelNow, false, "kev", "critical", "high")
 	e.run()
-	e.wantPushes(2)
+	e.wantPushes(3)
+	if _, muted, err := e.st.Mute(t.Context(), f.ID); err != nil || muted {
+		t.Errorf("mute kept: %v %v", muted, err)
+	}
+	if acts := e.activity("unmuted"); len(acts) != 2 {
+		t.Errorf("unmuted activity = %+v", acts)
+	}
+}
+
+func TestPlan_strongTriggerLiftsMuteAtNow(t *testing.T) {
+	// mutedAtNow returns an env with one finding pushed at now with trigger critical and muted at now.
+	mutedAtNow := func(t *testing.T, triggers ...string) (*env, store.Finding) {
+		e := newEnv(t)
+		e.baselined("litellm")
+		e.vuln("CVE-2026-1", "x")
+		f := e.finding("litellm", "CVE-2026-1", store.LevelNow, false, triggers...)
+		e.run()
+		e.wantPushes(1)
+		if err := e.st.SetMute(t.Context(), store.Mute{FindingID: f.ID, MutedAt: e.now, Level: store.LevelNow}); err != nil {
+			t.Fatal(err)
+		}
+		return e, f
+	}
+	wantMuted := func(t *testing.T, e *env, f store.Finding, want bool) {
+		t.Helper()
+		if _, muted, err := e.st.Mute(t.Context(), f.ID); err != nil || muted != want {
+			t.Errorf("muted = %v (%v), want %v", muted, err, want)
+		}
+	}
+
+	t.Run("kev arrives", func(t *testing.T) {
+		e, f := mutedAtNow(t, "critical")
+		e.finding("litellm", "CVE-2026-1", store.LevelNow, false, "kev", "critical")
+		e.run()
+		e.wantPushes(2)
+		if b := e.snd.sent[1].Body; !strings.HasPrefix(b, "Now exploited: exploited in the wild (CISA KEV)\n") {
+			t.Errorf("body = %q", b)
+		}
+		wantMuted(t, e, f, false)
+		acts := e.activity("unmuted")
+		if len(acts) != 1 || acts[0].Text != "CVE-2026-1 on litellm 1.82.0 gained kev: unmuted" {
+			t.Errorf("unmuted activity = %+v", acts)
+		}
+		e.run()
+		e.wantPushes(2)
+	})
+
+	t.Run("kev and exploit arrive together", func(t *testing.T) {
+		e, f := mutedAtNow(t, "critical")
+		e.finding("litellm", "CVE-2026-1", store.LevelNow, false, "exploit", "kev", "critical", "epss")
+		e.run()
+		e.wantPushes(2)
+		if b := e.snd.sent[1].Body; !strings.HasPrefix(b,
+			"Now exploited: exploited in the wild (CISA KEV), public exploit available\n") {
+			t.Errorf("body = %q", b)
+		}
+		wantMuted(t, e, f, false)
+		if acts := e.activity("unmuted"); len(acts) != 1 || !strings.Contains(acts[0].Text, "gained kev, exploit") {
+			t.Errorf("unmuted activity = %+v", acts)
+		}
+		e.run()
+		e.wantPushes(2)
+	})
+
+	t.Run("only epss arrives", func(t *testing.T) {
+		e, f := mutedAtNow(t, "critical")
+		e.finding("litellm", "CVE-2026-1", store.LevelNow, false, "critical", "epss")
+		e.run()
+		e.wantPushes(1)
+		wantMuted(t, e, f, true)
+		if acts := e.activity("unmuted"); len(acts) != 0 {
+			t.Errorf("unmuted activity = %+v", acts)
+		}
+	})
+
+	t.Run("kev alerted before the mute", func(t *testing.T) {
+		e, f := mutedAtNow(t, "kev", "critical")
+		e.run()
+		e.wantPushes(1)
+		wantMuted(t, e, f, true)
+		if acts := e.activity("unmuted"); len(acts) != 0 {
+			t.Errorf("unmuted activity = %+v", acts)
+		}
+	})
 }
 
 func TestPlan_levelRiseWithoutMute(t *testing.T) {

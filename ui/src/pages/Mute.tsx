@@ -113,7 +113,7 @@ function Card({
       </button>
       <p className="l2 mt-3">
         A muted finding stays visible on the dashboard and alerts again if it
-        becomes more urgent.
+        becomes more urgent or exploited.
       </p>
       <p className="l2 mt-1">
         <Link className="lnk" to={`/v/${encodeURIComponent(f.vulnId)}`}>
