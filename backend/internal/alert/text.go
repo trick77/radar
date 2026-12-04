@@ -246,31 +246,3 @@ func listLine(lf listedFinding) string {
 	}
 	return "- " + id + " " + notify.Plain(lf.summary, max(1, maxLine-runes(id)-3))
 }
-
-// digestProduct is a product's line in the weekly digest.
-type digestProduct struct {
-	name   string
-	counts levelCounts
-}
-
-// digestFinding is a `now` finding in the weekly digest.
-type digestFinding struct {
-	vulnID, product, running string
-}
-
-// digestMessage is the weekly digest: open findings per level and per product, the `now` findings by name.
-func digestMessage(week string, total levelCounts, prods []digestProduct, nowFindings []digestFinding) (title,
-	body string) {
-	title = "Radar weekly digest" + titleSep + week
-	lines := []string{"Open findings: " + total.String()}
-	for _, p := range prods {
-		lines = append(lines, p.name+": "+p.counts.String())
-	}
-	if len(nowFindings) > 0 {
-		lines = append(lines, "Patch now:")
-	}
-	for _, df := range nowFindings {
-		lines = append(lines, "- "+notify.Plain(df.vulnID, maxID)+" on "+df.product+" "+df.running)
-	}
-	return title, fitLines(title, lines)
-}

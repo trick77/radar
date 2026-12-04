@@ -129,23 +129,6 @@ func TestBaselineMessage(t *testing.T) {
 	}
 }
 
-func TestDigestMessage(t *testing.T) {
-	var nowFindings []digestFinding
-	for i := range 100 {
-		nowFindings = append(nowFindings, digestFinding{vulnID: fmt.Sprintf("CVE-2026-%04d", i), product: "LiteLLM",
-			running: "1.82.0"})
-	}
-	title, body := digestMessage("2026-W50", levelCounts{now: 100},
-		[]digestProduct{{name: "LiteLLM", counts: levelCounts{now: 100}}}, nowFindings)
-	if runes(title)+runes(body) > maxText {
-		t.Errorf("length %d", runes(title)+runes(body))
-	}
-	if !strings.HasPrefix(body, "Open findings: 100 now, 0 soon, 0 watch\nLiteLLM: 100 now, 0 soon, 0 watch\nPatch now:\n") ||
-		!strings.Contains(body, "\n…and ") {
-		t.Errorf("body = %q", body)
-	}
-}
-
 func TestFitLines(t *testing.T) {
 	if got := fitLines("t", []string{"a", "b"}); got != "a\nb" {
 		t.Errorf("fit = %q", got)

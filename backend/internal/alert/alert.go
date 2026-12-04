@@ -159,7 +159,7 @@ func (a *Alerter) Plan(ctx context.Context) error {
 			return err
 		}
 	}
-	return p.digest(ctx, prods, baselined, byProduct)
+	return nil
 }
 
 // vuln reads a vuln through the plan's cache.
@@ -381,51 +381,6 @@ func (p *planner) queue(ctx context.Context, al *store.Alert) error {
 		_, err = p.st.QueueAlert(ctx, al)
 	}
 	return err
-}
-
-// digestHour is the hour (UTC) on Monday from which the week's digest is due.
-const digestHour = 7
-
-// digest queues the week's digest on the first plan at or after Monday 07:00 UTC, when a finding of a baselined
-// product is open. Products still waiting for their first complete scan are left out: their findings are not news
-// yet, and with none baselined there is no digest.
-func (p *planner) digest(ctx context.Context, prods []store.Product, baselined map[string]store.Product,
-	byProduct map[string][]store.Finding) error {
-	now := p.now.UTC()
-	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	monday := day.AddDate(0, 0, -((int(day.Weekday()) + 6) % 7)).Add(digestHour * time.Hour)
-	open := 0
-	for id := range baselined {
-		open += len(byProduct[id])
-	}
-	if open == 0 || now.Before(monday) {
-		return nil
-	}
-	year, wk := now.ISOWeek()
-	week := fmt.Sprintf("%d-W%02d", year, wk)
-	var (
-		total       levelCounts
-		lines       []digestProduct
-		nowFindings []digestFinding
-	)
-	for _, prod := range prods {
-		fs := byProduct[prod.ID]
-		if _, ok := baselined[prod.ID]; !ok || len(fs) == 0 {
-			continue
-		}
-		dp := digestProduct{name: prod.Name}
-		for _, f := range fs {
-			total.add(f.Level)
-			dp.counts.add(f.Level)
-			if f.Level == store.LevelNow {
-				nowFindings = append(nowFindings, digestFinding{vulnID: f.VulnID, product: prod.Name,
-					running: f.Running})
-			}
-		}
-		lines = append(lines, dp)
-	}
-	title, body := digestMessage(week, total, lines, nowFindings)
-	return p.queue(ctx, &store.Alert{Dedup: "digest:" + week, Title: title, Body: body, CreatedAt: p.now})
 }
 
 // Send delivers pending alerts, each on its own: one failing does not hold up the next. At most MaxSends go out per

@@ -154,7 +154,7 @@ func TestComponentAddedLaterIsSummarisedOnce(t *testing.T) {
 	if fs := e.findings(t, store.FindingQuery{}); len(fs) != 2 || !fs[0].Baseline || !fs[1].Baseline {
 		t.Fatalf("plugin findings = %+v", fs)
 	}
-	// The product summary and the digest are pending since the first scan; only the plugin's alerts count here.
+	// The product summary is pending since the first scan; only the plugin's alerts count here.
 	pluginAlerts := func() []store.Alert {
 		var out []store.Alert
 		for _, a := range e.pending(t) {
