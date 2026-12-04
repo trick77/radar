@@ -7,15 +7,10 @@ import { Empty, SkeletonRows } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
 import { RelTime } from "../components/RelTime";
 import { useApi } from "../data";
-import { Link, sep, usePageTitle } from "../router";
+import { hostUrl, Link, sep, usePageTitle } from "../router";
 import { rowClick } from "./Overview";
 
 const dash = <span className="text-faint">{"—"}</span>;
-
-// hostUrl is a host's page.
-export function hostUrl(name: string): string {
-  return `/h/${encodeURIComponent(name)}`;
-}
 
 // HostStateText says in words whether a host's agent still reports.
 export function HostStateText({ state }: { state: HostState }) {
