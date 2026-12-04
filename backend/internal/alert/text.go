@@ -210,7 +210,17 @@ const maxListed = 5
 // baselineMessage is a product's summary after its first ingest: the open findings per level and its first `now`
 // findings.
 func baselineMessage(prod store.Product, counts levelCounts, nowFindings []listedFinding) (title, body string) {
-	title = "Radar watches " + prod.Name
+	return summaryMessage("Radar watches "+prod.Name, counts, nowFindings)
+}
+
+// componentMessage is the summary of a component added to a watched product, after its first complete scan.
+func componentMessage(prod store.Product, component string, counts levelCounts,
+	nowFindings []listedFinding) (title, body string) {
+	return summaryMessage("Radar watches "+notify.Plain(component, maxID)+" on "+prod.Name, counts, nowFindings)
+}
+
+// summaryMessage is a summary titled title: the open findings per level and the first `now` findings.
+func summaryMessage(title string, counts levelCounts, nowFindings []listedFinding) (string, string) {
 	lines := []string{"Open findings: " + counts.String()}
 	if counts == (levelCounts{}) {
 		lines = []string{"No open findings."}

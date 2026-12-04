@@ -169,6 +169,16 @@ func syncComponents(ctx context.Context, tx *sql.Tx, productID string, want []wa
 	if _, err := tx.ExecContext(ctx, `DELETE FROM component WHERE product_id = ?`, productID); err != nil {
 		return err
 	}
+	// A component taken off the list loses its baseline: listed again later, it is new again.
+	keep := []any{productID}
+	for _, c := range want {
+		keep = append(keep, c.name)
+	}
+	//nolint:gosec // G202: only "?" placeholders are concatenated
+	if _, err := tx.ExecContext(ctx, `DELETE FROM component_baseline WHERE product_id = ? AND component NOT IN (`+
+		placeholders(len(want))+`)`, keep...); err != nil {
+		return err
+	}
 	for _, c := range want {
 		var id int64
 		err := tx.QueryRowContext(ctx, `INSERT INTO component (product_id, name, role) VALUES (?, ?, ?) RETURNING id`,

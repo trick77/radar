@@ -151,3 +151,32 @@ func TestRunningBehindLatest(t *testing.T) {
 		t.Errorf("litellm running = %+v", r)
 	}
 }
+
+func TestTimeline_leavesOutCoveredAlerts(t *testing.T) {
+	sent := now.Add(-time.Minute)
+	f := store.Finding{ProductID: "litellm", Component: "litellm", Version: "1.0", Running: "1.0",
+		FirstSeen: now.Add(-2 * time.Hour)}
+	got := timeline(store.Vuln{}, nil, store.Signal{}, []findingEvents{{finding: f, product: "LiteLLM",
+		alerts: []store.Alert{{Title: "pushed", SentAt: &sent},
+			{Title: "covered by the baseline summary", SentAt: &sent, Covered: true}}}})
+	var alerts []string
+	for _, e := range got {
+		if e.Kind == eventAlert {
+			alerts = append(alerts, e.Text)
+		}
+	}
+	if !reflect.DeepEqual(alerts, []string{"Alert sent: pushed"}) {
+		t.Errorf("alert events = %v", alerts)
+	}
+}
+
+func TestRecordRow_onlyWatchedPackages(t *testing.T) {
+	jdk := func(n string) source.PackageRef { return source.PackageRef{Ecosystem: "JDK", Name: n} }
+	rec := store.SourceRecord{Source: "openjdk", Affected: []source.Affected{
+		{Package: jdk("temurin-17")}, {Package: jdk("temurin-25"), Versions: []string{"25.0.1"}},
+		{Package: jdk("temurin-27")}}}
+	row := recordRow(rec, map[source.PackageRef]bool{jdk("temurin-25"): true})
+	if len(row.Affected) != 1 || row.Affected[0].Package != "temurin-25" {
+		t.Errorf("affected = %+v", row.Affected)
+	}
+}

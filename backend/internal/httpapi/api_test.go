@@ -12,6 +12,7 @@ import (
 	"github.com/trick77/ship/kit/version"
 
 	"github.com/trick77/radar/internal/alert"
+	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
 )
 
@@ -421,5 +422,33 @@ func TestEvents_closedHubIs503(t *testing.T) {
 	wantError(t, rec, http.StatusServiceUnavailable, "too many event streams")
 	if rec.Header().Get("Retry-After") != "30" {
 		t.Errorf("Retry-After = %q", rec.Header().Get("Retry-After"))
+	}
+}
+
+// The vuln page lists only packages of the current watchlist and leaves covered alert rows out of the timeline.
+func TestVuln_watchedPackagesAndNoCoveredAlerts(t *testing.T) {
+	fx := newFixture(t)
+	_, _, err := fx.st.UpsertAdvisory(ctx, source.Advisory{Source: "osv", ID: "GHSA-aaaa-bbbb-cccc",
+		Aliases: []string{"CVE-2026-1111"}, Summary: "SQL injection in the proxy",
+		Affected: []source.Affected{{Package: source.PackageRef{Ecosystem: "PyPI", Name: "not-watched"},
+			Versions: []string{"1.0"}}}}, now)
+	must(t, err)
+	covered := &store.Alert{FindingID: fx.f1.ID, ProductID: "litellm", Dedup: "f1:critical", Level: store.LevelNow,
+		Title: "covered by the alert for kev", CreatedAt: now.Add(-46 * time.Hour)}
+	_, err = fx.st.CoverAlert(ctx, covered)
+	must(t, err)
+	var v VulnDetail
+	fx.getJSON(t, "/api/v1/vulns/CVE-2026-1111", &v)
+	if len(v.Records) != 1 || len(v.Records[0].Affected) != 1 || v.Records[0].Affected[0].Package != "litellm" {
+		t.Errorf("records = %+v", v.Records)
+	}
+	alerts := 0
+	for _, e := range v.Timeline {
+		if e.Kind == eventAlert {
+			alerts++
+		}
+	}
+	if alerts != 1 {
+		t.Errorf("alert events = %d, want only the pushed one: %+v", alerts, v.Timeline)
 	}
 }

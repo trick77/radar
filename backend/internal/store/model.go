@@ -211,8 +211,8 @@ type Alert struct {
 	// FindingID is 0 for a product-level alert (baseline summary, digest).
 	FindingID int64
 	ProductID string
-	// Dedup keeps an alert from being queued twice: "f<finding id>:<trigger>", "baseline:<product>",
-	// "digest:<iso week>".
+	// Dedup keeps an alert from being queued twice: "f<finding id>:<trigger>", "baseline:<product>:<baseline_at
+	// unix>", "component:<product>:<component>:<baseline_at unix>", "digest:<iso week>".
 	Dedup     string
 	Level     string
 	Title     string
@@ -222,6 +222,20 @@ type Alert struct {
 	SentAt    *time.Time
 	Attempts  int
 	LastError string
+	// Covered marks a row that only records a trigger as already told (by a summary or another alert); it was
+	// stored as sent and never pushed.
+	Covered bool
+}
+
+// ComponentBaseline is when a component's first complete scan finished. A component of a baselined product
+// without one was added later: its first findings are summarised once instead of pushed one by one.
+//
+// Table: component_baseline
+type ComponentBaseline struct {
+	ProductID string
+	// Component is the component's name, not its row id: component rows are replaced when the watchlist changes.
+	Component  string
+	BaselineAt time.Time
 }
 
 // Mute silences a finding until its level rises above the one it was muted at.

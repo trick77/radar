@@ -514,3 +514,79 @@ func TestNew_defaults(t *testing.T) {
 		t.Error("defaults not set")
 	}
 }
+
+func TestPlan_baselineSummaryAgainAfterRemoveAndReAdd(t *testing.T) {
+	e := newEnv(t)
+	e.vuln("CVE-2026-1", "x")
+	e.finding("litellm", "CVE-2026-1", store.LevelNow, true, "kev")
+	e.baselined("litellm")
+
+	php := watch.Product{ID: "php", Name: "PHP", Kind: watch.KindPHP, Running: []string{"8.3.1"}}
+	if err := e.st.SyncWatchlist(t.Context(), watch.Watchlist{Products: []watch.Product{php}}, e.now); err != nil {
+		t.Fatal(err)
+	}
+	lite := watch.Product{ID: "litellm", Name: "LiteLLM", Kind: watch.KindPyPI, Package: "litellm",
+		Running: []string{"1.82.0"}}
+	e.now = e.now.Add(time.Hour)
+	if err := e.st.SyncWatchlist(t.Context(), watch.Watchlist{Products: []watch.Product{lite, php}}, e.now); err != nil {
+		t.Fatal(err)
+	}
+	f := e.finding("litellm", "CVE-2026-1", store.LevelNow, true, "kev")
+	e.run()
+	e.wantPushes(0)
+	if err := e.st.SetBaseline(t.Context(), "litellm", e.now); err != nil {
+		t.Fatal(err)
+	}
+	e.run()
+	e.wantPushes(1)
+	if e.snd.sent[0].Title != "Radar watches LiteLLM" {
+		t.Errorf("push = %+v, want the summary", e.snd.sent[0])
+	}
+	if rows := e.rows(f.ID); len(rows) != 1 || !rows[0].Covered {
+		t.Errorf("rows = %+v, want the trigger covered", rows)
+	}
+}
+
+func TestPlan_reopenedFindingAlertsAgain(t *testing.T) {
+	e := newEnv(t)
+	e.baselined("litellm")
+	e.vuln("CVE-2026-1", "x")
+	f := e.finding("litellm", "CVE-2026-1", store.LevelNow, false, "kev")
+	e.run()
+	e.wantPushes(1)
+	if err := e.st.SetMute(t.Context(), store.Mute{FindingID: f.ID, MutedAt: e.now, Level: store.LevelNow}); err != nil {
+		t.Fatal(err)
+	}
+	e.now = e.now.Add(10 * time.Minute)
+	if err := e.st.ResolveFinding(t.Context(), f.ID, e.now); err != nil {
+		t.Fatal(err)
+	}
+	e.now = e.now.Add(10 * time.Minute)
+	e.finding("litellm", "CVE-2026-1", store.LevelNow, false, "kev")
+	e.run()
+	e.wantPushes(2)
+	if strings.HasPrefix(e.snd.sent[1].Body, "Escalated") {
+		t.Errorf("re-open push = %q, want a first push", e.snd.sent[1].Body)
+	}
+}
+
+func TestPlan_noDigestBeforeABaseline(t *testing.T) {
+	e := newEnv(t)
+	e.vuln("CVE-2026-1", "x")
+	e.finding("litellm", "CVE-2026-1", store.LevelNow, true, "kev")
+	e.now = time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	e.run()
+	e.wantPushes(0)
+	if p := e.pending(); len(p) != 0 {
+		t.Errorf("pending = %+v", p)
+	}
+}
+
+func TestComponentMessage(t *testing.T) {
+	title, body := componentMessage(store.Product{Name: "WordPress"}, "elementor", levelCounts{now: 1},
+		[]listedFinding{{finding: store.Finding{VulnID: "CVE-2026-7"}, summary: "XSS"}})
+	if title != "Radar watches elementor on WordPress" || !strings.Contains(body, "1 now, 0 soon, 0 watch") ||
+		!strings.Contains(body, "- CVE-2026-7 XSS") {
+		t.Errorf("message = %q, %q", title, body)
+	}
+}

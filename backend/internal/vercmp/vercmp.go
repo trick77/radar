@@ -111,7 +111,15 @@ func Line(s Scheme, v string) (string, error) {
 
 // Range is one affected interval as OSV and GHSA publish it. Introduced "" or "0" means from the first release.
 // Exactly one of Fixed (exclusive) and LastAffected (inclusive) is normally set; both empty means every later version.
-type Range struct{ Introduced, Fixed, LastAffected string }
+type Range struct {
+	Introduced, Fixed, LastAffected string
+	// IntroducedExclusive makes Introduced an exclusive lower bound (NVD's versionStartExcluding): Introduced itself
+	// is not in the range.
+	IntroducedExclusive bool `json:",omitempty"`
+}
+
+// OpenLower reports whether r has no lower bound: Introduced is "" or "0".
+func (r Range) OpenLower() bool { return r.Introduced == "" || r.Introduced == "0" }
 
 // Contains reports whether v lies in r. Fixed wins when both Fixed and LastAffected are set.
 func (r Range) Contains(s Scheme, v string) (bool, error) {
@@ -119,12 +127,12 @@ func (r Range) Contains(s Scheme, v string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if r.Introduced != "" && r.Introduced != "0" {
+	if !r.OpenLower() {
 		pi, err := parse(s, r.Introduced)
 		if err != nil {
 			return false, err
 		}
-		if pv.cmp(pi) < 0 {
+		if c := pv.cmp(pi); c < 0 || c == 0 && r.IntroducedExclusive {
 			return false, nil
 		}
 	}

@@ -256,22 +256,29 @@ func TestConvertFields(t *testing.T) {
 	}
 }
 
-func TestRepoPaging(t *testing.T) {
+func TestRepoFollowsLinkCursor(t *testing.T) {
 	tmpl := items(t, "ghsa-litellm.json")[0]
-	var page1 []json.RawMessage
-	for i := range perPage {
-		var m map[string]any
-		if err := json.Unmarshal(tmpl, &m); err != nil {
-			t.Fatal(err)
+	pageOf := func(prefix string, n int) []byte {
+		var list []json.RawMessage
+		for i := range n {
+			var m map[string]any
+			if err := json.Unmarshal(tmpl, &m); err != nil {
+				t.Fatal(err)
+			}
+			m["ghsa_id"] = fmt.Sprintf("GHSA-%s-%03d", prefix, i)
+			b, _ := json.Marshal(m)
+			list = append(list, b)
 		}
-		m["ghsa_id"] = fmt.Sprintf("GHSA-page-%03d", i)
-		b, _ := json.Marshal(m)
-		page1 = append(page1, b)
+		b, _ := json.Marshal(list)
+		return b
 	}
-	body1, _ := json.Marshal(page1)
-	body2, _ := json.Marshal(items(t, "ghsa-litellm.json"))
-	var pages []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// Like GitHub, the server ignores page= and pages by the after= cursor only: a client counting pages would
+	// get the first page over and over.
+	bodies := map[string][]byte{"": pageOf("one", perPage), "c2": pageOf("two", perPage), "c3": pageOf("three", 10)}
+	next := map[string]string{"": "c2", "c2": "c3"}
+	var cursors []string
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/repos/BerriAI/litellm/security-advisories" {
 			t.Errorf("path = %s", r.URL.Path)
 		}
@@ -279,15 +286,13 @@ func TestRepoPaging(t *testing.T) {
 		if q.Get("per_page") != "100" || q.Get("state") != "published" {
 			t.Errorf("query = %s", r.URL.RawQuery)
 		}
-		pages = append(pages, q.Get("page"))
-		switch q.Get("page") {
-		case "1":
-			_, _ = w.Write(body1)
-		case "2":
-			_, _ = w.Write(body2)
-		default:
-			_, _ = w.Write([]byte("[]"))
+		after := q.Get("after")
+		cursors = append(cursors, after)
+		if n, ok := next[after]; ok {
+			w.Header().Add("Link", fmt.Sprintf(`<%s%s?per_page=100&state=published&after=%s>; rel="next", `+
+				`<%s%s?per_page=100&state=published>; rel="first"`, srv.URL, r.URL.Path, n, srv.URL, r.URL.Path))
 		}
+		_, _ = w.Write(bodies[after])
 	}))
 	defer srv.Close()
 	c := Client{HTTP: source.NewClient(nil), BaseURL: srv.URL + "/"}
@@ -295,12 +300,39 @@ func TestRepoPaging(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != perPage+10 || !slices.Equal(pages, []string{"1", "2"}) {
-		t.Fatalf("got %d advisories, pages %v", len(got), pages)
+	if len(got) != 2*perPage+10 || !slices.Equal(cursors, []string{"", "c2", "c3"}) {
+		t.Fatalf("got %d advisories, cursors %v", len(got), cursors)
 	}
+	ids := map[string]bool{}
 	for _, a := range got {
+		ids[a.ID] = true
 		if a.Affected[0].Package != litePkg {
 			t.Fatalf("%s attributed to %v", a.ID, a.Affected[0].Package)
+		}
+	}
+	if len(ids) != len(got) {
+		t.Errorf("%d distinct ids of %d", len(ids), len(got))
+	}
+}
+
+func TestNextLink(t *testing.T) {
+	const ep = "https://api.github.com/repos/a/b/security-advisories?per_page=100"
+	tests := []struct {
+		links   []string
+		want    string
+		wantErr bool
+	}{
+		{nil, "", false},
+		{[]string{`<https://api.github.com/x?after=1>; rel="prev"`}, "", false},
+		{[]string{`garbage`, `<https://api.github.com/x?after=2>; rel="next"`}, "https://api.github.com/x?after=2", false},
+		{[]string{`<https://api.github.com/x?after=3>; title="t"; REL="prev next"`}, "https://api.github.com/x?after=3", false},
+		{[]string{`<https://evil.example/x?after=4>; rel="next"`}, "", true},
+		{[]string{`<http://api.github.com/x>; rel="next"`}, "", true},
+	}
+	for _, tt := range tests {
+		got, err := nextLink(tt.links, ep)
+		if got != tt.want || (err != nil) != tt.wantErr {
+			t.Errorf("nextLink(%q) = %q, %v; want %q, err %v", tt.links, got, err, tt.want, tt.wantErr)
 		}
 	}
 }
@@ -339,7 +371,8 @@ func TestRepoErrors(t *testing.T) {
 
 	var mode atomic.Value
 	full, _ := json.Marshal(slices.Repeat([]json.RawMessage{json.RawMessage(`{"ghsa_id":"GHSA-x"}`)}, perPage))
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch mode.Load().(string) {
 		case "forbidden":
 			w.WriteHeader(http.StatusForbidden)
@@ -348,12 +381,16 @@ func TestRepoErrors(t *testing.T) {
 		case "badadvisory":
 			_, _ = w.Write([]byte(`[{"ghsa_id":""}]`))
 		case "endless":
+			w.Header().Set("Link", "<"+srv.URL+r.URL.String()+`>; rel="next"`)
+			_, _ = w.Write(full)
+		case "foreignlink":
+			w.Header().Set("Link", `<https://elsewhere.example/next?after=x>; rel="next"`)
 			_, _ = w.Write(full)
 		}
 	}))
 	defer srv.Close()
 	c := Client{HTTP: source.NewClient(nil), BaseURL: srv.URL, Token: apiToken}
-	for _, m := range []string{"forbidden", "malformed", "badadvisory", "endless"} {
+	for _, m := range []string{"forbidden", "malformed", "badadvisory", "endless", "foreignlink"} {
 		mode.Store(m)
 		_, err := c.Repo(ctx, "php/php-src", phpPkg)
 		if err == nil {

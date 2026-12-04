@@ -43,6 +43,13 @@ func NewClient(hc *http.Client) *Client {
 // Get fetches rawURL and returns the body, capped at maxBytes (larger body = error). Extra header pairs are name,
 // value, …. A status other than 200 is a *StatusError.
 func (c *Client) Get(ctx context.Context, rawURL string, maxBytes int64, header ...string) ([]byte, error) {
+	body, _, err := c.GetWithHeader(ctx, rawURL, maxBytes, header...)
+	return body, err
+}
+
+// GetWithHeader is Get that also returns the response headers (a Link header for cursor paging); they are nil on
+// error.
+func (c *Client) GetWithHeader(ctx context.Context, rawURL string, maxBytes int64, header ...string) ([]byte, http.Header, error) {
 	return c.do(ctx, http.MethodGet, rawURL, nil, maxBytes, header)
 }
 
@@ -53,13 +60,14 @@ func (c *Client) PostJSON(ctx context.Context, rawURL string, body any, maxBytes
 		return nil, fmt.Errorf("source: encode body for %s: %w", redact(rawURL), err)
 	}
 	header = append([]string{"Content-Type", "application/json"}, header...)
-	return c.do(ctx, http.MethodPost, rawURL, b, maxBytes, header)
+	data, _, err := c.do(ctx, http.MethodPost, rawURL, b, maxBytes, header)
+	return data, err
 }
 
-func (c *Client) do(ctx context.Context, method, rawURL string, body []byte, maxBytes int64, header []string) ([]byte, error) {
+func (c *Client) do(ctx context.Context, method, rawURL string, body []byte, maxBytes int64, header []string) ([]byte, http.Header, error) {
 	safe := redact(rawURL)
 	if len(header)%2 != 0 {
-		return nil, fmt.Errorf("source: %s %s: odd number of header values", method, safe)
+		return nil, nil, fmt.Errorf("source: %s %s: odd number of header values", method, safe)
 	}
 	var rd io.Reader
 	if body != nil {
@@ -67,7 +75,7 @@ func (c *Client) do(ctx context.Context, method, rawURL string, body []byte, max
 	}
 	req, err := http.NewRequestWithContext(ctx, method, rawURL, rd)
 	if err != nil {
-		return nil, fmt.Errorf("source: %s %s: bad request", method, safe)
+		return nil, nil, fmt.Errorf("source: %s %s: bad request", method, safe)
 	}
 	req.Header.Set("User-Agent", c.userAgent)
 	for i := 0; i < len(header); i += 2 {
@@ -79,21 +87,22 @@ func (c *Client) do(ctx context.Context, method, rawURL string, body []byte, max
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
-		return nil, fmt.Errorf("source: %s %s: %w", method, safe, err)
+		return nil, nil, fmt.Errorf("source: %s %s: %w", method, safe, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-		return nil, &StatusError{URL: safe, Code: resp.StatusCode, RetryAfter: retryAfter(resp.Header.Get("Retry-After"))}
+		return nil, nil, &StatusError{URL: safe, Code: resp.StatusCode,
+			RetryAfter: retryAfter(resp.Header.Get("Retry-After"))}
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("source: %s %s: read body: %w", method, safe, err)
+		return nil, nil, fmt.Errorf("source: %s %s: read body: %w", method, safe, err)
 	}
 	if int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("source: %s %s: body larger than %d bytes", method, safe, maxBytes)
+		return nil, nil, fmt.Errorf("source: %s %s: body larger than %d bytes", method, safe, maxBytes)
 	}
-	return data, nil
+	return data, resp.Header, nil
 }
 
 // StatusError is a non-200 answer; RetryAfter is the parsed Retry-After header (seconds form), zero when absent.

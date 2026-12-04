@@ -30,9 +30,11 @@ func (v Verdict) String() string {
 // fixed is the lowest Fixed bound above ver in ver's own release line when there is one, else the lowest Fixed bound
 // above ver; "" when none, and always "" for NotAffected.
 //
-// A Fixed bound in ver's own release line that ver has reached wins over every other range: sources publish
-// backports as overlapping open ranges (< 1.106.9, < 1.108.6, < 1.109.1), and 1.106.9 is patched although it is
-// below 1.108.6.
+// Every range is read on its own bounds and every listed version is compared. A range without a lower bound
+// (Introduced "" or "0") is the one exception: sources publish backports as overlapping open ranges (< 1.106.9,
+// < 1.108.6, < 1.109.1), and 1.106.9 is patched although it is below 1.108.6. Such a range holds ver only while no
+// Fixed bound of ver's own release line is at or below ver. A range with a lower bound always holds what it
+// contains: "introduced 0, fixed 2.4.1" plus "introduced 2.4.5, fixed 2.4.7" affects 2.4.6.
 func Match(a Advisory, pkg PackageRef, ver string) (v Verdict, fixed string) {
 	var entries []Affected
 	for _, e := range a.Affected {
@@ -48,10 +50,7 @@ func Match(a Advisory, pkg PackageRef, ver string) (v Verdict, fixed string) {
 		return AffectedUnknown, ""
 	}
 	line, _ := vercmp.Line(scheme, ver) // ver is valid
-
-	if fixedInLine(scheme, entries, line, ver) {
-		return NotAffected, ""
-	}
+	lineFixed := fixedInLine(scheme, entries, line, ver)
 
 	hit, skipped, empty := false, false, false
 	for _, e := range entries {
@@ -66,6 +65,9 @@ func Match(a Advisory, pkg PackageRef, ver string) (v Verdict, fixed string) {
 			}
 		}
 		for _, r := range e.Ranges {
+			if r.OpenLower() && lineFixed {
+				continue // ver's own line is fixed: an open range of another backport line does not hold it
+			}
 			in, err := r.Contains(scheme, ver)
 			if err != nil {
 				skipped = true
@@ -79,6 +81,8 @@ func Match(a Advisory, pkg PackageRef, ver string) (v Verdict, fixed string) {
 	switch {
 	case hit:
 		return AffectedYes, nextFixed(scheme, entries, line, ver)
+	case lineFixed:
+		return NotAffected, ""
 	case skipped || empty:
 		return AffectedUnknown, nextFixed(scheme, entries, line, ver)
 	default:

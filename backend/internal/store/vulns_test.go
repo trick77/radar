@@ -343,3 +343,53 @@ func TestVulnQueries_closedStore(t *testing.T) {
 		}
 	}
 }
+
+func TestUpsertAdvisory_affectedMergesAcrossAsks(t *testing.T) {
+	s := open(t)
+	ctx := t.Context()
+	wp := source.PackageRef{Ecosystem: "WordPress", Name: "wordpress"}
+	jdk21 := source.PackageRef{Ecosystem: "JDK", Name: "temurin-21"}
+	jdk25 := source.PackageRef{Ecosystem: "JDK", Name: "temurin-25"}
+	ask := func(aff ...source.Affected) source.Advisory {
+		return source.Advisory{Source: "wpvuln", ID: "WPV-1", Summary: "core", Affected: aff}
+	}
+	// Two running versions, two asks in one pass: both stay.
+	upsert(t, s, ask(source.Affected{Package: wp, Versions: []string{"7.0.9"}}), t0)
+	id, changed := upsert(t, s, ask(source.Affected{Package: wp, Versions: []string{"7.1.4"}}), t0)
+	if !changed {
+		t.Error("a new version reported unchanged")
+	}
+	// Two JDK majors with their own ranges.
+	upsert(t, s, ask(source.Affected{Package: jdk21, Ranges: []vercmp.Range{{Introduced: "21", Fixed: "21.0.9"}}}), t0)
+	upsert(t, s, ask(source.Affected{Package: jdk25, Ranges: []vercmp.Range{{Introduced: "25", Fixed: "25.0.2"}}}), t0)
+	want := []source.Affected{
+		{Package: wp, Versions: []string{"7.0.9", "7.1.4"}},
+		{Package: jdk21, Ranges: []vercmp.Range{{Introduced: "21", Fixed: "21.0.9"}}},
+		{Package: jdk25, Ranges: []vercmp.Range{{Introduced: "25", Fixed: "25.0.2"}}},
+	}
+	recs, err := s.Records(ctx, id)
+	if err != nil || len(recs) != 1 || !reflect.DeepEqual(recs[0].Affected, want) {
+		t.Fatalf("affected = %+v, %v; want %+v", recs, err, want)
+	}
+	// The next pass asks the same again: nothing changed.
+	for _, aff := range want {
+		for _, v := range aff.Versions {
+			if _, changed := upsert(t, s, ask(source.Affected{Package: aff.Package, Versions: []string{v}}),
+				t0.Add(time.Hour)); changed {
+				t.Errorf("repeat of %s %s reported changed", aff.Package.Name, v)
+			}
+		}
+		if len(aff.Ranges) > 0 {
+			if _, changed := upsert(t, s, ask(aff), t0.Add(time.Hour)); changed {
+				t.Errorf("repeat of %s reported changed", aff.Package.Name)
+			}
+		}
+	}
+	// A withdrawn record replaces the list.
+	gone := ask(source.Affected{Package: wp, Versions: []string{"7.1.4"}})
+	gone.Withdrawn = true
+	upsert(t, s, gone, t0.Add(2*time.Hour))
+	if recs, _ := s.Records(ctx, id); len(recs[0].Affected) != 1 || len(recs[0].Affected[0].Versions) != 1 {
+		t.Errorf("withdrawn affected = %+v", recs[0].Affected)
+	}
+}

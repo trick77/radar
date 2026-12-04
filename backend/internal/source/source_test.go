@@ -74,6 +74,28 @@ func TestMatch(t *testing.T) {
 	}
 }
 
+func TestMatchSecondIntervalAfterAFixInTheSameLine(t *testing.T) {
+	pkg := PackageRef{"PyPI", "pkg"}
+	a := Advisory{Affected: []Affected{{Package: pkg, Ranges: []vercmp.Range{
+		{Introduced: "0", Fixed: "2.4.1"}, {Introduced: "2.4.5", Fixed: "2.4.7"},
+	}}}}
+	for ver, want := range map[string]Verdict{"2.4.0": AffectedYes, "2.4.1": NotAffected, "2.4.4": NotAffected,
+		"2.4.6": AffectedYes, "2.4.7": NotAffected} {
+		if v, _ := Match(a, pkg, ver); v != want {
+			t.Errorf("Match(%s) = %s, want %s", ver, v, want)
+		}
+	}
+	if v, fixed := Match(a, pkg, "2.4.6"); v != AffectedYes || fixed != "2.4.7" {
+		t.Errorf("Match(2.4.6) = %s, %q; want affected, 2.4.7", v, fixed)
+	}
+	// A listed version is affected whatever the line's fix says.
+	listed := Advisory{Affected: []Affected{{Package: pkg, Ranges: []vercmp.Range{{Fixed: "2.4.1"}},
+		Versions: []string{"2.4.3"}}}}
+	if v, _ := Match(listed, pkg, "2.4.3"); v != AffectedYes {
+		t.Errorf("listed 2.4.3 = %s", v)
+	}
+}
+
 func TestVerdictString(t *testing.T) {
 	for v, want := range map[Verdict]string{NotAffected: "not-affected", AffectedYes: "affected", AffectedUnknown: "unknown"} {
 		if got := v.String(); got != want {
@@ -144,6 +166,26 @@ func TestClientGet(t *testing.T) {
 	}
 	if _, err := c.Get(context.Background(), srv.URL, 5, "odd"); err == nil {
 		t.Error("odd header pairs: want error")
+	}
+}
+
+func TestClientGetWithHeaderReturnsResponseHeaders(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("fail") != "" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Link", `<https://x/next>; rel="next"`)
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer srv.Close()
+	c := NewClient(nil)
+	body, h, err := c.GetWithHeader(context.Background(), srv.URL, 10)
+	if err != nil || string(body) != "ok" || h.Get("Link") != `<https://x/next>; rel="next"` {
+		t.Errorf("body %q, header %v, err %v", body, h, err)
+	}
+	if _, h, err := c.GetWithHeader(context.Background(), srv.URL+"?fail=1", 10); err == nil || h != nil {
+		t.Errorf("404: header %v, err %v", h, err)
 	}
 }
 

@@ -175,7 +175,8 @@ func sortedCopy(xs []string) []string {
 // The vuln's own columns are recomputed from its non-withdrawn records: severity and cvss = the highest; summary and
 // details = the first non-empty in source order ghsa, osv, nvd, openjdk, wpvuln; published = earliest, modified =
 // latest; cwes = union, sorted.
-// changed is false when the stored record was byte-identical in every column but fetched_at.
+// The record's affected list is merged into the stored one (mergeAffected), not replaced, unless a is withdrawn.
+// changed is false when the stored record was byte-identical in every column but fetched_at, after that merge.
 func (s *Store) UpsertAdvisory(ctx context.Context, a source.Advisory, now time.Time) (vulnID string, changed bool, err error) {
 	if a.Source == "" || normID(a.ID) == "" {
 		return "", false, errors.New("store: advisory without source or id")
@@ -419,24 +420,39 @@ func putRecord(ctx context.Context, tx *sql.Tx, vulnID string, a source.Advisory
 	if err != nil {
 		return false, err
 	}
-	affected, err := jsonList(a.Affected)
-	if err != nil {
-		return false, err
-	}
-	nullable := func(t time.Time) sql.NullInt64 { return sql.NullInt64{Int64: t.Unix(), Valid: !t.IsZero()} }
-	want := cols{vulnID, a.URL, a.Summary, a.Details, int64(a.Severity), a.CVSSScore, a.CVSSVector, cwes, aliases,
-		nullable(a.Published), nullable(a.Modified), int64(boolInt(a.Withdrawn)), affected, string(a.Raw)}
 	var have cols
 	err = tx.QueryRowContext(ctx, `SELECT vuln_id, url, summary, details, severity, cvss_score, cvss_vector, cwes,
 		aliases, published, modified, withdrawn, affected, raw FROM source_record WHERE source = ? AND source_id = ?`,
 		a.Source, a.ID).Scan(&have.vulnID, &have.url, &have.summary, &have.details, &have.severity, &have.score,
 		&have.vector, &have.cwes, &have.aliases, &have.published, &have.modified, &have.withdrawn, &have.affected,
 		&have.raw)
+	found := true
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
+		found = false
 	case err != nil:
 		return false, err
 	}
+	merged := a.Affected
+	if found && !a.Withdrawn {
+		stored, err := decodeList[source.Affected](have.affected)
+		if err != nil {
+			return false, err
+		}
+		merged = mergeAffected(stored, a.Affected)
+	}
+	affected, err := jsonList(merged)
+	if err != nil {
+		return false, err
+	}
+	nullable := func(t time.Time) sql.NullInt64 {
+		if t.IsZero() {
+			return sql.NullInt64{} // as a NULL column scans, so an unknown time compares equal
+		}
+		return sql.NullInt64{Int64: t.Unix(), Valid: true}
+	}
+	want := cols{vulnID, a.URL, a.Summary, a.Details, int64(a.Severity), a.CVSSScore, a.CVSSVector, cwes, aliases,
+		nullable(a.Published), nullable(a.Modified), int64(boolInt(a.Withdrawn)), affected, string(a.Raw)}
 	_, err = tx.ExecContext(ctx, `INSERT INTO source_record (source, source_id, vuln_id, url, summary, details,
 			severity, cvss_score, cvss_vector, cwes, aliases, published, modified, withdrawn, affected, raw, fetched_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -452,6 +468,37 @@ func putRecord(ctx context.Context, tx *sql.Tx, vulnID string, a source.Advisory
 		return false, err
 	}
 	return have != want, nil
+}
+
+// mergeAffected is stored with incoming folded in, keyed by package: a package's ranges and versions are the union
+// of both (stored first, then the new ones, without duplicates), a package only one side names is kept as it is.
+// Adapters narrow a record to the one package and version they were asked about, so a pass that asks twice (two
+// running versions, two JDK majors, two tracked packages of one advisory) must not keep only the last answer. The
+// price: a package or range the source drops stays until the record is withdrawn, which replaces the list.
+func mergeAffected(stored, incoming []source.Affected) []source.Affected {
+	out := make([]source.Affected, 0, len(stored)+len(incoming))
+	index := map[source.PackageRef]int{}
+	for _, list := range [][]source.Affected{stored, incoming} {
+		for _, e := range list {
+			i, ok := index[e.Package]
+			if !ok {
+				index[e.Package] = len(out)
+				out = append(out, source.Affected{Package: e.Package})
+				i = len(out) - 1
+			}
+			for _, r := range e.Ranges {
+				if !slices.Contains(out[i].Ranges, r) {
+					out[i].Ranges = append(out[i].Ranges, r)
+				}
+			}
+			for _, v := range e.Versions {
+				if !slices.Contains(out[i].Versions, v) {
+					out[i].Versions = append(out[i].Versions, v)
+				}
+			}
+		}
+	}
+	return out
 }
 
 // recomputeVuln derives the vuln's columns from its records that are not withdrawn.
