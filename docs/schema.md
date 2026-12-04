@@ -2,7 +2,7 @@
 
 # Database schema
 
-24 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+25 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## activity
 
@@ -292,6 +292,19 @@ Foreign keys:
 Indexes:
 
 - `host_package_product` (`product_id`) where `product_id IS NOT NULL`
+
+## image_version
+
+Go types:
+
+- `store.ImageVersion` (internal/store): ImageVersion is a registry's answer which version tag carries an image digest.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `repository` | TEXT | no |  | 1 |
+| `digest` | TEXT | no |  | 2 |
+| `version` | TEXT | no | `''` |  |
+| `checked_at` | INTEGER | no |  |  |
 
 ## llm_output
 
@@ -655,6 +668,12 @@ erDiagram
         TEXT version
         TEXT product_id FK
         INTEGER last_seen
+    }
+    image_version {
+        TEXT repository PK
+        TEXT digest PK
+        TEXT version
+        INTEGER checked_at
     }
     llm_output {
         TEXT vuln_id PK, FK

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -54,10 +55,16 @@ type Options struct {
 	DropAfter time.Duration    // a host silent this long stops feeding running_version
 	OnChange  func()           // may be nil
 	Kick      func(full bool)  // may be nil (offline: no poller)
+	// Resolver looks image digests up at their registry; nil (offline, or none configured) = no digest lookups,
+	// stored answers still apply.
+	Resolver Resolver
 }
 
 // Service stores agent reports mapped to the watchlist and keeps the agent running versions current.
-type Service struct{ o Options }
+type Service struct {
+	o    Options
+	wake chan struct{} // asks the digest worker for a pass
+}
 
 // New returns a Service with o's nil fields defaulted.
 func New(o Options) *Service {
@@ -67,7 +74,7 @@ func New(o Options) *Service {
 	if o.Log == nil {
 		o.Log = slog.New(slog.DiscardHandler)
 	}
-	return &Service{o: o}
+	return &Service{o: o, wake: make(chan struct{}, 1)}
 }
 
 // InvalidError is a report the server refuses; the handler answers 400 with its text.
@@ -285,8 +292,12 @@ func (s *Service) mapReport(rep agentwire.Report, stored map[[2]string]store.Hos
 		if len(c.VersionEnv) == 0 {
 			env = keptEnv(stored[key], c.ImageID)
 		}
-		// The stored digest is the one of the repo digest that gave the product, else the first.
+		// The stored digest is the one of the repo digest that gave the product (for an assigned image reference the
+		// one of its own repository, the digest its registry knows), else the first.
 		a, matched := s.o.Mapper.ImageDigest(c.Image, c.RepoDigests, c.VersionLabel, env)
+		if ref, ok := ParseRef(c.Image); ok && a.ProductID != "" {
+			matched = ownDigest(c.RepoDigests, ref.Repository())
+		}
 		out.Images = append(out.Images, store.HostImage{Socket: c.Socket, Container: c.Name, Runtime: c.Runtime,
 			Image: c.Image, Digest: repoDigest(c.RepoDigests, matched), ImageID: c.ImageID, VersionLabel: c.VersionLabel,
 			ProductID: a.ProductID, Version: a.Version, VersionEnv: env, VersionSource: a.Source})
@@ -356,6 +367,9 @@ func (s *Service) Ingest(ctx context.Context, h store.Host, rep agentwire.Report
 		}
 	}
 	r := s.mapReport(rep, stored)
+	if err := s.applyDigestVersions(ctx, r.Images); err != nil {
+		return err
+	}
 	full, err := s.firstVersion(ctx, r)
 	if err != nil {
 		return err
@@ -366,6 +380,7 @@ func (s *Service) Ingest(ctx context.Context, h store.Host, rep agentwire.Report
 		return err
 	}
 	s.notify(changed, full)
+	s.wakeResolver()
 	return nil
 }
 
@@ -411,6 +426,17 @@ func (s *Service) Remap(ctx context.Context) error {
 			continue
 		}
 		a := s.o.Mapper.Image(im.Image, nil, im.VersionLabel, im.VersionEnv)
+		if a.ProductID != "" && a.Version == "" {
+			next := im
+			next.ProductID, next.Version = a.ProductID, ""
+			v, err := s.digestVersion(ctx, next)
+			if err != nil {
+				return err
+			}
+			if v != "" {
+				a.Version, a.Source = v, SourceDigest
+			}
+		}
 		if a.ProductID == im.ProductID && a.Version == im.Version && a.Source == im.VersionSource {
 			continue
 		}
@@ -446,8 +472,14 @@ func (s *Service) Remap(ctx context.Context) error {
 
 // Run recomputes the agent running versions at once (covering a host removed while the server was down) and then
 // every sweepEvery until ctx ends, so a silent or removed host drops out without depending on reports arriving.
+// With a Resolver it also runs the digest worker, woken by every sweep and accepted report, and waits for it to end.
 // Errors are logged; Run returns nil when ctx ends.
 func (s *Service) Run(ctx context.Context) error {
+	var worker sync.WaitGroup
+	defer worker.Wait()
+	if s.o.Resolver != nil {
+		worker.Go(func() { s.runResolver(ctx) })
+	}
 	t := time.NewTicker(sweepEvery)
 	defer t.Stop()
 	for {
@@ -460,8 +492,13 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 }
 
-// sweep recomputes the agent running versions once.
+// sweep recomputes the agent running versions once, deletes the registry answers no image needs any more and wakes
+// the digest worker.
 func (s *Service) sweep(ctx context.Context) {
+	defer s.wakeResolver()
+	if _, err := s.o.Store.DeleteOrphanImageVersions(ctx); err != nil && ctx.Err() == nil {
+		s.o.Log.Error("delete orphan image versions", logging.Err(err))
+	}
 	now := s.o.Now()
 	changed, err := s.o.Store.RecomputeAgentRunning(ctx, now, now.Add(-s.o.DropAfter))
 	if err != nil {

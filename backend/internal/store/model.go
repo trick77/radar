@@ -112,7 +112,8 @@ type HostImage struct {
 	// VersionEnv holds the image variables the agent reported (name ending in _VERSION → value), nil when none;
 	// stored as a JSON object, '' for none.
 	VersionEnv map[string]string
-	// VersionSource is where Version came from: "tag", "label" or "env"; "" while the version is unknown.
+	// VersionSource is where Version came from: "tag", "label", "env" or "digest" (a registry tag carrying the image's
+	// digest, see ImageVersion); "" while the version is unknown.
 	VersionSource string
 	// LastSeen is the last report that listed the container.
 	LastSeen time.Time
@@ -130,6 +131,19 @@ type HostPackage struct {
 	ProductID string
 	// LastSeen is the last report that listed the package.
 	LastSeen time.Time
+}
+
+// ImageVersion is a registry's answer which version tag carries an image digest.
+//
+// Table: image_version
+type ImageVersion struct {
+	// Repository is the normalised repository, docker.io/library/wordpress.
+	Repository string
+	Digest     string
+	// Version is "" when no tag had the digest (a miss, asked again later); a hit is kept for good.
+	Version string
+	// CheckedAt is when the registry last answered.
+	CheckedAt time.Time
 }
 
 // SourceState is how an upstream source last went: its last success and failure, the failure's text and the

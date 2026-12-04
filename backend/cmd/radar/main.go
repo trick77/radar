@@ -26,6 +26,7 @@ import (
 	"github.com/trick77/radar/internal/inventory"
 	"github.com/trick77/radar/internal/llm"
 	"github.com/trick77/radar/internal/poll"
+	"github.com/trick77/radar/internal/registry"
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
 	"github.com/trick77/radar/internal/watch"
@@ -285,8 +286,15 @@ func serve(log *slog.Logger) error {
 	if poller != nil {
 		kick = poller.Kick
 	}
-	inv := inventory.New(inventory.Options{Store: st, Mapper: inventory.NewMapper(wl),
-		Log: log.With("component", "inventory"), DropAfter: cfg.HostDropAfter, OnChange: events.Publish, Kick: kick})
+	invOpts := inventory.Options{Store: st, Mapper: inventory.NewMapper(wl),
+		Log: log.With("component", "inventory"), DropAfter: cfg.HostDropAfter, OnChange: events.Publish, Kick: kick}
+	if cfg.Offline {
+		log.Info("offline: image digests are not looked up at their registry")
+	} else {
+		invOpts.Resolver = registry.New(nil, cfg.RegistryAuth,
+			"radar/"+version.String()+" (+https://github.com/trick77/radar)")
+	}
+	inv := inventory.New(invOpts)
 	// The watchlist may have changed while the server was down.
 	if err := inv.Remap(ctx); err != nil {
 		return fmt.Errorf("remap inventory: %w", err)

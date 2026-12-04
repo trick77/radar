@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/trick77/ship/kit/env"
+
+	"github.com/trick77/radar/internal/registry"
 )
 
 // Poll interval defaults and floor.
@@ -83,6 +85,9 @@ type Config struct {
 	LLMModel string
 	// HostDropAfter is how long a host may stay silent before what its agent reported stops counting as running.
 	HostDropAfter time.Duration
+	// RegistryAuth holds the registry logins for resolving image digests to versions, by registry host; nil =
+	// anonymous everywhere. They hold credentials: never log them.
+	RegistryAuth registry.Creds
 }
 
 // Load reads the configuration through lookup (os.Getenv in production, a map in tests) and reports every fault at
@@ -105,7 +110,8 @@ func Load(lookup func(string) string) (Config, error) {
 		LLMModel:    r.String("BACKEND_LLM_MODEL", ""),
 		HostDropAfter: minDuration(r, "BACKEND_HOST_DROP_AFTER", DefaultHostDropAfter,
 			MinHostDropAfter),
-		AdminToken: r.Required("BACKEND_ADMIN_TOKEN"),
+		RegistryAuth: registryAuth(r, "BACKEND_REGISTRY_AUTH"),
+		AdminToken:   r.Required("BACKEND_ADMIN_TOKEN"),
 		OIDC: OIDCConfig{
 			Issuer:       r.String("BACKEND_OIDC_ISSUER", ""),
 			ClientID:     r.String("BACKEND_OIDC_CLIENT_ID", ""),
@@ -148,6 +154,20 @@ func notifyURLs(s string) []string {
 		return nil
 	}
 	return urls
+}
+
+// registryAuth reads "host=user:token host=user:token"; nil when unset. A fault names the entry's host only, never
+// the value.
+func registryAuth(r *env.Reader, name string) registry.Creds {
+	creds, err := registry.ParseCreds(r.String(name, ""))
+	if err != nil {
+		r.Fail("%s: %v", name, err)
+		return nil
+	}
+	if len(creds) == 0 {
+		return nil
+	}
+	return creds
 }
 
 // publicURL reads an absolute http(s) URL without a path, query or fragment; a trailing slash is dropped.

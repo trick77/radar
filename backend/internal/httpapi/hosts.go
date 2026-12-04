@@ -62,7 +62,8 @@ type HostImageRow struct {
 	Digest       string `json:"digest"`
 	VersionLabel string `json:"versionLabel"`
 	Version      string `json:"version"`
-	// VersionSource is where Version came from: "tag", "label" or "env" (an image variable); "" = version unknown.
+	// VersionSource is where Version came from: "tag", "label", "env" (an image variable) or "digest" (the registry tag
+	// carrying the image's digest); "" = version unknown.
 	VersionSource string      `json:"versionSource"`
 	Product       *ProductRef `json:"product"` // null = not assigned
 	Status        string      `json:"status"`  // assigned | version-unknown | unassigned

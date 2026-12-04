@@ -70,10 +70,13 @@ const (
 	SourceTag   = "tag"
 	SourceLabel = "label"
 	SourceEnv   = "env"
+	// SourceDigest is a registry tag carrying the image's repo digest (the Service sets it, never the Mapper).
+	SourceDigest = "digest"
 )
 
 // Assignment is where an observation belongs: ProductID "" = not assigned, Version "" = version unknown. Source is
-// where an image's version came from (SourceTag, SourceLabel, SourceEnv), "" without a version and for packages.
+// where an image's version came from (SourceTag, SourceLabel, SourceEnv, SourceDigest), "" without a version and for
+// packages.
 type Assignment struct{ ProductID, Version, Source string }
 
 type product struct {
@@ -214,6 +217,48 @@ func (p product) imageVersion(tag, label string) (version, source string) {
 		return v, SourceLabel
 	}
 	return "", ""
+}
+
+// tagVersion is the version a tag gives the product under assign's rules: the scheme's rule of versionFrom (three
+// release fields at least, normalised), and a leading major one of the product's own. "" when the tag gives none.
+func (p product) tagVersion(tag string) string {
+	if !p.hasSch {
+		return ""
+	}
+	if major, ok := leadingMajor(tag, ""); ok && !p.fits(major) {
+		return ""
+	}
+	v, _ := p.imageVersion(tag, "")
+	return v
+}
+
+// product is the product of that id; false when the watchlist has none.
+func (m *Mapper) product(id string) (product, bool) {
+	for _, p := range m.products {
+		if p.id == id {
+			return p, true
+		}
+	}
+	return product{}, false
+}
+
+// TagRule is the rule an image tag of productID is read with (as for a tag on the image itself) and the order of that
+// product's versions: valid gives a tag's normalised version, less reports whether version a is older than b. ok is
+// false for an unknown product or one without a version scheme.
+func (m *Mapper) TagRule(productID string) (valid func(tag string) (string, bool), less func(a, b string) bool, ok bool) {
+	p, found := m.product(productID)
+	if !found || !p.hasSch {
+		return nil, nil, false
+	}
+	valid = func(tag string) (string, bool) {
+		v := p.tagVersion(tag)
+		return v, v != ""
+	}
+	less = func(a, b string) bool {
+		c, err := vercmp.Compare(p.scheme, a, b)
+		return err == nil && c < 0
+	}
+	return valid, less, true
 }
 
 // matchSegments matches a pattern against a repository segment by segment; a leading "**" stands for any number of
