@@ -7,8 +7,19 @@ import (
 	"time"
 )
 
+const testToken = "admin-token"
+
+// lookup serves m with BACKEND_ADMIN_TOKEN set to testToken unless m names it.
 func lookup(m map[string]string) func(string) string {
-	return func(k string) string { return m[k] }
+	return func(k string) string {
+		if v, ok := m[k]; ok {
+			return v
+		}
+		if k == "BACKEND_ADMIN_TOKEN" {
+			return testToken
+		}
+		return ""
+	}
 }
 
 func TestLoad_defaults(t *testing.T) {
@@ -16,7 +27,7 @@ func TestLoad_defaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	want := Config{Addr: ":8080", DataDir: "data", ConfDir: "conf",
+	want := Config{AdminToken: testToken, Addr: ":8080", DataDir: "data", ConfDir: "conf",
 		PollFast: 15 * time.Minute, PollSlow: time.Hour, PollDaily: 24 * time.Hour, HostDropAfter: 7 * 24 * time.Hour}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Errorf("Load = %+v, want %+v", cfg, want)
@@ -40,7 +51,7 @@ func TestLoad_fromEnv(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	want := Config{Addr: "127.0.0.1:9000", DataDir: "/data", ConfDir: "/conf", GitHubToken: "ghp_x",
+	want := Config{AdminToken: testToken, Addr: "127.0.0.1:9000", DataDir: "/data", ConfDir: "/conf", GitHubToken: "ghp_x",
 		NVDKey: "nvd-key", PollFast: 5 * time.Minute, PollSlow: 2 * time.Hour, PollDaily: 48 * time.Hour, Offline: true,
 		LLMModel: "glm-5.3-flash", HostDropAfter: 72 * time.Hour}
 	if !reflect.DeepEqual(cfg, want) {
@@ -123,5 +134,104 @@ func TestLoad_badPublicURL(t *testing.T) {
 	cfg, err := Load(lookup(map[string]string{"BACKEND_PUBLIC_URL": "http://localhost:8080"}))
 	if err != nil || cfg.PublicURL != "http://localhost:8080" {
 		t.Errorf("PublicURL = %q, err %v", cfg.PublicURL, err)
+	}
+}
+
+func TestLoad_adminTokenRequired(t *testing.T) {
+	for _, v := range []string{"", "   "} {
+		_, err := Load(lookup(map[string]string{"BACKEND_ADMIN_TOKEN": v}))
+		if err == nil || !strings.Contains(err.Error(), "BACKEND_ADMIN_TOKEN") {
+			t.Errorf("%q: error %v", v, err)
+		}
+	}
+}
+
+func TestLoad_adminTokenTooLong(t *testing.T) {
+	long := strings.Repeat("x", MaxAdminTokenBytes+1)
+	_, err := Load(lookup(map[string]string{"BACKEND_ADMIN_TOKEN": long}))
+	if err == nil || !strings.Contains(err.Error(), "BACKEND_ADMIN_TOKEN") {
+		t.Fatalf("error %v", err)
+	}
+	if strings.Contains(err.Error(), long) {
+		t.Error("error quotes the token")
+	}
+	cfg, err := Load(lookup(map[string]string{"BACKEND_ADMIN_TOKEN": long[1:]}))
+	if err != nil || cfg.AdminToken != long[1:] {
+		t.Errorf("token of MaxAdminTokenBytes: err %v", err)
+	}
+}
+
+func TestLoad_oidcOffByDefault(t *testing.T) {
+	cfg, err := Load(lookup(nil))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.OIDC.Enabled() || cfg.OIDC != (OIDCConfig{}) {
+		t.Errorf("OIDC = %+v, want zero", cfg.OIDC)
+	}
+}
+
+func oidcEnv() map[string]string {
+	return map[string]string{
+		"BACKEND_OIDC_ISSUER":        "https://auth.example.org/application/o/radar/",
+		"BACKEND_OIDC_CLIENT_ID":     "radar",
+		"BACKEND_OIDC_CLIENT_SECRET": "oidc-secret",
+		"BACKEND_PUBLIC_URL":         "https://radar.example.org",
+	}
+}
+
+func TestLoad_oidcIncomplete(t *testing.T) {
+	for _, missing := range []string{"BACKEND_OIDC_CLIENT_ID", "BACKEND_OIDC_CLIENT_SECRET", "BACKEND_PUBLIC_URL"} {
+		m := oidcEnv()
+		delete(m, missing)
+		_, err := Load(lookup(m))
+		if err == nil || !strings.Contains(err.Error(), missing+" is required when BACKEND_OIDC_ISSUER is set") {
+			t.Errorf("without %s: error %v", missing, err)
+		}
+	}
+	// One fault each, reported together.
+	_, err := Load(lookup(map[string]string{"BACKEND_OIDC_ISSUER": "https://auth.example.org"}))
+	for _, want := range []string{"BACKEND_OIDC_CLIENT_ID", "BACKEND_OIDC_CLIENT_SECRET", "BACKEND_PUBLIC_URL"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("issuer alone: error %v does not name %s", err, want)
+		}
+	}
+}
+
+func TestLoad_oidc(t *testing.T) {
+	cfg, err := Load(lookup(oidcEnv()))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := OIDCConfig{Issuer: "https://auth.example.org/application/o/radar/", ClientID: "radar",
+		ClientSecret: "oidc-secret"}
+	if cfg.OIDC != want {
+		t.Errorf("OIDC = %+v, want %+v", cfg.OIDC, want)
+	}
+	if !cfg.OIDC.Enabled() {
+		t.Error("Enabled = false")
+	}
+}
+
+// go-oidc compares the issuer exactly, and Authentik's ends in "/": the slash must survive.
+func TestLoad_oidcIssuerTrailingSlashKept(t *testing.T) {
+	cfg, err := Load(lookup(oidcEnv()))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !strings.HasSuffix(cfg.OIDC.Issuer, "/") {
+		t.Errorf("Issuer = %q, trailing slash dropped", cfg.OIDC.Issuer)
+	}
+}
+
+func TestConfig_RedirectURL(t *testing.T) {
+	m := oidcEnv()
+	m["BACKEND_PUBLIC_URL"] = "https://radar.example.org/"
+	cfg, err := Load(lookup(m))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.RedirectURL(); got != "https://radar.example.org/auth/callback" {
+		t.Errorf("RedirectURL = %q", got)
 	}
 }

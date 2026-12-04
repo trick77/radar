@@ -27,8 +27,31 @@ const (
 	MinHostDropAfter = 24 * time.Hour
 )
 
+// MaxAdminTokenBytes bounds BACKEND_ADMIN_TOKEN. The login form caps its body at four times this, so a token this
+// long still fits with every byte url-encoded as %XX. `openssl rand -hex 32`, the documented way to make one, is 64.
+const MaxAdminTokenBytes = 2 << 10
+
+// OIDCConfig holds the OpenID Connect settings for browser sign-in. No group or role field: everyone who gets in is
+// an admin; who may reach Radar at all is the identity provider's authorization policy on this client.
+type OIDCConfig struct {
+	// Issuer is kept byte for byte: go-oidc compares it exactly with the discovery document, and Authentik's ends in
+	// "/".
+	Issuer       string
+	ClientID     string
+	ClientSecret string
+}
+
+// Enabled reports whether browser sign-in is configured. The issuer alone is the switch: setting it and forgetting a
+// credential is a misconfiguration Load rejects, not a silent fallback to token-only sign-in.
+func (c OIDCConfig) Enabled() bool { return c.Issuer != "" }
+
 // Config holds the server's runtime settings.
 type Config struct {
+	// AdminToken is the fallback sign-in, the Bearer token of /api/v1 and the session cookie's signing key. Required
+	// even with OIDC: it is the way back in when the identity provider is down. Never log it.
+	AdminToken string
+	// OIDC is the optional browser sign-in; zero value = the admin token is the only credential.
+	OIDC OIDCConfig
 	// Addr is the HTTP listen address, host:port (":8080" for every interface).
 	Addr string
 	// DataDir holds the server's state.
@@ -78,9 +101,35 @@ func Load(lookup func(string) string) (Config, error) {
 		LLMModel:    r.String("BACKEND_LLM_MODEL", ""),
 		HostDropAfter: minDuration(r, "BACKEND_HOST_DROP_AFTER", DefaultHostDropAfter,
 			MinHostDropAfter),
+		AdminToken: r.Required("BACKEND_ADMIN_TOKEN"),
+		OIDC: OIDCConfig{
+			Issuer:       r.String("BACKEND_OIDC_ISSUER", ""),
+			ClientID:     r.String("BACKEND_OIDC_CLIENT_ID", ""),
+			ClientSecret: r.String("BACKEND_OIDC_CLIENT_SECRET", ""),
+		},
+	}
+	// Longer would start a server whose login form answers every attempt 413.
+	if len(cfg.AdminToken) > MaxAdminTokenBytes {
+		r.Fail("BACKEND_ADMIN_TOKEN is longer than %d bytes", MaxAdminTokenBytes)
+	}
+	if cfg.OIDC.Enabled() {
+		if cfg.OIDC.ClientID == "" {
+			r.Fail("BACKEND_OIDC_CLIENT_ID is required when BACKEND_OIDC_ISSUER is set")
+		}
+		if cfg.OIDC.ClientSecret == "" {
+			r.Fail("BACKEND_OIDC_CLIENT_SECRET is required when BACKEND_OIDC_ISSUER is set")
+		}
+		// The redirect URI is derived from PublicURL; without it the provider would be sent to a bare "/auth/callback".
+		if cfg.PublicURL == "" {
+			r.Fail("BACKEND_PUBLIC_URL is required when BACKEND_OIDC_ISSUER is set (the OIDC redirect URI is derived from it)")
+		}
 	}
 	return cfg, r.Err()
 }
+
+// RedirectURL is the OIDC redirect URI, derived from PublicURL. It must match the redirect URI registered for this
+// client at the provider exactly.
+func (c Config) RedirectURL() string { return c.PublicURL + "/auth/callback" }
 
 // notifyURLs splits the channel URLs on spaces and newlines, not commas: a shoutrrr URL may hold one (smtp's
 // to=a,b). Nil when there are none.
