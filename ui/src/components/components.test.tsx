@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 
 import { finding, overview } from "../test/fixtures";
 import { Cell } from "./Cell";
@@ -9,6 +9,7 @@ import { isLevel, LevelBadge } from "./LevelBadge";
 import { iconFor, ProductIcon } from "./ProductIcon";
 import { SignalChips } from "./SignalChips";
 import { gridStep, TrendChart } from "./TrendChart";
+import { knownText, UpgradeCell } from "./Upgrade";
 
 test("LevelBadge says the action in words", () => {
   render(
@@ -150,4 +151,75 @@ test("Header shows nav, freshness and source health", () => {
 
   rerender(<Header route={{ name: "notfound" }} overview={undefined} />);
   expect(screen.queryByText(/updated/)).toBeNull();
+});
+
+test("knownText says what is known about an upgrade target", () => {
+  const c = (affected: number, unknown = 0, complete = true) => ({
+    affected,
+    unknown,
+    complete,
+  });
+  expect(knownText(null, "full", "PHP")).toBeNull();
+  expect(knownText(c(1), "full", "PHP")).toEqual({
+    text: "1 known vulnerability",
+    warn: true,
+  });
+  expect(knownText(c(2, 1), "full", "PHP")).toEqual({
+    text: "2 known vulnerabilities · 1 unverified",
+    warn: true,
+  });
+  expect(knownText(c(2, 0, false), "full", "PHP")).toEqual({
+    text: "2 known vulnerabilities so far",
+    warn: true,
+  });
+  expect(knownText(c(3, 2), "self", "PHP")?.text).toBe(
+    "3 known vulnerabilities so far · 2 unverified",
+  );
+  expect(knownText(c(0, 1, false), "self", "PHP")).toEqual({
+    text: "not fully checked",
+    warn: false,
+  });
+  expect(knownText(c(0), "self", "Spring Boot")).toEqual({
+    text: "none known in Spring Boot itself; managed libraries not checked",
+    warn: false,
+  });
+  expect(knownText(c(0), "full", "PHP")).toEqual({
+    text: "no known vulnerabilities",
+    warn: false,
+  });
+  expect(knownText(c(0, 2), "full", "PHP")).toEqual({
+    text: "no known vulnerabilities · 2 unverified",
+    warn: false,
+  });
+});
+
+test("UpgradeCell names the fix and what it carries", () => {
+  const cell = (over: Parameters<typeof finding>[0]) =>
+    render(<UpgradeCell f={finding(over)} />).container;
+
+  expect(cell({ fixedIn: "" })).toHaveTextContent("no fix yet");
+  expect(cell({ fixKnown: null })).toHaveTextContent(/^→ 8\.3\.36$/);
+  expect(cell({ fixKnown: 0, cleanIn: "8.3.36" })).toHaveTextContent(
+    /^→ 8\.3\.36$/,
+  );
+
+  const clean = cell({ fixKnown: 2, cleanIn: "8.3.37" });
+  expect(clean).toHaveTextContent(/^→ 8\.3\.37/);
+  expect(
+    within(clean).getByText(
+      "8.3.36 fixes this but has 2 known vulnerabilities",
+    ),
+  ).toHaveClass("l2", "warn-t");
+
+  const same = cell({ fixKnown: 1, cleanIn: "8.3.36" });
+  expect(same).toHaveTextContent(/^→ 8\.3\.36/);
+  expect(within(same).getByText("has 1 other known vulnerability")).toHaveClass(
+    "warn-t",
+  );
+
+  const none = cell({ fixKnown: 3, cleanIn: "" });
+  expect(none).toHaveTextContent(/^→ 8\.3\.36/);
+  expect(
+    within(none).getByText("has 3 other known vulnerabilities"),
+  ).toBeInTheDocument();
 });

@@ -16,6 +16,7 @@ import { ProductIcon } from "../components/ProductIcon";
 import { formatDate, RelTime } from "../components/RelTime";
 import { Count, supportLine } from "../components/Support";
 import { TrendChart } from "../components/TrendChart";
+import { knownText } from "../components/Upgrade";
 import type { ApiState } from "../data";
 import { isPlainClick, Link, navigate, sep, usePageTitle } from "../router";
 
@@ -59,6 +60,11 @@ function Running({ rows }: { rows: RunningRow[] }) {
 function Latest({ p }: { p: ProductRow }) {
   if (!p.latest) return <span className="text-faint">{"—"}</span>;
   const behind = p.running.some((r) => r.behind);
+  // Only a latest with known vulnerabilities is worth a line here.
+  const known =
+    p.baselined && p.latestCheck && p.latestCheck.affected > 0
+      ? knownText(p.latestCheck, p.checkScope, p.name)
+      : null;
   return (
     <>
       <span className="ver">{p.latest}</span>
@@ -66,6 +72,9 @@ function Latest({ p }: { p: ProductRow }) {
         <span className={`l2${behind ? " warn-t upd" : ""}`}>
           {behind ? "update available" : "up to date"}
         </span>
+      )}
+      {known && (
+        <span className="l2 warn-t whitespace-normal">{known.text}</span>
       )}
     </>
   );

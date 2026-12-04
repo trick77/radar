@@ -171,6 +171,42 @@ test("disagreeing fixes point to the table instead of one version", async () => 
   ).toBeInTheDocument();
 });
 
+test("a fixed release with known vulnerabilities points to the clean one", async () => {
+  const v = java();
+  v.findings[0] = { ...v.findings[0], fixKnown: 2, cleanIn: "25.0.6" };
+  getVulnMock.mockResolvedValue(v);
+  render(<VulnPage id="CVE-2026-114938" />);
+  const go = (await screen.findByText(/^upgrade to/)).closest(".verdict-go")!;
+  expect(go).toHaveTextContent(/^upgrade to 25\.0\.6/);
+  const notes = screen.getAllByText(
+    "25.0.5.1 fixes this but has 2 known vulnerabilities",
+  );
+  // The verdict, the Fix tile and the row of the open finding.
+  expect(notes).toHaveLength(3);
+  for (const n of notes) expect(n).toHaveClass("warn-t");
+  const tile = screen.getByText("Fix").closest(".sig-tile")!;
+  expect(tile.querySelector(".v")).toHaveTextContent("25.0.6");
+  expect(tile.querySelector(".v")).toHaveClass("tone-ok");
+});
+
+test("a fixed release with other known vulnerabilities says so", async () => {
+  const v = java();
+  v.findings[0] = { ...v.findings[0], fixKnown: 1, cleanIn: "" };
+  getVulnMock.mockResolvedValue(v);
+  render(<VulnPage id="CVE-2026-114938" />);
+  const go = (await screen.findByText(/^upgrade to/)).closest(".verdict-go")!;
+  expect(go).toHaveTextContent(/^upgrade to 25\.0\.5\.1/);
+  expect(
+    screen.getByText("25.0.5.1 has 1 other known vulnerability"),
+  ).toHaveClass("warn-t");
+  const tile = screen.getByText("Fix").closest(".sig-tile")!;
+  expect(tile.querySelector(".v")).toHaveTextContent("25.0.5.1");
+  expect(tile.querySelector(".v")).toHaveClass("tone-warn");
+  expect(tile).toHaveTextContent(
+    "fixed release for you; has 1 other known vulnerability",
+  );
+});
+
 test("byPackage merges and runningFor ties versions to packages", () => {
   const pkgs = byPackage([
     {

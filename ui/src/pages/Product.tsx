@@ -5,7 +5,9 @@ import type {
   ComponentRow,
   LineRow,
   ProductDetail,
+  ProductRow,
   RunningRow,
+  TargetCheck,
 } from "../api/types";
 import { Cell } from "../components/Cell";
 import { Empty, SkeletonRows } from "../components/Empty";
@@ -16,6 +18,7 @@ import { isNotFound, NotFound } from "../components/NotFound";
 import { ProductIcon } from "../components/ProductIcon";
 import { Count, SupportText } from "../components/Support";
 import { TrendChart } from "../components/TrendChart";
+import { knownText } from "../components/Upgrade";
 import { compareVersions } from "../components/VersionBar";
 import { useApi } from "../data";
 import { Link, sep, usePageTitle } from "../router";
@@ -50,7 +53,19 @@ function Header({ d }: { d: ProductDetail }) {
   );
 }
 
-function RunningTable({ rows }: { rows: RunningRow[] }) {
+// Known is what Radar knows about an upgrade target's own vulnerabilities,
+// nothing before the first scan.
+function Known({ p, c }: { p: ProductRow; c: TargetCheck | null }) {
+  const k = p.baselined ? knownText(c, p.checkScope, p.name) : null;
+  if (!k) return null;
+  return (
+    <span className={`l2 whitespace-normal${k.warn ? " warn-t" : ""}`}>
+      {k.text}
+    </span>
+  );
+}
+
+function RunningTable({ p, rows }: { p: ProductRow; rows: RunningRow[] }) {
   return (
     <div className="panel">
       <table className="t t-cards">
@@ -79,9 +94,11 @@ function RunningTable({ rows }: { rows: RunningRow[] }) {
               </Cell>
               <Cell label="Latest in line" className="ver">
                 {r.latestInLine || dash}
+                {r.latestInLine && <Known p={p} c={r.latestInLineCheck} />}
               </Cell>
               <Cell label="Latest" className="ver">
                 {r.latest || dash}
+                {r.latest && <Known p={p} c={r.latestCheck} />}
               </Cell>
               <Cell label="Status">
                 {r.behind ? (
@@ -246,7 +263,7 @@ export function ProductPage({ id }: { id: string }) {
       <h2 className="h2">
         Running <small>your versions against the releases</small>
       </h2>
-      {data ? <RunningTable rows={running} /> : <Loading />}
+      {data ? <RunningTable p={data.product} rows={running} /> : <Loading />}
 
       <h2 className="h2">
         Release lines <small>newest first</small>

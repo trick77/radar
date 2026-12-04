@@ -1,5 +1,7 @@
 // A vulnerability: what it is, whether it hits what you run, the signals
 // behind the verdict, the affected versions and where it was reported.
+import type { ReactNode } from "react";
+
 import { getVuln } from "../api/client";
 import type {
   FindingRow,
@@ -18,6 +20,7 @@ import { formatDate } from "../components/RelTime";
 import { SeverityChip } from "../components/SignalChips";
 import { SignalTile, type Tone } from "../components/SignalTile";
 import { Timeline } from "../components/Timeline";
+import { type Upgrade, UpgradeCell, upgradeFor } from "../components/Upgrade";
 import {
   drawable,
   inRange,
@@ -72,12 +75,38 @@ export function fixFor(findings: FindingRow[]): Fix {
   return { version: lowestVersion(fixes), perVersion: 0 };
 }
 
-// fixTile is the Fix tile's value and caption.
-function fixTile(fix: Fix): [string, string] {
+// upgradeOf is the upgrade to name for a fix agreed on: the findings behind it
+// share fixedIn, a clean release counts only when they all name the same one.
+export function upgradeOf(findings: FindingRow[], fix: Fix): Upgrade {
+  if (!fix.version) return { target: "", note: "" };
+  const open = findings.filter((f) => f.resolvedAt === null);
+  const rows = (open.length > 0 ? open : findings).filter(
+    (f) => f.fixedIn === fix.version,
+  );
+  const known = Math.max(0, ...rows.map((f) => f.fixKnown ?? 0));
+  const cleans = [...new Set(rows.map((f) => f.cleanIn))];
+  return upgradeFor(fix.version, cleans.length === 1 ? cleans[0] : "", known);
+}
+
+// fixTile is the Fix tile's value, caption and tone.
+function fixTile(fix: Fix, up: Upgrade): [string, ReactNode, Tone] {
   if (fix.perVersion > 0)
-    return ["per version", `${fix.perVersion} different upgrades, see below`];
-  if (fix.version) return [fix.version, "fixed release for you"];
-  return ["no fix yet", "no fixed release known"];
+    return [
+      "per version",
+      `${fix.perVersion} different upgrades, see below`,
+      "ok",
+    ];
+  if (!fix.version) return ["no fix yet", "no fixed release known", ""];
+  if (!up.note) return [fix.version, "fixed release for you", "ok"];
+  if (up.target !== fix.version)
+    return [up.target, <span className="warn-t">{up.note}</span>, "ok"];
+  return [
+    fix.version,
+    <>
+      fixed release for you; <span className="warn-t">{up.note}</span>
+    </>,
+    "warn",
+  ];
 }
 
 const severityTone: Record<string, Tone> = {
@@ -89,7 +118,10 @@ const severityTone: Record<string, Tone> = {
 function Signals({ v }: { v: VulnDetail }) {
   const s = v.signals;
   const fix = fixFor(v.findings);
-  const [fixValue, fixCaption] = fixTile(fix);
+  const [fixValue, fixCaption, fixTone] = fixTile(
+    fix,
+    upgradeOf(v.findings, fix),
+  );
   const score = s.cvss === null ? "" : `${s.cvss.toFixed(1)} `;
   return (
     <div className="panel sig">
@@ -129,11 +161,7 @@ function Signals({ v }: { v: VulnDetail }) {
           ? "no score yet"
           : "chance of exploitation within 30 days"}
       </SignalTile>
-      <SignalTile
-        label="Fix"
-        value={fixValue}
-        tone={fix.version || fix.perVersion > 0 ? "ok" : ""}
-      >
+      <SignalTile label="Fix" value={fixValue} tone={fixTone}>
         {fixCaption}
       </SignalTile>
     </div>
@@ -143,6 +171,7 @@ function Signals({ v }: { v: VulnDetail }) {
 function Verdict({ v }: { v: VulnDetail }) {
   const open = v.findings.filter((f) => f.resolvedAt === null);
   const fix = fixFor(v.findings);
+  const up = upgradeOf(v.findings, fix);
   const tone = open.length === 0 ? "clear" : v.level;
   return (
     <div className={`verdict verdict-${tone}`}>
@@ -157,7 +186,16 @@ function Verdict({ v }: { v: VulnDetail }) {
         </span>
       )}
       {open.length > 0 && fix.version && (
-        <span className="verdict-go">upgrade to {fix.version}</span>
+        <span className="verdict-go">
+          upgrade to {up.target}
+          {up.note && (
+            <span className="l2 warn-t font-sans">
+              {up.target === fix.version
+                ? `${fix.version} ${up.note}`
+                : up.note}
+            </span>
+          )}
+        </span>
       )}
       {open.length > 0 && fix.perVersion > 0 && (
         <span className="verdict-go">see the upgrade per version below</span>
@@ -220,11 +258,7 @@ function AffectsYou({ findings }: { findings: FindingRow[] }) {
                   {f.muted && <span className="text-muted">, muted</span>}
                 </Cell>
                 <Cell label="Upgrade" className="ver">
-                  {f.fixedIn ? (
-                    `→ ${f.fixedIn}`
-                  ) : (
-                    <span className="font-sans text-muted">no fix yet</span>
-                  )}
+                  <UpgradeCell f={f} />
                 </Cell>
               </tr>
             );
