@@ -237,6 +237,25 @@ describe("VersionsTable", () => {
     expect(screen.queryByRole("link", { name: "other" })).toBeNull();
   });
 
+  test("a dropped host is not named in the Versions table", () => {
+    render(
+      <VersionsTable
+        product={product({
+          running: [running({ version: "3.4.5", reported: true })],
+        })}
+        rows={rows}
+        vulns={vulns}
+        hosts={[
+          { name: "web1", version: "3.4.5", state: "ok" },
+          { name: "old1", version: "3.4.5", state: "dropped" },
+        ]}
+      />,
+    );
+    const yours = screen.getByText("3.4.5").closest("tr")!;
+    expect(yours.querySelector(".l2")).toHaveTextContent(/^web1$/);
+    expect(within(yours).queryByRole("link", { name: "old1" })).toBeNull();
+  });
+
   test("a reported version without a named host claims no source", () => {
     render(
       <VersionsTable

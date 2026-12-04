@@ -11,7 +11,12 @@ import type {
 import { Cell } from "../components/Cell";
 import { Empty, SkeletonRows } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
-import { ActionBadge, levelLabel, levels } from "../components/LevelBadge";
+import {
+  ActionBadge,
+  countsKnown,
+  levelLabel,
+  levels,
+} from "../components/LevelBadge";
 import { ProductIcon } from "../components/ProductIcon";
 import { formatDate, RelTime } from "../components/RelTime";
 import { Count, supportLine } from "../components/Support";
@@ -120,14 +125,15 @@ function ProductRowView({ p }: { p: ProductRow }) {
       <Cell label="Action">
         <ActionBadge level={p.level} baselined={p.baselined} />
       </Cell>
-      {p.baselined ? (
+      {countsKnown(p) ? (
         levels.map((lv) => (
           <Cell key={lv} className="num" label={levelLabel[lv]}>
             <Count n={p.counts[lv]} level={lv} />
           </Cell>
         ))
       ) : (
-        // The Action cell already says the first scan is running.
+        // In the first scan with nothing found yet the zeros are not known;
+        // the Action cell says the scan is running.
         <Cell colSpan={3} className="num" label="Open">
           <span className="text-faint">{"—"}</span>
         </Cell>

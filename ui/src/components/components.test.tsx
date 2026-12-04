@@ -5,7 +5,7 @@ import { Cell } from "./Cell";
 import { Empty, SkeletonRows } from "./Empty";
 import { ErrorNote } from "./ErrorNote";
 import { Header } from "./Header";
-import { ActionBadge, isLevel, LevelBadge } from "./LevelBadge";
+import { ActionBadge, countsKnown, isLevel, LevelBadge } from "./LevelBadge";
 import { iconFor, ProductIcon } from "./ProductIcon";
 import { SignalChips } from "./SignalChips";
 import { gridStep, TrendChart } from "./TrendChart";
@@ -26,17 +26,32 @@ test("LevelBadge says the action in words", () => {
 });
 
 test("ActionBadge says the first scan is running until it is done", () => {
-  render(
+  const { container } = render(
     <>
-      <ActionBadge level="clear" baselined={false} />
-      <ActionBadge level="watch" baselined={false} />
-      <ActionBadge level="soon" baselined />
+      <div data-testid="clear">
+        <ActionBadge level="clear" baselined={false} />
+      </div>
+      <div data-testid="watch">
+        <ActionBadge level="watch" baselined={false} />
+      </div>
+      <div data-testid="soon">
+        <ActionBadge level="soon" baselined />
+      </div>
     </>,
   );
-  expect(screen.getByText("First scan running")).toHaveClass("text-muted");
-  expect(screen.queryByText("Nothing to do")).toBeNull();
-  expect(screen.getByText("Watch")).toHaveClass("do", "do-watch");
-  expect(screen.getByText("Patch soon")).toHaveClass("do", "do-soon");
+  const box = (id: string) => within(screen.getByTestId(id));
+  expect(box("clear").getByText("First scan running")).toHaveClass(
+    "text-muted",
+  );
+  expect(container).not.toHaveTextContent("Nothing to do");
+  // A level found in the first scan keeps its badge, with the note under it.
+  expect(box("watch").getByText("Watch")).toHaveClass("do", "do-watch");
+  expect(box("watch").getByText("First scan running")).toHaveClass("l2");
+  expect(box("soon").getByText("Patch soon")).toHaveClass("do", "do-soon");
+  expect(box("soon").queryByText("First scan running")).toBeNull();
+  expect(countsKnown({ level: "clear", baselined: false })).toBe(false);
+  expect(countsKnown({ level: "watch", baselined: false })).toBe(true);
+  expect(countsKnown({ level: "clear", baselined: true })).toBe(true);
 });
 
 test("ProductIcon picks by icon, kind, id, then the initial", () => {

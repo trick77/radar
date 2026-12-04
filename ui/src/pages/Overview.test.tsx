@@ -119,12 +119,15 @@ test("support wording, unbaselined and empty products", () => {
   render(<OverviewPage state={state({ data: o })} />);
   expect(screen.getByText("end of life since 31.12.2025")).toBeInTheDocument();
   expect(screen.getByText("ends 31.01.2027")).toBeInTheDocument();
-  // An unbaselined product with findings keeps its level.
+  // An unbaselined product with findings keeps its level, says the scan is
+  // not done yet, and shows the counts found so far.
   const boot = within(
     screen.getAllByRole("link", { name: "Spring Boot" })[0].closest("tr")!,
   );
   expect(boot.getByText("Patch now")).toHaveClass("do-now");
-  expect(screen.queryByText("First scan running")).toBeNull();
+  expect(boot.getByText("First scan running")).toHaveClass("l2");
+  expect(screen.getAllByText("First scan running")).toHaveLength(1);
+  expect(boot.queryByText("—", { selector: "td[colspan] *" })).toBeNull();
   expect(screen.getByText("up to date")).toBeInTheDocument();
   expect(screen.getByText("Nothing to do")).toBeInTheDocument();
 });
@@ -156,9 +159,15 @@ test("only a baselined clear product row is idle", () => {
     "text-muted",
   );
   expect(row("Fresh").queryByText("Nothing to do")).toBeNull();
+  expect(
+    row("Fresh").getByText("—", { selector: "td[colspan] *" }),
+  ).toHaveClass("text-faint");
+  // Findings in the first scan: badge, the note, the counts so far.
   expect(tr("Nginx")).not.toHaveClass("idle");
   expect(row("Nginx").getByText("Patch soon")).toHaveClass("do-soon");
-  expect(row("Nginx").queryByText("First scan running")).toBeNull();
+  expect(row("Nginx").getByText("First scan running")).toHaveClass("l2");
+  expect(tr("Nginx").querySelector("td[colspan]")).toBeNull();
+  expect(tr("Nginx").querySelectorAll("td.num")).toHaveLength(3);
 });
 
 test("idle products come last, by name; the rest keep API order", () => {

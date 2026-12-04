@@ -243,7 +243,11 @@ test("header action before and after the first scan", async () => {
   expect(
     await screen.findByText("Watch", { selector: ".phead-side .do" }),
   ).toHaveClass("do-watch");
-  expect(screen.queryByText("First scan running")).toBeNull();
+  // Findings so far: the badge, the note that the scan is not done, the counts.
+  expect(
+    screen.getByText("First scan running", { selector: ".phead-side *" }),
+  ).toHaveClass("l2");
+  expect(document.querySelector(".phead-side")).toHaveTextContent("2watch");
 });
 
 test("upgrade targets say what is known about them", async () => {
@@ -400,10 +404,41 @@ test("running rows link the hosts reported running them", async () => {
   expect(db1).toHaveClass("text-faint");
   // A host on another version is not listed.
   expect(screen.queryByRole("link", { name: "other" })).toBeNull();
+  // A dropped host no longer counts and is not named.
+  expect(screen.queryByRole("link", { name: "h5" })).toBeNull();
   const l2 = db1.closest(".l2")!;
   expect(l2).toHaveTextContent(
-    "line 3.4 · 7 hosts · db1, h3, h4, h5, h6 +2 more",
+    "line 3.4 · 6 hosts · db1, h3, h4, h6, h7 +1 more",
   );
+});
+
+test("a dropped host is neither counted nor named", async () => {
+  const d = detail({
+    hosts: [
+      { name: "web1", version: "3.4.0", state: "ok" },
+      { name: "old1", version: "3.4.0", state: "dropped" },
+    ],
+  });
+  d.product.running[0].hosts = 1;
+  d.product.running[0].reported = true;
+  getProductMock.mockResolvedValue(d);
+  render(<ProductPage id="spring-boot" />);
+  const web1 = await screen.findByRole("link", { name: "web1" });
+  expect(web1.closest(".l2")).toHaveTextContent("line 3.4 · 1 host · web1");
+  expect(screen.queryByRole("link", { name: "old1" })).toBeNull();
+});
+
+test("a reported version whose only hosts are dropped claims nothing", async () => {
+  const d = detail({
+    hosts: [{ name: "old1", version: "3.4.0", state: "dropped" }],
+  });
+  d.product.running[0].reported = true;
+  getProductMock.mockResolvedValue(d);
+  render(<ProductPage id="spring-boot" />);
+  expect(await screen.findByText("line 3.4")).toBeInTheDocument();
+  expect(screen.queryByText(/host/)).toBeNull();
+  expect(screen.queryByText(/from watchlist/)).toBeNull();
+  expect(screen.queryByRole("link", { name: "old1" })).toBeNull();
 });
 
 test("a running row counts only the hosts that report it", async () => {
