@@ -27,6 +27,7 @@ products:
     repo: nginx/nginx
     eol: nginx
     version_env: NGINX_VERSION
+    cpes: ["f5:nginx", "f5:nginx_open_source"]
     images: ["**/nginx"]
 intervals:
   osv: 30m

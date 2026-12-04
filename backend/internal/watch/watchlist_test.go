@@ -55,6 +55,7 @@ func TestLoad_example(t *testing.T) {
 		t.Errorf("sonarr = %+v", p)
 	}
 	if p := w.Products[8]; p.Kind != KindGitHub || p.Repo != "nginx/nginx" || p.VersionEnv != "NGINX_VERSION" ||
+		!reflect.DeepEqual(p.CPEs, []string{"f5:nginx", "f5:nginx_open_source"}) ||
 		!reflect.DeepEqual(p.Images, []string{"**/nginx"}) {
 		t.Errorf("nginx = %+v", p)
 	}
@@ -78,7 +79,7 @@ func TestLoad_keepsGivenValues(t *testing.T) {
 		t.Errorf("go = %+v", g)
 	}
 	if g := w.Products[3]; g.Kind != KindGitHub || g.Repo != "nginx/nginx" || g.EOL != "nginx" ||
-		g.VersionEnv != "NGINX_VERSION" ||
+		g.VersionEnv != "NGINX_VERSION" || !reflect.DeepEqual(g.CPEs, []string{"f5:nginx", "f5:nginx_open_source"}) ||
 		!reflect.DeepEqual(g.Images, []string{"**/nginx"}) {
 		t.Errorf("github = %+v", g)
 	}
@@ -170,6 +171,19 @@ func TestValidate_faults(t *testing.T) {
 			{ID: "a", Name: "A", Kind: KindGitHub, Repo: "Sonarr/Sonarr", Images: []string{"**/sonarr"}},
 			{ID: "b", Name: "B", Kind: KindGitHub, Repo: "Sonarr/Sonarr", Images: []string{"**/sonarr"}},
 		}}, `product b: image pattern "**/sonarr" is also listed by product a`},
+		{"cpes on pypi", ok(func(p *Product) { p.Kind, p.Package, p.CPEs = KindPyPI, "x", []string{"a:b"} }),
+			"cpes does not belong to kind pypi"},
+		{"cpes in upper case", ok(func(p *Product) { p.Kind, p.Repo, p.CPEs = KindGitHub, "a/b", []string{"F5:nginx"} }),
+			`cpes: want vendor:product, got "F5:nginx"`},
+		{"cpes without vendor", ok(func(p *Product) { p.Kind, p.Repo, p.CPEs = KindGitHub, "a/b", []string{"nginx"} }),
+			`cpes: want vendor:product, got "nginx"`},
+		{"cpes with three parts", ok(func(p *Product) { p.Kind, p.Repo, p.CPEs = KindGitHub, "a/b", []string{"f5:nginx:1"} }),
+			`cpes: want vendor:product, got "f5:nginx:1"`},
+		{"five cpes", ok(func(p *Product) {
+			p.Kind, p.Repo, p.CPEs = KindGitHub, "a/b", []string{"a:a", "a:b", "a:c", "a:d", "a:e"}
+		}), "cpes: at most 4, got 5"},
+		{"duplicate cpe", ok(func(p *Product) { p.Kind, p.Repo, p.CPEs = KindGitHub, "a/b", []string{"f5:nginx", "f5:nginx"} }),
+			`cpes: "f5:nginx" listed twice`},
 		{"version_env without images", ok(func(p *Product) { p.VersionEnv = "PHP_VERSION" }), "version_env: needs images"},
 		{"version_env in lower case", ok(func(p *Product) { p.VersionEnv, p.Images = "php_version", []string{"**/php"} }),
 			`version_env: want an image variable ending in _VERSION, got "php_version"`},
@@ -287,7 +301,7 @@ func TestValidate_acceptsEveryKind(t *testing.T) {
 		{ID: "tailscale", Name: "Tailscale", Kind: KindGo, Package: "tailscale.com"},
 		{ID: "sonarr", Name: "Sonarr", Kind: KindGitHub, Repo: "Sonarr/Sonarr", Images: []string{"**/sonarr"}},
 		{ID: "nginx", Name: "nginx", Kind: KindGitHub, Repo: "nginx/nginx", EOL: "nginx", VersionEnv: "NGINX_VERSION",
-			Images: []string{"**/nginx"}},
+			Images: []string{"**/nginx"}, CPEs: []string{"f5:nginx", "f5:nginx_open_source", "a.b-c:d_e", "x:y"}},
 		{ID: "php-env", Name: "PHP env", Kind: KindPHP, VersionEnv: "PHP_VERSION", Images: []string{"**/php-fpm"}},
 	}, Intervals: map[string]string{"osv": "1m"}}
 	if err := w.Validate(); err != nil {

@@ -54,3 +54,18 @@ func TestSyncWatchlist_keepsEOL(t *testing.T) {
 		}
 	}
 }
+
+func TestSyncWatchlist_keepsCPEs(t *testing.T) {
+	s := open(t)
+	p := watch.Product{ID: "nginx", Name: "nginx", Kind: watch.KindGitHub, Repo: "nginx/nginx"}
+	for _, cpes := range [][]string{{"f5:nginx", "f5:nginx_open_source"}, {"f5:nginx"}, nil} {
+		p.CPEs = cpes
+		if err := s.SyncWatchlist(t.Context(), watch.Watchlist{Products: []watch.Product{p}}, time.Unix(1, 0)); err != nil {
+			t.Fatal(err)
+		}
+		ps, err := s.Products(t.Context())
+		if err != nil || len(ps) != 1 || !reflect.DeepEqual(ps[0].CPEs, cpes) {
+			t.Fatalf("products = %+v, %v; want cpes %v", ps, err, cpes)
+		}
+	}
+}

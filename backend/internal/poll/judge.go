@@ -121,7 +121,7 @@ func (p *Poller) judgeAll(ctx context.Context, ps *pass) error {
 // complete reports whether a product's latest advisory fetches all succeeded: the fast sources and, for a product
 // NVD serves, NVD.
 func (p *Poller) complete(prod store.Product) bool {
-	return p.fastOK[prod.ID] && (!needsNVD(prod.Kind) || p.slowOK[prod.ID])
+	return p.fastOK[prod.ID] && (!needsNVD(prod) || p.slowOK[prod.ID])
 }
 
 // noteIngest records the step at which a product's advisories were first complete.

@@ -128,11 +128,12 @@ func (s *Store) SyncWatchlist(ctx context.Context, w watch.Watchlist, now time.T
 }
 
 func syncProduct(ctx context.Context, tx *sql.Tx, p watch.Product, position int, now time.Time) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO product (id, name, kind, repo, icon, note, eol, position, first_seen)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err := tx.ExecContext(ctx, `INSERT INTO product (id, name, kind, repo, icon, note, eol, cpes, position,
+		first_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET name = excluded.name, kind = excluded.kind, repo = excluded.repo,
-			icon = excluded.icon, note = excluded.note, eol = excluded.eol, position = excluded.position`,
-		p.ID, p.Name, string(p.Kind), p.Repo, p.Icon, p.Note, p.EOL, position, now.Unix())
+			icon = excluded.icon, note = excluded.note, eol = excluded.eol, cpes = excluded.cpes,
+			position = excluded.position`,
+		p.ID, p.Name, string(p.Kind), p.Repo, p.Icon, p.Note, p.EOL, strings.Join(p.CPEs, " "), position, now.Unix())
 	if err != nil {
 		return err
 	}
@@ -251,7 +252,7 @@ func syncRunning(ctx context.Context, tx *sql.Tx, productID string, versions []s
 
 // Products lists every product in watchlist order.
 func (s *Store) Products(ctx context.Context) ([]Product, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, kind, eol, repo, icon, note, position, first_seen,
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, kind, eol, cpes, repo, icon, note, position, first_seen,
 		baseline_at FROM product ORDER BY position`)
 	if err != nil {
 		return nil, err
@@ -261,11 +262,16 @@ func (s *Store) Products(ctx context.Context) ([]Product, error) {
 	for rows.Next() {
 		var (
 			p         Product
+			cpes      string
 			firstSeen int64
 			baseline  sql.NullInt64
 		)
-		if err := rows.Scan(&p.ID, &p.Name, &p.Kind, &p.EOL, &p.Repo, &p.Icon, &p.Note, &p.Position, &firstSeen, &baseline); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Kind, &p.EOL, &cpes, &p.Repo, &p.Icon, &p.Note, &p.Position, &firstSeen,
+			&baseline); err != nil {
 			return nil, err
+		}
+		if f := strings.Fields(cpes); len(f) > 0 {
+			p.CPEs = f
 		}
 		p.FirstSeen = time.Unix(firstSeen, 0).UTC()
 		if baseline.Valid {
