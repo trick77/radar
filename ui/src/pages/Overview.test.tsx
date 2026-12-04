@@ -86,6 +86,22 @@ test("support wording, unbaselined and empty products", () => {
   expect(screen.getByText("Nothing to do")).toBeInTheDocument();
 });
 
+test("only a baselined clear product row is quiet", () => {
+  const o = overview({
+    products: [
+      product({ id: "wp", name: "WordPress", level: "clear" }),
+      product({ id: "go", name: "Go", level: "watch" }),
+      product({ id: "new", name: "Fresh", level: "clear", baselined: false }),
+    ],
+  });
+  render(<OverviewPage state={state({ data: o })} />);
+  const row = (name: string) =>
+    screen.getAllByRole("link", { name })[0].closest("tr")!;
+  expect(row("WordPress")).toHaveClass("quiet");
+  expect(row("Go")).not.toHaveClass("quiet");
+  expect(row("Fresh")).not.toHaveClass("quiet");
+});
+
 test("activity, sources and trend", () => {
   const o = overview();
   o.activity.push(

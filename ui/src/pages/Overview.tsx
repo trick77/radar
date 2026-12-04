@@ -72,8 +72,12 @@ function Latest({ p }: { p: ProductRow }) {
 }
 
 function ProductRowView({ p }: { p: ProductRow }) {
+  const quiet = p.level === "clear" && p.baselined;
   return (
-    <tr className="go" onClick={rowClick(`/p/${encodeURIComponent(p.id)}`)}>
+    <tr
+      className={quiet ? "go quiet" : "go"}
+      onClick={rowClick(`/p/${encodeURIComponent(p.id)}`)}
+    >
       <Cell className="cell-head">
         <div className="prod">
           <ProductIcon product={p} />
