@@ -305,8 +305,19 @@ a {
   li.go:hover {
     background: rgba(255, 255, 255, 0.04);
   }
-  tr.quiet td {
-    opacity: 0.5;
+  /* A product with nothing to do steps back by colour, not by text opacity,
+     so it stays legible (--color-muted holds 4.5:1 on the panel, --color-faint
+     does not). Hover and keyboard focus bring the row back to full colour. */
+  .t tr.quiet:not(:hover):not(:focus-within) td {
+    color: var(--color-muted);
+  }
+  .t tr.quiet:not(:hover):not(:focus-within) .ico {
+    opacity: 0.55;
+  }
+  .t tr.quiet:not(:hover):not(:focus-within) .do-clear {
+    background: transparent;
+    color: var(--color-muted);
+    box-shadow: inset 0 0 0 1px var(--color-border);
   }
 
   .l2 {
