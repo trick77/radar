@@ -275,6 +275,71 @@ test("several running versions in the components table", async () => {
   expect(screen.getByText("in 3.4.0")).toBeInTheDocument();
 });
 
+const versionRows: ProductDetail["versions"] = [
+  {
+    version: "4.2.0",
+    line: "4.2",
+    published: "2026-11-01T00:00:00Z",
+    running: false,
+    hosts: 0,
+    latest: true,
+    latestInLine: true,
+    checked: true,
+    complete: true,
+    affected: ["CVE-2026-9"],
+    unknown: [],
+  },
+  {
+    version: "3.4.0",
+    line: "3.4",
+    published: null,
+    running: true,
+    hosts: 1,
+    latest: false,
+    latestInLine: false,
+    checked: true,
+    complete: true,
+    affected: [],
+    unknown: [],
+  },
+];
+const versionVulns = {
+  "CVE-2026-9": { id: "CVE-2026-9", summary: "Bad", severity: "high" },
+};
+
+test("the Versions section sits between Running and Release lines", async () => {
+  getProductMock.mockResolvedValue(
+    detail({ versions: versionRows, versionVulns }),
+  );
+  render(<ProductPage id="spring-boot" />);
+  const h = await screen.findByRole("heading", { name: /^Versions/ });
+  expect(h).toHaveTextContent("1 newer release checked");
+  const titles = screen
+    .getAllByRole("heading", { level: 2 })
+    .map((e) => e.textContent ?? "");
+  const at = titles.findIndex((t) => t.startsWith("Versions"));
+  expect(titles[at - 1]).toMatch(/^Running/);
+  expect(titles[at + 1]).toMatch(/^Release lines/);
+  expect(screen.getByText("1 new")).toBeInTheDocument();
+});
+
+test("no Versions section without rows", async () => {
+  getProductMock.mockResolvedValue(detail());
+  render(<ProductPage id="spring-boot" />);
+  await screen.findByRole("heading", { name: "Spring Boot" });
+  expect(screen.queryByRole("heading", { name: /^Versions/ })).toBeNull();
+});
+
+test("no Versions section before the first scan", async () => {
+  const d = detail({ versions: versionRows, versionVulns });
+  d.product.baselined = false;
+  getProductMock.mockResolvedValue(d);
+  render(<ProductPage id="spring-boot" />);
+  expect(await screen.findByText("first scan running")).toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: /^Versions/ })).toBeNull();
+  expect(screen.queryByText("4.2.0", { selector: ".vtable *" })).toBeNull();
+});
+
 test("an unknown product shows Not found", async () => {
   getProductMock.mockRejectedValue(
     Object.assign(new Error("not found"), { status: 404 }),

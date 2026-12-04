@@ -442,6 +442,11 @@ a {
     color: var(--color-faint);
     border-style: dashed;
   }
+  /* .pill comes after .warn-t and would take its colour back. */
+  .pill.warn-t {
+    color: var(--color-sun);
+    border-color: var(--color-sun-line);
+  }
 
   .cnt {
     display: inline-block;
@@ -768,6 +773,68 @@ a {
     margin-left: 8px;
     font-family: var(--font-sans);
     white-space: normal;
+  }
+  /* Versions: a header row per release line, toggles that look like text,
+     the vuln list under a version, the footnote. */
+  .vtable tr.vline td {
+    background: var(--color-raised);
+    border-top: 1px solid var(--color-border);
+    color: var(--color-muted);
+    font-size: 12.5px;
+    padding-top: 7px;
+    padding-bottom: 7px;
+  }
+  .vpills {
+    margin-left: 10px;
+    vertical-align: 1px;
+  }
+  .vtoggle {
+    cursor: pointer;
+    text-align: left;
+    border-bottom: 1px dotted var(--color-border-strong);
+  }
+  .vtoggle:hover {
+    border-bottom-color: var(--color-muted);
+  }
+  .vgap-btn {
+    width: 100%;
+    border-bottom: 0;
+    color: var(--color-muted);
+    font-size: 13px;
+  }
+  .vgap-btn:hover {
+    color: var(--color-ink);
+  }
+  .vtable tr.vgap td {
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+  .vlist {
+    display: grid;
+    gap: 6px;
+    margin: 0;
+    padding: 2px 0 4px;
+    list-style: none;
+  }
+  .vlist li {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    align-items: baseline;
+  }
+  .vlist-sum {
+    flex: 1 1 240px;
+    min-width: 0;
+    color: var(--color-ink-soft);
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+  .vfoot {
+    margin: 0;
+    padding: 10px 14px;
+    border-top: 1px solid var(--color-raised);
+    color: var(--color-muted);
+    font-size: 12.5px;
   }
   details.fold > summary {
     cursor: pointer;
