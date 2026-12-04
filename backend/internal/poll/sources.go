@@ -46,7 +46,8 @@ type Sources interface {
 	Advisories(ctx context.Context, p store.Product, comps []Target, since time.Time) (map[string][]source.Advisory, error)
 	// Releases lists the published versions of one component; nil, nil when no release source serves it.
 	Releases(ctx context.Context, p store.Product, t Target) ([]source.Release, error)
-	// Cycles lists a product's release lines; nil, nil when no cycle source serves it.
+	// Cycles lists a product's release lines; nil, nil when no cycle source serves it (stored lines stay), an empty
+	// non-nil slice when the stored lines must go (a go product whose eol slug was removed).
 	Cycles(ctx context.Context, p store.Product) ([]source.Cycle, error)
 	// BootVersions maps component name → version for one Spring Boot version.
 	BootVersions(ctx context.Context, bootVersion string, comps []Target) (map[string]string, error)
@@ -496,8 +497,12 @@ func (s *realSources) Cycles(ctx context.Context, p store.Product) ([]source.Cyc
 		name = "moodle"
 	}
 	if p.Kind == string(watch.KindGo) {
-		// The watchlist names a go product's slug; without one there is nothing to look up.
-		name, ok = p.EOL, p.EOL != ""
+		// The watchlist names a go product's slug. Without one there is nothing to look up, and lines stored under
+		// an earlier slug go: an empty slice replaces them.
+		if p.EOL == "" {
+			return []source.Cycle{}, nil
+		}
+		name, ok = p.EOL, true
 	}
 	if !ok {
 		return nil, nil

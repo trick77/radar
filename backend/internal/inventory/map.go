@@ -5,6 +5,7 @@ package inventory
 import (
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -73,8 +74,8 @@ type product struct {
 	scheme   vercmp.Scheme
 	hasSch   bool
 	self     [][2]string // ecosystem, name as the advisory names it
-	// jdkMajor is the major of a jdk product, 0 for every other kind: such a product takes only images of its major.
-	jdkMajor int
+	// majors are the majors whose images a jdk or go product takes (watch.Product.ImageMajors); nil = any major.
+	majors []int
 }
 
 // Mapper assigns observations to the products of one watchlist.
@@ -84,10 +85,7 @@ type Mapper struct{ products []product }
 func NewMapper(wl watch.Watchlist) *Mapper {
 	m := &Mapper{}
 	for _, p := range wl.Products {
-		mp := product{id: p.ID, self: store.SelfPackages(p)}
-		if p.Kind == watch.KindJDK {
-			mp.jdkMajor = p.Major
-		}
+		mp := product{id: p.ID, self: store.SelfPackages(p), majors: p.ImageMajors()}
 		for _, pat := range p.Images {
 			mp.patterns = append(mp.patterns, strings.Split(pat, "/"))
 		}
@@ -100,8 +98,9 @@ func NewMapper(wl watch.Watchlist) *Mapper {
 }
 
 // Image assigns a container image. A bare image id takes its repository from the first parsable repo digest that
-// matches a product, and then has no tag. The first product in watchlist order with a matching pattern wins; a jdk product matches only
-// when the image's major (the tag's leading number, else the label's) is its own or unknown.
+// matches a product, and then has no tag. The first product in watchlist order with a matching pattern wins; a jdk or
+// go product matches only when the image's major (the tag's leading number, else the label's) is one of its own or
+// unknown.
 func (m *Mapper) Image(image string, repoDigests []string, label string) Assignment {
 	a, _ := m.ImageDigest(image, repoDigests, label)
 	return a
@@ -132,7 +131,7 @@ func (m *Mapper) assign(ref Ref, label string) Assignment {
 	repo := strings.Split(ref.Repository(), "/")
 	major, hasMajor := leadingMajor(ref.Tag, label)
 	for _, p := range m.products {
-		if p.jdkMajor > 0 && hasMajor && major != p.jdkMajor {
+		if p.majors != nil && hasMajor && !slices.Contains(p.majors, major) {
 			continue
 		}
 		for _, pat := range p.patterns {
@@ -176,6 +175,9 @@ func (m *Mapper) Package(ecosystem, name, version string) Assignment {
 	pypi := strings.EqualFold(ecosystem, "PyPI")
 	if pypi {
 		name = pep503(name)
+	}
+	if strings.EqualFold(ecosystem, "Go") {
+		version = watch.TrimGoVersionPrefix(version) // releases are stored without the "v"
 	}
 	for _, p := range m.products {
 		for _, sp := range p.self {

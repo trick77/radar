@@ -39,6 +39,28 @@ func TestReleases(t *testing.T) {
 	}
 }
 
+func TestPutReleasesKeepsAStoredDate(t *testing.T) {
+	s := open(t)
+	ctx := t.Context()
+	addProduct(t, s, "p")
+	t1, t2 := t0.Add(time.Hour), t0.Add(2*time.Hour)
+	if _, err := s.PutReleases(ctx, "p", "core", []source.Release{{Version: "1.0", Published: t0}}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PutReleases(ctx, "p", "core", []source.Release{{Version: "1.0"}}, t1); err != nil {
+		t.Fatal(err)
+	}
+	if rs, err := s.Releases(ctx, "p", "core"); err != nil || len(rs) != 1 || !rs[0].Published.Equal(t0) {
+		t.Fatalf("after an unknown date: %+v, %v; want published %v kept", rs, err, t0)
+	}
+	if _, err := s.PutReleases(ctx, "p", "core", []source.Release{{Version: "1.0", Published: t2}}, t2); err != nil {
+		t.Fatal(err)
+	}
+	if rs, err := s.Releases(ctx, "p", "core"); err != nil || len(rs) != 1 || !rs[0].Published.Equal(t2) {
+		t.Fatalf("after a new date: %+v, %v; want published %v", rs, err, t2)
+	}
+}
+
 func TestCycles(t *testing.T) {
 	s := open(t)
 	ctx := t.Context()

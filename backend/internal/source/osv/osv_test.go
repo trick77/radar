@@ -169,6 +169,34 @@ func TestConvertGo(t *testing.T) {
 	}
 }
 
+func TestConvertGoIncompatible(t *testing.T) {
+	docker := source.PackageRef{Ecosystem: "Go", Name: "github.com/docker/docker"}
+	raw := `{"id":"GO-2024-3005","affected":[{"package":{"name":"github.com/docker/docker","ecosystem":"Go"},
+	 "ranges":[{"type":"SEMVER","events":[{"introduced":"19.03.0+incompatible"},{"fixed":"25.0.6+incompatible"}]}],
+	 "versions":["25.0.5+incompatible"]}]}`
+	a, ok, err := Convert(json.RawMessage(raw), docker)
+	if err != nil || !ok {
+		t.Fatalf("Convert: ok=%v err=%v", ok, err)
+	}
+	if want := []vercmp.Range{{Introduced: "19.03.0", Fixed: "25.0.6"}}; !slices.Equal(a.Affected[0].Ranges, want) {
+		t.Errorf("ranges = %v", a.Affected[0].Ranges)
+	}
+	if !slices.Equal(a.Affected[0].Versions, []string{"25.0.5"}) {
+		t.Errorf("versions = %v", a.Affected[0].Versions)
+	}
+	if v, fixed := source.Match(a, docker, "25.0.5"); v != source.AffectedYes || fixed != "25.0.6" {
+		t.Errorf("25.0.5 = %v %q", v, fixed)
+	}
+	if v, _ := source.Match(a, docker, "25.0.6"); v != source.NotAffected {
+		t.Errorf("25.0.6 = %v", v)
+	}
+	// Other ecosystems keep the text as published.
+	pypi := strings.ReplaceAll(strings.ReplaceAll(raw, `"Go"`, `"PyPI"`), "github.com/docker/docker", "litellm")
+	if a, _, _ := Convert(json.RawMessage(pypi), litellm); a.Affected[0].Ranges[0].Fixed != "25.0.6+incompatible" {
+		t.Errorf("pypi ranges = %v", a.Affected[0].Ranges)
+	}
+}
+
 func TestConvertMoodle(t *testing.T) {
 	raw := findVuln(t, "osv-query-moodle.json", "GHSA-cg8j-5cr2-568q")
 	a, ok, err := Convert(raw, moodle)
