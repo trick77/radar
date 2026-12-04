@@ -8,6 +8,9 @@ import { overview } from "./test/fixtures";
 vi.mock("./api/client", () => ({
   getOverview: vi.fn(),
   getFindings: vi.fn(),
+  getProduct: vi.fn(() => new Promise(() => {})),
+  getVuln: vi.fn(() => new Promise(() => {})),
+  getMute: vi.fn(() => new Promise(() => {})),
   subscribe: vi.fn(() => () => {}),
 }));
 
@@ -46,7 +49,9 @@ test("routes to each page", async () => {
   ).toBeInTheDocument();
 
   act(() => navigate("/m/tok"));
-  expect(screen.getByRole("heading", { name: "tok" })).toBeInTheDocument();
+  expect(
+    screen.getByRole("heading", { name: "Mute a finding" }),
+  ).toBeInTheDocument();
 
   act(() => navigate("/nope"));
   expect(

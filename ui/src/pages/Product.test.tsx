@@ -1,0 +1,248 @@
+import { fireEvent, render, screen, within } from "@testing-library/react";
+
+import { getProduct } from "../api/client";
+import type { ProductDetail } from "../api/types";
+import { finding, hoursAgo, product, running } from "../test/fixtures";
+import { ProductPage } from "./Product";
+
+vi.mock("../api/client", () => ({
+  getProduct: vi.fn(),
+  subscribe: vi.fn(() => () => {}),
+}));
+
+const getProductMock = vi.mocked(getProduct);
+const ensp = String.fromCharCode(0x2002);
+
+function detail(over: Partial<ProductDetail> = {}): ProductDetail {
+  return {
+    product: product({
+      id: "spring-boot",
+      name: "Spring Boot",
+      kind: "maven-boot",
+      note: "the API",
+      running: [
+        running({
+          version: "3.4.0",
+          line: "3.4",
+          support: "eol",
+          eol: "2025-12-31T00:00:00Z",
+          latestInLine: "3.4.13",
+          latest: "4.2.0",
+          behind: true,
+        }),
+      ],
+      counts: { now: 1, soon: 0, watch: 2 },
+    }),
+    components: [
+      {
+        name: "spring-boot",
+        role: "self",
+        packages: ["org.springframework.boot:spring-boot"],
+        versions: [{ running: "3.4.0", version: "3.4.0" }],
+        counts: { now: 0, soon: 0, watch: 1 },
+      },
+      {
+        name: "tomcat",
+        role: "managed",
+        packages: ["org.apache.tomcat.embed:tomcat-embed-core"],
+        versions: [{ running: "3.4.0", version: "10.1.33" }],
+        counts: { now: 1, soon: 0, watch: 1 },
+      },
+    ],
+    lines: [
+      {
+        line: "3.4",
+        latest: "3.4.13",
+        eol: "2025-12-31T00:00:00Z",
+        support: "eol",
+        lts: false,
+        running: true,
+      },
+      {
+        line: "3.10",
+        latest: "3.10.1",
+        eol: "2027-12-31T00:00:00Z",
+        support: "supported",
+        lts: true,
+        running: false,
+      },
+      {
+        line: "3.3",
+        latest: "3.3.13",
+        eol: "2025-06-30T00:00:00Z",
+        support: "eol",
+        lts: false,
+        running: false,
+      },
+    ],
+    findings: [
+      finding({
+        id: 7,
+        vulnId: "CVE-2025-24813",
+        summary: "Partial PUT",
+        productId: "spring-boot",
+        productName: "Spring Boot",
+        component: "tomcat",
+        version: "10.1.33",
+        running: "3.4.0",
+        fixedIn: "10.1.35",
+      }),
+    ],
+    resolved: [
+      finding({
+        id: 8,
+        vulnId: "CVE-2024-1",
+        summary: "Old one",
+        productId: "spring-boot",
+        resolvedAt: hoursAgo(5),
+      }),
+    ],
+    trend: [{ week: "2026-11-30", now: 1, soon: 0, watch: 2 }],
+    ...over,
+  };
+}
+
+afterEach(() => {
+  getProductMock.mockReset();
+  window.history.replaceState(null, "", "/");
+});
+
+test("header, running, lines, components, findings", async () => {
+  getProductMock.mockResolvedValue(detail());
+  render(<ProductPage id="spring-boot" />);
+  expect(
+    screen.getByRole("heading", { name: "spring-boot" }),
+  ).toBeInTheDocument();
+
+  expect(
+    await screen.findByRole("heading", { name: "Spring Boot" }),
+  ).toBeInTheDocument();
+  expect(getProductMock).toHaveBeenCalledWith("spring-boot");
+  expect(document.title).toBe(`Radar${ensp}·${ensp}Spring Boot`);
+  expect(screen.getByText("the API")).toBeInTheDocument();
+  expect(screen.getAllByText("Patch now").length).toBeGreaterThan(0);
+  expect(document.querySelector(".phead-side")).toHaveTextContent("2watch");
+
+  // Running: support, latest in line, latest, the hint.
+  expect(screen.getByText("update available")).toBeInTheDocument();
+  expect(screen.getAllByText("4.2.0")).toHaveLength(1);
+  expect(screen.getByText("line 3.4 · 1 host")).toBeInTheDocument();
+
+  // Lines: newest first, the one in use marked, LTS as a word.
+  const lineCells = screen
+    .getAllByRole("row")
+    .map((r) => r.querySelector(".cell-head .ver")?.textContent)
+    .filter((t) => t && /^\d+\.\d+$/.test(t));
+  expect(lineCells).toEqual(["3.10", "3.4", "3.3"]);
+  expect(screen.getByText("in use: 3.4.0")).toBeInTheDocument();
+  expect(screen.getByText("LTS", { selector: ".pill" })).toBeInTheDocument();
+  expect(screen.getByText("end of life since 30.06.2025")).toHaveClass(
+    "text-muted",
+  );
+
+  // Components: role in words, the managed version.
+  expect(screen.getByText("managed dependency")).toBeInTheDocument();
+  expect(screen.getByText("the product itself")).toBeInTheDocument();
+  expect(screen.getByText("10.1.33")).toBeInTheDocument();
+
+  // Open findings without the product column.
+  const link = screen.getByRole("link", { name: "Partial PUT" });
+  expect(link).toHaveAttribute("href", "/v/CVE-2025-24813");
+  expect(screen.getByText(/tomcat 10\.1\.33 in 3\.4\.0/)).toBeInTheDocument();
+  expect(screen.getByText("against 3.4.0")).toBeInTheDocument();
+
+  // Recently resolved is collapsed.
+  const fold = screen.getByText("Recently resolved").closest("details")!;
+  expect(fold).not.toHaveAttribute("open");
+  fireEvent.click(within(fold).getByText("Recently resolved"));
+  expect(within(fold).getByText("resolved")).toBeInTheDocument();
+});
+
+test("one component, several running versions, nothing open", async () => {
+  const d = detail({
+    components: [
+      {
+        name: "php",
+        role: "self",
+        packages: [],
+        versions: [
+          { running: "8.3.30", version: "8.3.30" },
+          { running: "8.4.1", version: "8.4.1" },
+        ],
+        counts: { now: 0, soon: 0, watch: 0 },
+      },
+    ],
+    findings: [],
+    resolved: [],
+    lines: [],
+  });
+  d.product = product({
+    running: [
+      running(),
+      running({
+        version: "8.4.1",
+        line: "8.4",
+        hosts: 3,
+        behind: false,
+        latestInLine: "",
+      }),
+    ],
+    level: "clear",
+    note: "",
+    baselined: false,
+  });
+  getProductMock.mockResolvedValue(d);
+  render(<ProductPage id="php" />);
+  expect(await screen.findByText("first scan running")).toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: /Components/ })).toBeNull();
+  expect(screen.getByText("up to date")).toBeInTheDocument();
+  expect(screen.getByText(/3 hosts/)).toBeInTheDocument();
+  expect(screen.getByText("against 8.3.30, 8.4.1")).toBeInTheDocument();
+  expect(
+    screen.getByText("Nothing open against your versions."),
+  ).toBeInTheDocument();
+  expect(screen.getByText("No release lines known yet.")).toBeInTheDocument();
+  expect(screen.getByText("Nothing resolved yet.")).toBeInTheDocument();
+});
+
+test("several running versions in the components table", async () => {
+  const d = detail();
+  d.product.running = [
+    running({ version: "3.4.0" }),
+    running({ version: "3.5.1" }),
+  ];
+  d.components[1].versions = [
+    { running: "3.4.0", version: "10.1.33" },
+    { running: "3.5.1", version: "" },
+  ];
+  d.components[0].versions = [];
+  getProductMock.mockResolvedValue(d);
+  render(<ProductPage id="spring-boot" />);
+  expect(await screen.findByText("in 3.5.1")).toBeInTheDocument();
+  expect(screen.getByText("in 3.4.0")).toBeInTheDocument();
+});
+
+test("an unknown product shows Not found", async () => {
+  getProductMock.mockRejectedValue(
+    Object.assign(new Error("not found"), { status: 404 }),
+  );
+  render(<ProductPage id="nope" />);
+  expect(
+    await screen.findByRole("heading", { name: "Not found" }),
+  ).toBeInTheDocument();
+  expect(document.title).toBe(`Radar${ensp}·${ensp}Not found`);
+  expect(
+    screen.getByRole("link", { name: "Back to the overview" }),
+  ).toBeInTheDocument();
+});
+
+test("a failed load offers a retry", async () => {
+  getProductMock.mockRejectedValue(new Error("offline"));
+  render(<ProductPage id="php" />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("offline");
+  getProductMock.mockResolvedValue(detail());
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(
+    await screen.findByRole("heading", { name: "Spring Boot" }),
+  ).toBeInTheDocument();
+});

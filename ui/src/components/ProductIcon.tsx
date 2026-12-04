@@ -35,7 +35,7 @@ export function ProductIcon({
   size = "md",
 }: {
   product: IconProduct;
-  size?: "sm" | "md";
+  size?: "sm" | "md" | "lg";
 }) {
   const src = iconFor(product);
   const cls = `ico ico-${size}`;

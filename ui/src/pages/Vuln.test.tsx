@@ -1,0 +1,288 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+
+import { getVuln } from "../api/client";
+import type { VulnDetail } from "../api/types";
+import { finding, hoursAgo } from "../test/fixtures";
+import { byPackage, fixFor, runningFor, verdictText, VulnPage } from "./Vuln";
+
+vi.mock("../api/client", () => ({
+  getVuln: vi.fn(),
+  subscribe: vi.fn(() => () => {}),
+}));
+
+const getVulnMock = vi.mocked(getVuln);
+const ensp = String.fromCharCode(0x2002);
+
+function java(): VulnDetail {
+  return {
+    id: "CVE-2026-114938",
+    aliases: ["GHSA-6g7j-4xh3-xq2q"],
+    summary: "Java4Shell: remote code execution in Base64 decoding",
+    details: "Line one.\n<b>not html</b>",
+    published: "2026-11-17T00:00:00Z",
+    modified: null,
+    cwes: ["CWE-122"],
+    vector: "",
+    signals: {
+      severity: "high",
+      cvss: 8.1,
+      kev: true,
+      kevAdded: "2026-11-20T00:00:00Z",
+      epss: 0.72539,
+      exploit: true,
+      redhat: "critical",
+    },
+    level: "now",
+    triggers: ["kev", "critical"],
+    plain: {
+      text: "A memory bug in the decoder.",
+      model: "small-model",
+      at: "2026-11-18T10:00:00Z",
+    },
+    needs: {
+      text: "No login.",
+      model: "small-model",
+      at: "2026-11-18T10:00:00Z",
+    },
+    records: [
+      {
+        source: "openjdk",
+        sourceId: "CVE-2026-114938",
+        url: "https://openjdk.org/groups/vulnerability/advisories/2026-11-17",
+        severity: "high",
+        cvss: 8.1,
+        vector: "",
+        published: "2026-11-17T00:00:00Z",
+        modified: null,
+        withdrawn: false,
+        affected: [
+          {
+            ecosystem: "JDK",
+            package: "temurin-21",
+            ranges: [{ introduced: "21", fixed: "", lastAffected: "21.0.13" }],
+            versions: [],
+          },
+          {
+            ecosystem: "JDK",
+            package: "temurin-25",
+            ranges: [{ introduced: "25", fixed: "", lastAffected: "25.0.5" }],
+            versions: [],
+          },
+        ],
+      },
+      {
+        source: "evil",
+        sourceId: "X-1",
+        url: "javascript:alert(1)",
+        severity: "none",
+        cvss: null,
+        vector: "",
+        published: null,
+        modified: "2026-11-19T00:00:00Z",
+        withdrawn: true,
+        affected: [],
+      },
+    ],
+    findings: [
+      finding({
+        id: 141,
+        vulnId: "CVE-2026-114938",
+        productId: "java",
+        productName: "Java 25",
+        component: "java",
+        version: "25.0.4",
+        running: "25.0.4",
+        fixedIn: "25.0.5.1",
+      }),
+      finding({
+        id: 142,
+        productId: "java",
+        productName: "Java 25",
+        component: "java",
+        version: "25.0.1",
+        running: "25.0.1",
+        fixedIn: "25.0.2",
+        verdict: "unknown",
+        muted: true,
+        resolvedAt: hoursAgo(10),
+      }),
+    ],
+    timeline: [
+      { at: "2026-11-17T00:00:00Z", kind: "published", text: "Published" },
+    ],
+  };
+}
+
+afterEach(() => {
+  getVulnMock.mockReset();
+  window.history.replaceState(null, "", "/");
+});
+
+test("verdictText and fixFor", () => {
+  expect(verdictText("now", ["kev", "critical"], 1)).toBe(
+    "Patch now: exploited in the wild, critical severity",
+  );
+  expect(verdictText("watch", [], 2)).toBe("Watch: no urgent signal");
+  expect(verdictText("soon", ["odd"], 1)).toBe("Patch soon: odd");
+  expect(verdictText("clear", [], 0)).toBe("Nothing running is affected");
+  expect(verdictText("now", ["kev"], 0)).toBe("Nothing running is affected");
+
+  const open = finding({ fixedIn: "2.0" });
+  const done = finding({ fixedIn: "1.0", resolvedAt: hoursAgo(1) });
+  expect(fixFor([open, done])).toBe("2.0");
+  expect(fixFor([done])).toBe("1.0");
+  expect(fixFor([])).toBe("");
+});
+
+test("byPackage merges and runningFor ties versions to packages", () => {
+  const pkgs = byPackage([
+    {
+      ecosystem: "Maven",
+      package: "org.apache.tomcat.embed:tomcat-embed-core",
+      ranges: [{ introduced: "10.1.0", fixed: "10.1.35", lastAffected: "" }],
+      versions: [],
+    },
+    {
+      ecosystem: "Maven",
+      package: "org.apache.tomcat.embed:tomcat-embed-core",
+      ranges: [{ introduced: "9.0.0", fixed: "9.0.99", lastAffected: "" }],
+      versions: ["9.0.1"],
+    },
+    {
+      ecosystem: "Maven",
+      package: "io.netty:netty-common",
+      ranges: [{ introduced: "10.0.0", fixed: "11", lastAffected: "" }],
+      versions: [],
+    },
+  ]);
+  expect(pkgs).toHaveLength(2);
+  expect(pkgs[0].ranges).toHaveLength(2);
+  expect(pkgs[0].versions).toEqual(["9.0.1"]);
+  const tomcat = finding({ component: "tomcat", version: "10.1.33" });
+  expect(runningFor(pkgs, [tomcat])).toEqual([["10.1.33"], []]);
+  // No package carries the component's name: placed by range.
+  const jdk = finding({ component: "java", version: "10.5" });
+  expect(runningFor(pkgs, [jdk])).toEqual([[], ["10.5"]]);
+});
+
+test("renders the vulnerability page", async () => {
+  getVulnMock.mockResolvedValue(java());
+  render(<VulnPage id="CVE-2026-114938" />);
+  expect(
+    screen.getByRole("heading", { name: "CVE-2026-114938" }),
+  ).toBeInTheDocument();
+
+  expect(
+    await screen.findByRole("heading", {
+      name: "Java4Shell: remote code execution in Base64 decoding",
+    }),
+  ).toBeInTheDocument();
+  expect(document.title).toBe(`Radar${ensp}·${ensp}CVE-2026-114938`);
+  expect(screen.getByText("GHSA-6g7j-4xh3-xq2q")).toBeInTheDocument();
+  expect(
+    screen.getByText("Patch now: exploited in the wild, critical severity"),
+  ).toBeInTheDocument();
+  expect(screen.getByText("Java 25 25.0.4 is affected")).toBeInTheDocument();
+  expect(screen.getByText("upgrade to 25.0.5.1")).toBeInTheDocument();
+
+  // Signal tiles.
+  expect(screen.getByText("8.1 high")).toBeInTheDocument();
+  expect(screen.getByText("Red Hat rates it critical")).toBeInTheDocument();
+  expect(screen.getByText("in CISA KEV since 20.11.2026")).toBeInTheDocument();
+  expect(screen.getByText("yes")).toBeInTheDocument();
+  // The matcher compares against whitespace-collapsed text.
+  expect(screen.getByText("72.5 %")).toBeInTheDocument();
+  expect(screen.getAllByText("25.0.5.1").length).toBeGreaterThan(0);
+
+  // Generated texts and the advisory text as plain text.
+  expect(screen.getByText("A memory bug in the decoder.")).toBeInTheDocument();
+  expect(
+    screen.getAllByText(/Summarised by small-model, 18\.11\.2026/),
+  ).toHaveLength(2);
+  expect(screen.getByText(/<b>not html<\/b>/)).toBeInTheDocument();
+  expect(document.querySelector(".details b")).toBeNull();
+
+  // Affects you.
+  expect(screen.getAllByRole("link", { name: "Java 25" })[0]).toHaveAttribute(
+    "href",
+    "/p/java",
+  );
+  expect(screen.getByText(/^resolved /)).toBeInTheDocument();
+  expect(screen.getByText(", muted")).toBeInTheDocument();
+
+  // Affected versions: the running version marked on temurin-25 only.
+  expect(screen.getByText("your 25.0.4 is affected")).toBeInTheDocument();
+  expect(document.querySelectorAll(".bar")).toHaveLength(2);
+
+  // Sources: external links only for web addresses.
+  const ext = screen.getByRole("link", { name: "CVE-2026-114938" });
+  expect(ext).toHaveAttribute("target", "_blank");
+  expect(ext).toHaveAttribute("rel", "noreferrer noopener");
+  expect(screen.queryByRole("link", { name: "X-1" })).toBeNull();
+  expect(screen.getAllByText("withdrawn").length).toBeGreaterThan(0);
+
+  // Timeline.
+  expect(screen.getAllByText("Published").length).toBeGreaterThan(0);
+
+  fireEvent.click(screen.getByText("25.0.4", { selector: ".ver div" }));
+  expect(window.location.pathname).toBe("/p/java");
+});
+
+test("nothing affected, no generated text, long summary", async () => {
+  const v = java();
+  v.findings = [];
+  v.level = "clear";
+  v.triggers = [];
+  v.plain = null;
+  v.needs = null;
+  v.details = v.summary = "word ".repeat(50).trim();
+  v.records = [];
+  v.timeline = [];
+  v.signals = {
+    severity: "none",
+    cvss: null,
+    kev: false,
+    kevAdded: null,
+    epss: null,
+    exploit: false,
+    redhat: "none",
+  };
+  getVulnMock.mockResolvedValue(v);
+  render(<VulnPage id="CVE-2026-114938" />);
+  expect(
+    await screen.findByText("Nothing running is affected"),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("heading", { name: "CVE-2026-114938", level: 1 }),
+  ).toBeInTheDocument();
+  expect(screen.queryByText("In plain words")).toBeNull();
+  expect(screen.queryByText("What an attacker needs")).toBeNull();
+  expect(screen.queryByText(/Advisory text/)).toBeNull();
+  expect(screen.getByText("unknown")).toBeInTheDocument();
+  expect(screen.getByText("no CVSS score")).toBeInTheDocument();
+  expect(screen.getByText("not listed")).toBeInTheDocument();
+  expect(screen.getByText("no fix yet")).toBeInTheDocument();
+  expect(screen.getByText("no score yet")).toBeInTheDocument();
+  expect(screen.getByText("Nothing you run is affected.")).toBeInTheDocument();
+  expect(
+    screen.getByText("No source lists affected versions."),
+  ).toBeInTheDocument();
+  expect(screen.getByText("No source record yet.")).toBeInTheDocument();
+  expect(screen.getByText("No events yet.")).toBeInTheDocument();
+});
+
+test("an unknown vuln shows Not found, other errors a retry", async () => {
+  getVulnMock.mockRejectedValue(
+    Object.assign(new Error("not found"), { status: 404 }),
+  );
+  const { unmount } = render(<VulnPage id="CVE-0" />);
+  expect(
+    await screen.findByRole("heading", { name: "Not found" }),
+  ).toBeInTheDocument();
+  expect(document.title).toBe(`Radar${ensp}·${ensp}Not found`);
+  unmount();
+
+  getVulnMock.mockRejectedValue(new Error("offline"));
+  render(<VulnPage id="CVE-0" />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("offline");
+});
