@@ -59,10 +59,26 @@ function Meta({ d }: { d: HostDetail }) {
   );
 }
 
+// sourceHint names where a version came from when it is not the image tag.
+const sourceHint: Partial<
+  Record<NonNullable<HostImageRow["versionSource"]>, string>
+> = {
+  label: "from label",
+  env: "from variable",
+  digest: "from digest",
+};
+
 function ImageVersion({ im }: { im: HostImageRow }) {
   switch (im.status) {
-    case "assigned":
-      return <span className="ver">{im.version}</span>;
+    case "assigned": {
+      const hint = sourceHint[im.versionSource ?? ""];
+      return (
+        <>
+          <span className="ver">{im.version}</span>
+          {hint && <span className="l2 whitespace-nowrap">{hint}</span>}
+        </>
+      );
+    }
     case "version-unknown":
       return <span className="warn-t whitespace-nowrap">version unknown</span>;
     default:

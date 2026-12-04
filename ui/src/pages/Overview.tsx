@@ -132,7 +132,7 @@ function ProductRowView({ p }: { p: ProductRow }) {
           <span className="text-faint">{"—"}</span>
         </Cell>
       )}
-      <Cell label="Newest finding" className="cell-wide">
+      <Cell label="Most urgent finding" className="cell-wide">
         {p.newest ? (
           <>
             <Link
@@ -171,7 +171,7 @@ function Products({ data }: { data: OverviewData | undefined }) {
                 {levelLabel[lv]}
               </th>
             ))}
-            <th>Newest finding</th>
+            <th>Most urgent finding</th>
           </tr>
         </thead>
         <tbody>

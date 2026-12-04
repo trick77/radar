@@ -30,10 +30,20 @@ test("tiles link to the filtered findings", () => {
   expect(document.title).toBe("Radar");
 });
 
-test("product row: versions, support, counts, newest finding", () => {
+test("product row: versions, support, counts, most urgent finding", () => {
   render(<OverviewPage state={state()} />);
+  // The column shows the most urgent open finding, not the newest.
+  expect(
+    screen.getByRole("columnheader", { name: "Most urgent finding" }),
+  ).toBeInTheDocument();
+  expect(screen.queryByText(/Newest finding/i)).toBeNull();
   const row = screen.getAllByRole("link", { name: "PHP" })[0].closest("tr")!;
   const r = within(row);
+  expect(
+    r
+      .getByRole("link", { name: "Memory corruption in stream filters" })
+      .closest("td"),
+  ).toHaveAttribute("data-label", "Most urgent finding");
   expect(r.getByText("8.3.30")).toBeInTheDocument();
   expect(r.getByText("supported until 31.12.2027")).toBeInTheDocument();
   expect(r.getByText("update available")).toBeInTheDocument();

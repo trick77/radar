@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 
 import { getHost } from "../api/client";
-import type { HostDetail } from "../api/types";
+import type { HostDetail, HostImageRow } from "../api/types";
 import { host, hostImage } from "../test/fixtures";
 import { HostPage } from "./Host";
 
@@ -89,6 +89,41 @@ test("header, meta and the three image statuses", async () => {
   expect(n.getByText("podman")).toBeInTheDocument();
 
   expect(screen.queryByRole("heading", { name: /Packages/ })).toBeNull();
+});
+
+test("a version not from the tag says where it came from", async () => {
+  const img = (
+    container: string,
+    versionSource: HostImageRow["versionSource"],
+  ) =>
+    hostImage({
+      container,
+      image: `ghcr.io/x/${container}:latest`,
+      version: "1.2.3",
+      versionSource,
+    });
+  getHostMock.mockResolvedValue(
+    detail({
+      images: [
+        img("by-tag", "tag"),
+        img("by-label", "label"),
+        img("by-env", "env"),
+        img("by-digest", "digest"),
+        img("by-none", ""),
+      ],
+    }),
+  );
+  render(<HostPage id="web1" />);
+  await screen.findByText("by-tag");
+  const row = (c: string) => within(rowOf(`ghcr.io/x/${c}:latest`));
+  expect(row("by-tag").queryByText(/^from /)).toBeNull();
+  expect(row("by-none").queryByText(/^from /)).toBeNull();
+  expect(row("by-label").getByText("from label")).toHaveClass("l2");
+  expect(row("by-env").getByText("from variable")).toHaveClass("l2");
+  expect(row("by-digest").getByText("from digest")).toHaveClass("l2");
+  for (const c of ["by-tag", "by-label", "by-env", "by-digest", "by-none"]) {
+    expect(row(c).getByText("1.2.3")).toHaveClass("ver");
+  }
 });
 
 test("a collection error and the packages section", async () => {
