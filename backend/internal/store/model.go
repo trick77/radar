@@ -215,7 +215,8 @@ type Alert struct {
 	FindingID int64
 	ProductID string
 	// Dedup keeps an alert from being queued twice: "f<finding id>:<trigger>", "baseline:<product>:<baseline_at
-	// unix>", "component:<product>:<component>:<baseline_at unix>".
+	// unix>", "component:<product>:<component>:<baseline_at unix>". "digest:<iso week>" rows from before migration 0005
+	// may remain as history (sent or given up); no current code writes them.
 	Dedup     string
 	Level     string
 	Title     string
