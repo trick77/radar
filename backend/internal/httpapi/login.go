@@ -120,13 +120,13 @@ func (h *loginHandler) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slog.Info("login: oidc sign-in", "user", claims.Username(), "subject", claims.Subject)
-	http.Redirect(w, r, takeNext(w, r), http.StatusSeeOther)
+	http.Redirect(w, r, takeNext(w, r), http.StatusSeeOther) //nolint:gosec // G710: takeNext returns only safeNext-checked local paths
 }
 
 func (h *loginHandler) form(w http.ResponseWriter, r *http.Request) {
 	// An already valid session has no business seeing the form again.
 	if validSession(h.sessions, r) {
-		http.Redirect(w, r, takeNext(w, r), http.StatusSeeOther)
+		http.Redirect(w, r, takeNext(w, r), http.StatusSeeOther) //nolint:gosec // G710: takeNext returns only safeNext-checked local paths
 		return
 	}
 	h.render(w, r, http.StatusOK, map[string]any{"Title": "Sign in", "OIDC": h.provider() != nil})
@@ -157,7 +157,7 @@ func (h *loginHandler) submit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slog.Info("login: admin token sign-in", "remote", remote)
-	http.Redirect(w, r, takeNext(w, r), http.StatusSeeOther)
+	http.Redirect(w, r, takeNext(w, r), http.StatusSeeOther) //nolint:gosec // G710: takeNext returns only safeNext-checked local paths
 }
 
 func (h *loginHandler) logout(w http.ResponseWriter, r *http.Request) {
