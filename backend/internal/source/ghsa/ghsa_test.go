@@ -534,8 +534,8 @@ func TestTraefikModuleMajors(t *testing.T) {
 	if a, err = convert(json.RawMessage(v1), v3); err != nil {
 		t.Fatal(err)
 	}
-	if len(a.Affected) != 0 {
-		t.Errorf("v1-only advisory for v3 = %+v, want no affected entry", a.Affected)
+	if len(a.Affected) != 0 || !slices.Equal(a.Complete, []source.PackageRef{v3}) {
+		t.Errorf("v1-only advisory for v3 = %+v complete %+v, want no affected entry, complete for v3", a.Affected, a.Complete)
 	}
 	match(t, a, v3, "3.6.5", source.NotAffected, "")
 

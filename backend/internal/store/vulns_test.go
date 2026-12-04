@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -440,5 +441,68 @@ func TestUpsertAdvisory_affectedMergesAcrossAsks(t *testing.T) {
 	upsert(t, s, gone, t0.Add(2*time.Hour))
 	if recs, _ := s.Records(ctx, id); len(recs[0].Affected) != 1 || len(recs[0].Affected[0].Versions) != 1 {
 		t.Errorf("withdrawn affected = %+v", recs[0].Affected)
+	}
+}
+
+// A package marked complete gets its stored entry replaced; other packages of the record keep theirs.
+func TestUpsertAdvisory_completeReplaces(t *testing.T) {
+	s := open(t)
+	ctx := t.Context()
+	v9 := source.PackageRef{Ecosystem: "Go", Name: "github.com/gotenberg/gotenberg/v9"}
+	v8 := source.PackageRef{Ecosystem: "Go", Name: "github.com/gotenberg/gotenberg/v8"}
+	r9 := vercmp.Range{Introduced: "9.0.0", LastAffected: "9.9.1", Fixed: "9.9.2"}
+	r8 := vercmp.Range{Introduced: "8.0.0", LastAffected: "8.40.0"}
+	r7 := vercmp.Range{Introduced: "7.0.0"}
+	ask := func(complete []source.PackageRef, aff ...source.Affected) source.Advisory {
+		return source.Advisory{Source: "ghsa", ID: "GHSA-2M5G-G83X-JQP7", Affected: aff, Complete: complete}
+	}
+	affected := func(id string) []source.Affected {
+		t.Helper()
+		recs, err := s.Records(ctx, id)
+		if err != nil || len(recs) != 1 {
+			t.Fatalf("records = %+v, %v", recs, err)
+		}
+		return recs[0].Affected
+	}
+	// As stored before: all three majors merged under v9, and v8's own entry from its product.
+	upsert(t, s, ask(nil, source.Affected{Package: v8, Ranges: []vercmp.Range{r8}}), t0)
+	upsert(t, s, ask(nil, source.Affected{Package: v9, Ranges: []vercmp.Range{r9, r8, r7}}), t0)
+
+	id, changed := upsert(t, s, ask([]source.PackageRef{v9}, source.Affected{Package: v9, Ranges: []vercmp.Range{r9}}), t0.Add(time.Hour))
+	want := []source.Affected{{Package: v8, Ranges: []vercmp.Range{r8}}, {Package: v9, Ranges: []vercmp.Range{r9}}}
+	if got := affected(id); !changed || !reflect.DeepEqual(got, want) {
+		t.Fatalf("replaced = %+v (changed %v), want %+v", got, changed, want)
+	}
+	// The same answer again changes nothing, nor does v8's own complete answer move v9's entry.
+	if _, changed := upsert(t, s, ask([]source.PackageRef{v9}, source.Affected{Package: v9, Ranges: []vercmp.Range{r9}}), t0.Add(2*time.Hour)); changed {
+		t.Error("repeat reported changed")
+	}
+	if _, changed := upsert(t, s, ask([]source.PackageRef{v8}, source.Affected{Package: v8, Ranges: []vercmp.Range{r8}}), t0.Add(2*time.Hour)); changed {
+		t.Error("v8 repeat reported changed")
+	}
+	// A non-complete answer still merges.
+	upsert(t, s, ask(nil, source.Affected{Package: v9, Ranges: []vercmp.Range{r7}}), t0.Add(3*time.Hour))
+	if got := affected(id); len(got) != 2 || !slices.Equal(got[1].Ranges, []vercmp.Range{r9, r7}) {
+		t.Errorf("merged = %+v", got)
+	}
+	// A complete answer without an entry for v9 clears it; v8 stays.
+	if _, changed := upsert(t, s, ask([]source.PackageRef{v9}), t0.Add(4*time.Hour)); !changed {
+		t.Error("clearing reported unchanged")
+	}
+	if got, want := affected(id), []source.Affected{{Package: v8, Ranges: []vercmp.Range{r8}}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("cleared = %+v, want %+v", got, want)
+	}
+}
+
+// A complete answer without entries and without a stored record stores nothing.
+func TestUpsertAdvisory_completeEmptyNew(t *testing.T) {
+	s := open(t)
+	v3 := source.PackageRef{Ecosystem: "Go", Name: "github.com/traefik/traefik/v3"}
+	id, changed := upsert(t, s, source.Advisory{Source: "ghsa", ID: "GHSA-TR02", Complete: []source.PackageRef{v3}}, t0)
+	if id != "" || changed {
+		t.Errorf("upsert = %q %v, want nothing", id, changed)
+	}
+	if ids, err := s.VulnIDs(t.Context()); err != nil || len(ids) != 0 {
+		t.Errorf("vulns = %v, %v", ids, err)
 	}
 }

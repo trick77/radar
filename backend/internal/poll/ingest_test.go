@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/trick77/radar/internal/source"
+	"github.com/trick77/radar/internal/source/ghsa"
 	"github.com/trick77/radar/internal/source/signal"
 	"github.com/trick77/radar/internal/store"
 	"github.com/trick77/radar/internal/vercmp"
@@ -1386,5 +1387,55 @@ func TestOpenJDKFetchErrorFailsTheSource(t *testing.T) {
 	}
 	if strings.Contains(logs.String(), "skipped") {
 		t.Errorf("a fetch error was skipped as an old page:\n%s", logs.String())
+	}
+}
+
+// A repository advisory stored before other majors' entries were skipped carries the v7/v8 ranges under the v9
+// package; the next fetch replaces them, and the finding they held open resolves.
+func TestRepoAdvisoryReplacesStaleMajors(t *testing.T) {
+	gotenberg := watch.Product{ID: "gotenberg", Name: "Gotenberg", Kind: watch.KindGo,
+		Package: "github.com/gotenberg/gotenberg/v9", Repo: "gotenberg/gotenberg", Running: []string{"9.12.0"}}
+	v9 := source.PackageRef{Ecosystem: "Go", Name: "github.com/gotenberg/gotenberg/v9"}
+	e := newEnv(t, gotenberg)
+	const id = "GHSA-2M5G-G83X-JQP7"
+	// The record as the old code stored it: the id as GitHub writes it, all three majors' ranges under v9.
+	stale := source.Advisory{Source: "ghsa", ID: "GHSA-2m5g-g83x-jqp7", Summary: "chromium", Severity: source.SeverityHigh,
+		Affected: []source.Affected{{Package: v9, Ranges: []vercmp.Range{
+			{Introduced: "9.0.0", LastAffected: "9.9.1", Fixed: "9.9.2"},
+			{Introduced: "8.0.0", LastAffected: "8.40.0"},
+			{Introduced: "7.0.0"},
+		}}}}
+	e.src.add("gotenberg", SrcGHSA, stale)
+	e.scan(t)
+	if f := one(t, e.findings(t, store.FindingQuery{})); f.VulnID != id || f.Version != "9.12.0" {
+		t.Fatalf("finding = %+v", f)
+	}
+
+	body := `[{"ghsa_id":"GHSA-2m5g-g83x-jqp7","summary":"chromium","severity":"high","vulnerabilities":[
+	  {"package":{"ecosystem":"go","name":"github.com/gotenberg/gotenberg/v9"},"vulnerable_version_range":">= 9.0.0, <= 9.9.1","patched_versions":"9.9.2"},
+	  {"package":{"ecosystem":"go","name":"github.com/gotenberg/gotenberg/v8"},"vulnerable_version_range":">= 8.0.0, <= 8.40.0","patched_versions":null},
+	  {"package":{"ecosystem":"go","name":"github.com/gotenberg/gotenberg/v7"},"vulnerable_version_range":">= 7.0.0","patched_versions":null}]}]`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }))
+	t.Cleanup(srv.Close)
+	fresh, err := ghsa.Client{HTTP: source.NewClient(nil), BaseURL: srv.URL}.Repo(ctx, gotenberg.Repo, v9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.src.mu.Lock()
+	e.src.advs["gotenberg"][SrcGHSA] = fresh
+	e.src.mu.Unlock()
+	e.run(t, e.p.PassFast)
+
+	recs, err := e.st.Records(ctx, id)
+	want := []vercmp.Range{{Introduced: "9.0.0", LastAffected: "9.9.1", Fixed: "9.9.2"}}
+	if err != nil || len(recs) != 1 || len(recs[0].Affected) != 1 || !slices.Equal(recs[0].Affected[0].Ranges, want) {
+		t.Fatalf("records = %+v, %v", recs, err)
+	}
+	if open := e.findings(t, store.FindingQuery{}); len(open) != 0 {
+		t.Errorf("open findings = %+v", open)
+	}
+	resolved := e.activity(t, "finding-resolved")
+	if len(resolved) != 1 || !strings.Contains(resolved[0].Text, id+" no longer affects") {
+		t.Errorf("resolved activity = %+v", resolved)
 	}
 }
