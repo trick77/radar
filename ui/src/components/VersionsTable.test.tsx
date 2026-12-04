@@ -185,7 +185,9 @@ describe("VersionsTable", () => {
 
     const yours = screen.getByText("3.4.5").closest("tr")!;
     expect(yours).toHaveClass("row-you");
+    // No agent reports this version: the pill keeps the count, no host line.
     expect(within(yours).getByText("in use · 3 hosts")).toHaveClass("pill");
+    expect(yours.querySelector(".l2")).toBeNull();
     expect(within(yours).getByText("yours")).toBeInTheDocument();
 
     const top = screen.getByText("3.5.2").closest("tr")!;
@@ -202,6 +204,34 @@ describe("VersionsTable", () => {
       "text-muted",
     );
     expect(within(clean).getByText("1 fewer")).toBeInTheDocument();
+  });
+
+  test("a version in use names the hosts running it", () => {
+    render(
+      <VersionsTable
+        product={product()}
+        rows={rows}
+        vulns={vulns}
+        hosts={[
+          { name: "web1", version: "3.4.5", state: "ok" },
+          { name: "db1", version: "3.4.5", state: "stale" },
+          { name: "other", version: "3.5.2", state: "ok" },
+        ]}
+      />,
+    );
+    const yours = screen.getByText("3.4.5").closest("tr")!;
+    // The row counts 3 hosts, but the named ones replace the count.
+    const pill = within(yours).getByText(/^in use/);
+    expect(pill).toHaveClass("pill");
+    expect(pill).toHaveTextContent(/^in use$/);
+    const web1 = within(yours).getByRole("link", { name: "web1" });
+    expect(web1).toHaveAttribute("href", "/h/web1");
+    expect(web1.closest(".l2")).toHaveTextContent(/^web1, db1$/);
+    expect(within(yours).getByRole("link", { name: "db1" })).toHaveClass(
+      "text-faint",
+    );
+    // A version nobody runs names no host, even when one reports it.
+    expect(screen.queryByRole("link", { name: "other" })).toBeNull();
   });
 
   test("a gap opens in place and closes again", () => {

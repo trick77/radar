@@ -51,6 +51,11 @@ export function parseRoute(pathname: string, search = ""): Route {
   }
 }
 
+// hostUrl is a host's page.
+export function hostUrl(name: string): string {
+  return `/h/${encodeURIComponent(name)}`;
+}
+
 // navigate moves to an in-app URL; replace swaps the current history entry.
 export function navigate(to: string, opts: { replace?: boolean } = {}) {
   if (opts.replace) {

@@ -2,9 +2,16 @@
 // versions where something changes.
 import { useState } from "react";
 
-import type { ProductRow, Severity, VersionRow, VulnRef } from "../api/types";
+import type {
+  ProductHost,
+  ProductRow,
+  Severity,
+  VersionRow,
+  VulnRef,
+} from "../api/types";
 import { Link, sep } from "../router";
 import { Cell } from "./Cell";
+import { HostLinks } from "./HostLinks";
 import { formatDate } from "./RelTime";
 import { SeverityChip } from "./SignalChips";
 import { knownCount } from "./Upgrade";
@@ -304,6 +311,7 @@ function VersionLine({
   row,
   running,
   vulns,
+  hosts,
   none,
   open,
   onToggle,
@@ -311,12 +319,14 @@ function VersionLine({
   row: VersionRow;
   running: VersionRow[];
   vulns: Record<string, VulnRef>;
+  hosts: ProductHost[];
   none: string;
   open: boolean;
   onToggle: () => void;
 }) {
   const ids = row.affected.length + row.unknown.length;
   const cmp = row.running || compareWithRunning(row, running) !== null;
+  const on = row.running ? hosts.filter((h) => h.version === row.version) : [];
   return (
     <>
       <tr className={row.running ? "row-you" : undefined}>
@@ -325,7 +335,8 @@ function VersionLine({
           <span className="pills vpills">
             {row.running && (
               <span className="pill plain">
-                in use{row.hosts > 1 && ` · ${row.hosts} hosts`}
+                in use
+                {on.length === 0 && row.hosts > 1 && ` · ${row.hosts} hosts`}
               </span>
             )}
             {row.latestInLine && (
@@ -333,6 +344,11 @@ function VersionLine({
             )}
             {row.latest && <span className="pill plain">latest</span>}
           </span>
+          {on.length > 0 && (
+            <span className="l2">
+              <HostLinks hosts={on} />
+            </span>
+          )}
         </Cell>
         <Cell label="Released" className="ver">
           {row.published ? formatDate(row.published) : dash}
@@ -365,10 +381,12 @@ export function VersionsTable({
   product,
   rows,
   vulns,
+  hosts = [],
 }: {
   product: ProductRow;
   rows: VersionRow[];
   vulns: Record<string, VulnRef>;
+  hosts?: ProductHost[];
 }) {
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   if (!rows.some((r) => r.checked)) return null;
@@ -404,6 +422,7 @@ export function VersionsTable({
         row={r}
         running={running}
         vulns={vulns}
+        hosts={hosts}
         none={noneText(product)}
         open={open.has(key)}
         onToggle={() => toggle(key)}

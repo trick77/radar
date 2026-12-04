@@ -361,18 +361,38 @@ test("running rows link the hosts reported running them", async () => {
 
   const db1 = await screen.findByRole("link", { name: "db1" });
   expect(db1).toHaveAttribute("href", "/h/db1");
+  // A stale host steps back.
   expect(db1).toHaveClass("text-faint");
-  expect(screen.getByRole("link", { name: "h3" })).not.toHaveClass(
-    "text-faint",
-  );
-  expect(screen.getByRole("link", { name: "h5" })).toHaveClass("text-faint");
-  // Five named, the rest counted; a host on another version is not listed.
-  expect(screen.queryByRole("link", { name: "h7" })).toBeNull();
+  // A host on another version is not listed.
   expect(screen.queryByRole("link", { name: "other" })).toBeNull();
   const l2 = db1.closest(".l2")!;
   expect(l2).toHaveTextContent(
     "line 3.4 · 7 hosts · db1, h3, h4, h5, h6 +2 more",
   );
+});
+
+test("the version in use names its hosts in the Versions table", async () => {
+  getProductMock.mockResolvedValue(
+    detail({
+      versions: versionRows,
+      versionVulns,
+      hosts: [
+        { name: "web1", version: "3.4.0", state: "ok" },
+        { name: "db1", version: "3.4.0", state: "ok" },
+      ],
+    }),
+  );
+  render(<ProductPage id="spring-boot" />);
+  await screen.findByRole("heading", { name: /^Versions/ });
+  const row = screen
+    .getByText("3.4.0", { selector: ".vtable .ver" })
+    .closest("tr")!;
+  expect(within(row).getByText("in use")).toHaveClass("pill");
+  expect(within(row).getByRole("link", { name: "web1" })).toHaveAttribute(
+    "href",
+    "/h/web1",
+  );
+  expect(row.querySelector(".l2")).toHaveTextContent(/^web1, db1$/);
 });
 
 test("an unknown product shows Not found", async () => {

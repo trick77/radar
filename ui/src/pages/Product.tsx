@@ -1,7 +1,5 @@
 // A product: what runs, where each release line stands, its components, and
 // what is open against it.
-import { Fragment } from "react";
-
 import { getProduct } from "../api/client";
 import type {
   ComponentRow,
@@ -16,6 +14,7 @@ import { Cell } from "../components/Cell";
 import { Empty, SkeletonRows } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
 import { FindingsTable } from "../components/FindingsTable";
+import { HostLinks } from "../components/HostLinks";
 import { LevelBadge, levelLabel, levels } from "../components/LevelBadge";
 import { isNotFound, NotFound } from "../components/NotFound";
 import { ProductIcon } from "../components/ProductIcon";
@@ -26,7 +25,6 @@ import { compareVersions } from "../components/VersionBar";
 import { VersionsTable } from "../components/VersionsTable";
 import { useApi } from "../data";
 import { Link, sep, usePageTitle } from "../router";
-import { hostUrl } from "./Hosts";
 
 const dash = <span className="text-faint">{"—"}</span>;
 
@@ -67,36 +65,6 @@ function Known({ p, c }: { p: ProductRow; c: TargetCheck | null }) {
     <span className={`l2 whitespace-normal${k.warn ? " warn-t" : ""}`}>
       {k.text}
     </span>
-  );
-}
-
-// hostLinksMax is how many hosts a running row names before "+N more".
-const hostLinksMax = 5;
-
-// HostLinks names the hosts reported running a version; silent and dropped
-// ones step back.
-function HostLinks({ hosts }: { hosts: ProductHost[] }) {
-  const shown = hosts.slice(0, hostLinksMax);
-  const more = hosts.length - shown.length;
-  return (
-    <>
-      {shown.map((h, i) => (
-        <Fragment key={h.name}>
-          {i > 0 && ", "}
-          <Link
-            className={
-              h.state === "stale" || h.state === "dropped"
-                ? "lnk text-faint"
-                : "lnk"
-            }
-            to={hostUrl(h.name)}
-          >
-            {h.name}
-          </Link>
-        </Fragment>
-      ))}
-      {more > 0 && ` +${more} more`}
-    </>
   );
 }
 
@@ -326,6 +294,7 @@ export function ProductPage({ id }: { id: string }) {
           product={data.product}
           rows={data.versions}
           vulns={data.versionVulns}
+          hosts={data.hosts}
         />
       )}
 
