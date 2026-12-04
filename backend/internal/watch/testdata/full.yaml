@@ -21,6 +21,12 @@ products:
     package: github.com/traefik/traefik/v3
     eol: traefik
     images: ["**/traefik"]
+  - id: nginx
+    name: nginx
+    kind: github
+    repo: nginx/nginx
+    eol: nginx
+    images: ["**/nginx"]
 intervals:
   osv: 30m
   github: 1h

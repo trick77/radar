@@ -13,9 +13,9 @@ import (
 type Product struct {
 	ID   string
 	Name string
-	// Kind is the watchlist kind: pypi, maven-boot, jdk, php, packagist, wordpress or go.
+	// Kind is the watchlist kind: pypi, maven-boot, jdk, php, packagist, wordpress, go or github.
 	Kind string
-	// EOL is the endoflife.date product slug the watchlist names (kind go), empty when none is given.
+	// EOL is the endoflife.date product slug the watchlist names (kinds go and github), empty when none is given.
 	EOL string
 	// Repo is the GitHub owner/name, empty when none is given.
 	Repo string
@@ -43,7 +43,7 @@ type Component struct {
 
 // ComponentPackage is one name a component is known by in an advisory ecosystem: ("Maven",
 // "org.springframework:spring-core"), ("PyPI", "litellm"), ("JDK", "temurin-25"), ("Go",
-// "github.com/traefik/traefik/v3").
+// "github.com/traefik/traefik/v3"), ("GitHub", "sonarr/sonarr").
 //
 // Table: component_package
 type ComponentPackage struct {

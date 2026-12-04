@@ -47,7 +47,7 @@ type Sources interface {
 	// Releases lists the published versions of one component; nil, nil when no release source serves it.
 	Releases(ctx context.Context, p store.Product, t Target) ([]source.Release, error)
 	// Cycles lists a product's release lines; nil, nil when no cycle source serves it (stored lines stay), an empty
-	// non-nil slice when the stored lines must go (a go product whose eol slug was removed).
+	// non-nil slice when the stored lines must go (a go or github product whose eol slug was removed).
 	Cycles(ctx context.Context, p store.Product) ([]source.Cycle, error)
 	// BootVersions maps component name → version for one Spring Boot version.
 	BootVersions(ctx context.Context, bootVersion string, comps []Target) (map[string]string, error)
@@ -232,7 +232,7 @@ func NewSources(c *source.Client, cfg SourceConfig) Sources {
 		wpvuln:  wpvuln.Client{HTTP: c, BaseURL: cfg.WPVulnURL},
 		rel: release.Sources{Client: c, PyPIURL: cfg.PyPIURL, MavenURL: cfg.MavenURL, PHPURL: cfg.PHPURL,
 			PackagistURL: cfg.PackagistURL, WordPressURL: cfg.WordPressURL, AdoptiumURL: cfg.AdoptiumURL,
-			EOLURL: cfg.EOLURL, GoProxyURL: cfg.GoProxyURL},
+			EOLURL: cfg.EOLURL, GoProxyURL: cfg.GoProxyURL, GitHubURL: cfg.GitHubURL, GitHubToken: cfg.GitHubToken},
 		sig: signal.Feeds{HTTP: c, KEVURL: cfg.KEVURL, EPSSURL: cfg.EPSSURL, NucleiURL: cfg.NucleiURL,
 			RedHatURL: cfg.RedHatURL},
 		maven:    cfg.MavenURL,
@@ -325,6 +325,12 @@ func (s *realSources) Advisories(ctx context.Context, p store.Product, comps []T
 	switch watch.Kind(p.Kind) {
 	case watch.KindPyPI, watch.KindGo:
 		s.osvAll(ctx, c, comps)
+		if p.Repo != "" && hasSelf {
+			as, err := s.ghsa.Repo(ctx, p.Repo, selfPkg)
+			c.add(SrcGHSA, as, s.scrub(err))
+		}
+	case watch.KindGitHub:
+		// Software published only in a repo: its own advisories are the only source (no OSV ecosystem, no CPE).
 		if p.Repo != "" && hasSelf {
 			as, err := s.ghsa.Repo(ctx, p.Repo, selfPkg)
 			c.add(SrcGHSA, as, s.scrub(err))
@@ -479,6 +485,8 @@ func (s *realSources) Releases(ctx context.Context, p store.Product, t Target) (
 		rs, err = s.rel.Packagist(ctx, pkg.Name)
 	case p.Kind == string(watch.KindGo):
 		rs, err = s.rel.GoModule(ctx, pkg.Name)
+	case p.Kind == string(watch.KindGitHub):
+		rs, err = s.rel.GitHub(ctx, p.Repo)
 	case p.Kind == string(watch.KindWordPress):
 		rs, err = s.rel.WordPressCore(ctx)
 	default:
@@ -496,8 +504,8 @@ func (s *realSources) Cycles(ctx context.Context, p store.Product) ([]source.Cyc
 		s.mu.Unlock()
 		name = "moodle"
 	}
-	if p.Kind == string(watch.KindGo) {
-		// The watchlist names a go product's slug. Without one there is nothing to look up, and lines stored under
+	if p.Kind == string(watch.KindGo) || p.Kind == string(watch.KindGitHub) {
+		// The watchlist names a go or github product's slug. Without one there is nothing to look up, and lines stored under
 		// an earlier slug go: an empty slice replaces them.
 		if p.EOL == "" {
 			return []source.Cycle{}, nil

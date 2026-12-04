@@ -8,6 +8,7 @@
 #   packagist   a PHP application or library from Packagist (Composer); needs package.
 #   wordpress   WordPress core, plus the wordpress.org plugins listed under plugins.
 #   go          a Go program; needs package (its module path, with the major suffix).
+#   github      software published only in a GitHub repo; needs repo.
 #
 # running lists the versions actually in use, not the latest release: findings and alerts are matched against them.
 products:
@@ -15,12 +16,14 @@ products:
   - id: litellm
     # name: what the UI shows. Every kind.
     name: LiteLLM
-    # kind: how vulnerabilities and releases are looked up: pypi, maven-boot, jdk, php, packagist, wordpress or go.
+    # kind: how vulnerabilities and releases are looked up: pypi, maven-boot, jdk, php, packagist, wordpress, go or
+    # github.
     kind: pypi
     # package: the PyPI project (pypi), Composer vendor/name (packagist) or Go module path (go). Only those three
     # kinds, all need it.
     package: litellm
-    # repo: GitHub owner/name for release notes. Optional, every kind.
+    # repo: GitHub owner/name for release notes. Optional, every kind; github needs it (advisories and releases come
+    # from that repo).
     repo: BerriAI/litellm
     # running: the versions actually deployed, one entry per version in use. Optional, every kind.
     running: ["1.98.1"]
@@ -69,8 +72,14 @@ products:
     package: github.com/traefik/traefik/v3
     repo: traefik/traefik
     images: ["**/traefik"]
-    # eol: the product's slug on endoflife.date, for support dates. go only, optional.
+    # eol: the product's slug on endoflife.date, for support dates. go and github only, optional.
     eol: traefik
+
+  - id: sonarr
+    name: Sonarr
+    kind: github
+    repo: Sonarr/Sonarr
+    images: ["**/sonarr"]
 
 # intervals: poll interval per source as a Go duration, at least 1m. Optional.
 # intervals:

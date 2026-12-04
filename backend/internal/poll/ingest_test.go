@@ -691,6 +691,159 @@ func TestRealSourcesGoCycles(t *testing.T) {
 	}
 }
 
+// githubAdvisory is a repository security advisory with one vulnerability, shaped like GitHub's answer.
+func githubAdvisory(id, eco, name, vulnerable, patched string) string {
+	return fmt.Sprintf(`{"ghsa_id":%q,"cve_id":null,"html_url":"https://github.com/x/y/security/advisories/%s",
+	"summary":"s","description":"d","severity":"high","identifiers":[{"type":"GHSA","value":%q}],
+	"published_at":"2026-10-01T00:00:00Z","updated_at":"2026-10-02T00:00:00Z","withdrawn_at":null,
+	"vulnerabilities":[{"package":{"ecosystem":%q,"name":%q},"vulnerable_version_range":%q,"patched_versions":%q}],
+	"cvss_severities":{"cvss_v3":null},"cwe_ids":[]}`, id, id, id, eco, name, vulnerable, patched)
+}
+
+// A github product asks only the repo's advisories and releases. The advisory shapes are recorded from the live
+// API (Sonarr: empty ecosystem, four-field versions; Bazarr: "other", betas, a hand-written "v" and an operator in
+// patched_versions).
+func TestRealSourcesGitHub(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		paths []string
+	)
+	advisories := map[string]string{
+		"Sonarr/Sonarr": "[" + githubAdvisory("GHSA-sonarr-0001", "", "Sonarr", ">= 4.0, < 4.0.17.2950", "4.0.17.2950") + "," +
+			githubAdvisory("GHSA-sonarr-0002", "", "Sonarr", "< 4.0.16.2942", "4.0.16.2942") + "]",
+		"morpheus65535/bazarr": "[" + githubAdvisory("GHSA-bazarr-0001", "other", "bazarr", "<= 1.6.3-beta.10", "1.6.3-beta.11") +
+			"," + githubAdvisory("GHSA-bazarr-0002", "other", "bazarr", "<= v1.6.3-beta.24", ">= v1.6.3-beta.25") + "]",
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		switch {
+		case r.URL.Path == "/gh/repos/Sonarr/Sonarr/releases":
+			_, _ = w.Write([]byte(`[{"tag_name":"v4.0.17.2950","draft":false,"prerelease":false,` +
+				`"published_at":"2026-10-01T00:00:00Z"},{"tag_name":"v5.0.0.3041","draft":false,"prerelease":true,` +
+				`"published_at":"2026-11-01T00:00:00Z"}]`))
+		case strings.HasSuffix(r.URL.Path, "/security-advisories"):
+			repo := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/gh/repos/"), "/security-advisories")
+			body, ok := advisories[repo]
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = w.Write([]byte(body))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	s := NewSources(nil, realConfig(srv.URL))
+
+	type verdicts struct{ affected, clean []string }
+	for _, tc := range []struct {
+		repo string
+		want map[string]verdicts // by advisory id
+	}{
+		{"Sonarr/Sonarr", map[string]verdicts{
+			"GHSA-sonarr-0001": {[]string{"4.0.16.2942", "4.0.0.100"}, []string{"4.0.17.2950", "3.0.10"}},
+			"GHSA-sonarr-0002": {[]string{"4.0.15.2941", "3.0.10"}, []string{"4.0.16.2942", "4.0.17.2950"}},
+		}},
+		{"morpheus65535/bazarr", map[string]verdicts{
+			"GHSA-bazarr-0001": {[]string{"1.6.2", "1.6.3-beta.10"}, []string{"1.6.3-beta.11", "1.6.3"}},
+			"GHSA-bazarr-0002": {[]string{"1.6.2", "1.6.3-beta.24"}, []string{"1.6.3-beta.25", "1.6.3"}},
+		}},
+	} {
+		pkg := source.PackageRef{Ecosystem: "GitHub", Name: strings.ToLower(tc.repo)}
+		p := store.Product{ID: "x", Kind: string(watch.KindGitHub), Repo: tc.repo}
+		out, err := s.Advisories(ctx, p, []Target{target("x", store.RoleSelf, nil, pkg)}, time.Time{})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.repo, err)
+		}
+		if len(out) != 1 || len(out[SrcGHSA]) != 2 {
+			t.Fatalf("%s: advisories = %v, want two from ghsa alone", tc.repo, out)
+		}
+		for _, a := range out[SrcGHSA] {
+			want, ok := tc.want[a.ID]
+			if !ok {
+				t.Errorf("%s: unexpected advisory %s", tc.repo, a.ID)
+				continue
+			}
+			for _, v := range want.affected {
+				if verdict, _ := source.Match(a, pkg, v); verdict != source.AffectedYes {
+					t.Errorf("%s %s: %v, want affected", a.ID, v, verdict)
+				}
+			}
+			for _, v := range want.clean {
+				if verdict, _ := source.Match(a, pkg, v); verdict != source.NotAffected {
+					t.Errorf("%s %s: %v, want not affected", a.ID, v, verdict)
+				}
+			}
+		}
+	}
+	// Bazarr's beta.10 range is closed by its patched version.
+	bazarr := source.PackageRef{Ecosystem: "GitHub", Name: "morpheus65535/bazarr"}
+	out, _ := s.Advisories(ctx, store.Product{ID: "b", Kind: "github", Repo: "morpheus65535/bazarr"},
+		[]Target{target("b", store.RoleSelf, nil, bazarr)}, time.Time{})
+	for _, a := range out[SrcGHSA] {
+		if a.ID != "GHSA-bazarr-0001" {
+			continue
+		}
+		if v, fixed := source.Match(a, bazarr, "1.6.2"); v != source.AffectedYes || fixed != "1.6.3-beta.11" {
+			t.Errorf("bazarr 1.6.2 = %v %q, want affected, fixed in 1.6.3-beta.11", v, fixed)
+		}
+	}
+	// Since set: NVD does not serve github products.
+	if out, err := s.Advisories(ctx, store.Product{ID: "s", Kind: "github", Repo: "Sonarr/Sonarr"},
+		[]Target{target("s", store.RoleSelf, nil, source.PackageRef{Ecosystem: "GitHub", Name: "sonarr/sonarr"})},
+		time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)); err != nil || len(out) != 0 {
+		t.Errorf("nvd pass = %v, %v; want nothing", out, err)
+	}
+
+	sonarr := source.PackageRef{Ecosystem: "GitHub", Name: "sonarr/sonarr"}
+	rs, err := s.Releases(ctx, store.Product{ID: "sonarr", Kind: "github", Repo: "Sonarr/Sonarr"},
+		target("sonarr", store.RoleSelf, nil, sonarr))
+	if err != nil || len(rs) != 2 || rs[0].Version != "4.0.17.2950" || rs[1].Version != "5.0.0.3041" || !rs[1].Prerelease {
+		t.Errorf("releases = %+v, %v", rs, err)
+	}
+	if _, err := s.Releases(ctx, store.Product{ID: "gone", Kind: "github", Repo: "Sonarr/Gone"},
+		target("gone", store.RoleSelf, nil, sonarr)); err == nil || !strings.Contains(err.Error(), "Sonarr/Gone") ||
+		strings.Contains(err.Error(), "ghp_secret") {
+		t.Errorf("missing repo = %v, want an error naming the repo without the token", err)
+	}
+
+	cs, err := s.Cycles(ctx, store.Product{ID: "sonarr", Kind: "github"})
+	if err != nil || cs == nil || len(cs) != 0 {
+		t.Errorf("cycles without a slug = %#v, %v; want an empty non-nil slice", cs, err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, p := range paths {
+		if !strings.HasPrefix(p, "/gh/") {
+			t.Errorf("request to %s, want GitHub alone", p)
+		}
+	}
+}
+
+func TestRealSourcesGitHubCycles(t *testing.T) {
+	body, err := os.ReadFile(filepath.Join("..", "source", "release", "testdata", "eol-php.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/eol/api/nginx.json" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+	s := NewSources(nil, realConfig(srv.URL))
+	if cs, err := s.Cycles(ctx, store.Product{ID: "nginx", Kind: "github", Repo: "nginx/nginx", EOL: "nginx"}); err != nil ||
+		len(cs) == 0 {
+		t.Errorf("cycles = %v, %v", cs, err)
+	}
+}
+
 func TestRealSourcesFailures(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "down", http.StatusBadGateway)

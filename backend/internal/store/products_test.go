@@ -17,6 +17,8 @@ func TestSelfPackages(t *testing.T) {
 		{"pypi", watch.Product{ID: "litellm", Kind: watch.KindPyPI, Package: "litellm"}, [][2]string{{"PyPI", "litellm"}}},
 		{"go", watch.Product{ID: "traefik", Kind: watch.KindGo, Package: "github.com/traefik/traefik/v3"},
 			[][2]string{{"Go", "github.com/traefik/traefik/v3"}}},
+		{"github", watch.Product{ID: "sonarr", Kind: watch.KindGitHub, Repo: "Sonarr/Sonarr"},
+			[][2]string{{"GitHub", "sonarr/sonarr"}}},
 		{"jdk", watch.Product{ID: "java", Kind: watch.KindJDK, Major: 25, Distribution: "temurin"},
 			[][2]string{{"JDK", "temurin-25"}}},
 		{"wordpress without plugins", watch.Product{ID: "wp", Kind: watch.KindWordPress, Plugins: []string{"elementor"}},

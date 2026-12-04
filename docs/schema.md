@@ -99,7 +99,7 @@ Foreign keys:
 
 Go types:
 
-- `store.ComponentPackage` (internal/store): ComponentPackage is one name a component is known by in an advisory ecosystem: ("Maven", "org.springframework:spring-core"), ("PyPI", "litellm"), ("JDK", "temurin-25"), ("Go", "github.com/traefik/traefik/v3").
+- `store.ComponentPackage` (internal/store): ComponentPackage is one name a component is known by in an advisory ecosystem: ("Maven", "org.springframework:spring-core"), ("PyPI", "litellm"), ("JDK", "temurin-25"), ("Go", "github.com/traefik/traefik/v3"), ("GitHub", "sonarr/sonarr").
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
