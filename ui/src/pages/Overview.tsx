@@ -63,7 +63,7 @@ function Latest({ p }: { p: ProductRow }) {
     <>
       <span className="ver">{p.latest}</span>
       {p.running.length > 0 && (
-        <span className={`l2${behind ? " warn-t" : ""}`}>
+        <span className={`l2${behind ? " warn-t upd" : ""}`}>
           {behind ? "update available" : "up to date"}
         </span>
       )}

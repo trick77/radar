@@ -310,6 +310,12 @@ a {
      does not). Hover and keyboard focus bring the row back to full colour. */
   .t tr.quiet:not(:hover):not(:focus-within) td {
     color: var(--color-muted);
+    background: rgba(0, 0, 0, 0.16);
+  }
+  /* With nothing open against the version an update is not urgent; support
+     warnings in the Running cell stay sun. */
+  .t tr.quiet:not(:hover):not(:focus-within) .upd {
+    color: var(--color-muted);
   }
   .t tr.quiet:not(:hover):not(:focus-within) .ico {
     opacity: 0.55;
@@ -1227,6 +1233,14 @@ a {
   }
   .t-cards .ver {
     white-space: normal;
+  }
+  /* The card's padding sits on the row: tint the row, not the cells, so the
+     card is one block without stripes. */
+  .t-cards tr.quiet:not(:hover):not(:focus-within) {
+    background: rgba(0, 0, 0, 0.16);
+  }
+  .t-cards tr.quiet:not(:hover):not(:focus-within) td {
+    background: transparent;
   }
   .t-cards .skeleton-row td {
     display: block;
