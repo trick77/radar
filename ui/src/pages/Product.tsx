@@ -20,6 +20,7 @@ import { Count, SupportText } from "../components/Support";
 import { TrendChart } from "../components/TrendChart";
 import { knownText } from "../components/Upgrade";
 import { compareVersions } from "../components/VersionBar";
+import { VersionsTable } from "../components/VersionsTable";
 import { useApi } from "../data";
 import { Link, sep, usePageTitle } from "../router";
 
@@ -264,6 +265,14 @@ export function ProductPage({ id }: { id: string }) {
         Running <small>your versions against the releases</small>
       </h2>
       {data ? <RunningTable p={data.product} rows={running} /> : <Loading />}
+
+      {data?.product.baselined && (
+        <VersionsTable
+          product={data.product}
+          rows={data.versions}
+          vulns={data.versionVulns}
+        />
+      )}
 
       <h2 className="h2">
         Release lines <small>newest first</small>
