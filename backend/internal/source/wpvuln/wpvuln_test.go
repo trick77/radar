@@ -183,3 +183,18 @@ func TestFlexBadString(t *testing.T) {
 		t.Error("no error")
 	}
 }
+
+func TestPluginRangeGreaterThanIsExclusive(t *testing.T) {
+	op := &operator{MinVersion: "2.0", MinOperator: "gt", MaxVersion: "2.5", MaxOperator: "lt"}
+	r, ok := pluginRange(op)
+	if !ok || r != (vercmp.Range{Introduced: "2.0", IntroducedExclusive: true, Fixed: "2.5"}) {
+		t.Fatalf("gt range = %+v, %v", r, ok)
+	}
+	if in, _ := r.Contains(vercmp.Dotted, "2.0"); in {
+		t.Error("2.0 inside a gt 2.0 range")
+	}
+	op.MinOperator = "ge"
+	if r, _ := pluginRange(op); r.IntroducedExclusive {
+		t.Error("ge read as exclusive")
+	}
+}

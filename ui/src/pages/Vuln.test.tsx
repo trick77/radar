@@ -129,9 +129,46 @@ test("verdictText and fixFor", () => {
 
   const open = finding({ fixedIn: "2.0" });
   const done = finding({ fixedIn: "1.0", resolvedAt: hoursAgo(1) });
-  expect(fixFor([open, done])).toBe("2.0");
-  expect(fixFor([done])).toBe("1.0");
-  expect(fixFor([])).toBe("");
+  expect(fixFor([open, done])).toEqual({ version: "2.0", perVersion: 0 });
+  expect(fixFor([done])).toEqual({ version: "1.0", perVersion: 0 });
+  expect(fixFor([])).toEqual({ version: "", perVersion: 0 });
+});
+
+test("fixFor names one upgrade only when all open findings agree", () => {
+  const a = finding({ running: "8.1.2", fixedIn: "8.1.40" });
+  const b = finding({ running: "8.3.30", fixedIn: "8.3.31" });
+  const c = finding({ running: "8.3.29", fixedIn: "8.3.31" });
+  expect(fixFor([a, b])).toEqual({ version: "", perVersion: 2 });
+  expect(fixFor([b, c])).toEqual({ version: "8.3.31", perVersion: 0 });
+  // A resolved finding with another fix does not split the open ones.
+  const old = finding({ fixedIn: "7.0", resolvedAt: hoursAgo(1) });
+  expect(fixFor([b, c, old])).toEqual({ version: "8.3.31", perVersion: 0 });
+});
+
+test("disagreeing fixes point to the table instead of one version", async () => {
+  const v = java();
+  v.findings = [
+    v.findings[0],
+    finding({
+      id: 143,
+      productId: "java21",
+      productName: "Java 21",
+      component: "java",
+      version: "21.0.9",
+      running: "21.0.9",
+      fixedIn: "21.0.10",
+    }),
+  ];
+  getVulnMock.mockResolvedValue(v);
+  render(<VulnPage id="CVE-2026-114938" />);
+  expect(
+    await screen.findByText("see the upgrade per version below"),
+  ).toBeInTheDocument();
+  expect(screen.queryByText(/^upgrade to/)).not.toBeInTheDocument();
+  expect(screen.getByText("per version")).toBeInTheDocument();
+  expect(
+    screen.getByText("2 different upgrades, see below"),
+  ).toBeInTheDocument();
 });
 
 test("byPackage merges and runningFor ties versions to packages", () => {

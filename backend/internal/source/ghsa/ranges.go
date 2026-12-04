@@ -64,7 +64,7 @@ func parseAlternative(s string) (vercmp.Range, error) {
 			if r.Introduced != "" {
 				return vercmp.Range{}, fmt.Errorf("two lower bounds")
 			}
-			r.Introduced = v
+			r.Introduced, r.IntroducedExclusive = v, op == ">"
 		case "<":
 			if r.Fixed != "" || r.LastAffected != "" {
 				return vercmp.Range{}, fmt.Errorf("two upper bounds")

@@ -81,7 +81,7 @@ func (p *Poller) judgeAll(ctx context.Context, ps *pass) error {
 				return err
 			}
 		}
-		pending, err := p.judgeProduct(ctx, ps, idx, prod, compBase)
+		judgedNames, err := p.judgeProduct(ctx, ps, idx, prod, compBase)
 		if err != nil {
 			return err
 		}
@@ -89,13 +89,17 @@ func (p *Poller) judgeAll(ctx context.Context, ps *pass) error {
 			if !p.ready(prod.ID, prod) {
 				continue
 			}
-			if err := p.o.Store.SetBaseline(ctx, prod.ID, ps.now); err != nil {
+			// A component not judged yet stays out: once it is, its findings take the component-summary path.
+			if err := p.o.Store.SetBaselineFor(ctx, prod.ID, ps.now, judgedNames); err != nil {
 				return err
 			}
 			ps.changed = true
 			continue
 		}
-		for _, name := range pending {
+		for _, name := range judgedNames {
+			if _, ok := compBase[name]; ok {
+				continue
+			}
 			key := prod.ID + "\x00" + name
 			if p.ingestAt[key] == 0 { // judged with complete advisories for the first time now
 				p.note(key, prod)
@@ -166,13 +170,14 @@ type judged struct {
 }
 
 // judgeProduct judges every running version and component of prod: findings are saved, the open findings no longer
-// produced are resolved. compBase holds the baselined components of a baselined product (nil while the product
-// waits for its own baseline); a component missing from it was added later and is returned in pending, its findings
-// saved as baseline findings without activity, so the alerter summarises them once.
+// produced are resolved. It returns the components judged at one running version at least: a managed library the
+// BOM gave no version for, or a plugin without a stored release, is not judged yet. compBase holds the baselined
+// components of a baselined product (nil while the product waits for its own baseline); the findings of a component
+// missing from it are saved as baseline findings without activity, so the alerter summarises them once.
 // A new finding of a vuln and component whose finding at another running version is resolved in the same run (the
 // running version changed) inherits that finding's baseline, first_seen, alerts and mute, without activity.
 func (p *Poller) judgeProduct(ctx context.Context, ps *pass, idx recordIndex, prod store.Product,
-	compBase map[string]time.Time) (pending []string, err error) {
+	compBase map[string]time.Time) (judgedNames []string, err error) {
 	st := p.o.Store
 	targets, err := p.targets(ctx, prod)
 	if err != nil {
@@ -204,14 +209,12 @@ func (p *Poller) judgeProduct(ctx context.Context, ps *pass, idx recordIndex, pr
 				return nil, err
 			}
 			if pluginVer == "" {
-				continue // not judged yet: a new plugin stays pending until it is
+				continue // not judged yet: it stays out of the baseline until it is
 			}
 		}
-		quiet := compBase == nil
-		if _, ok := compBase[t.Component.Name]; compBase != nil && !ok {
-			quiet = true
-			pending = append(pending, t.Component.Name)
-		}
+		_, baselined := compBase[t.Component.Name]
+		quiet := !baselined // the product or this component waits for its baseline
+		judgedAny := false
 		for _, run := range t.Running {
 			ver, ok := compVer[[2]string{run, t.Component.Name}]
 			switch {
@@ -223,6 +226,7 @@ func (p *Poller) judgeProduct(ctx context.Context, ps *pass, idx recordIndex, pr
 			default:
 				ver = run
 			}
+			judgedAny = true
 			verdicts := judgeComponent(idx, t.Packages, ver)
 			for _, vulnID := range slices.Sorted(maps.Keys(verdicts)) {
 				key := findingKey{vulnID, t.Component.Name, run}
@@ -242,6 +246,9 @@ func (p *Poller) judgeProduct(ctx context.Context, ps *pass, idx recordIndex, pr
 				}
 				todo = append(todo, judged{key: key, t: t, ver: ver, vd: vd, quiet: quiet, old: old, had: had})
 			}
+		}
+		if judgedAny {
+			judgedNames = append(judgedNames, t.Component.Name)
 		}
 	}
 	predecessors(todo, open, produced)
@@ -263,7 +270,7 @@ func (p *Poller) judgeProduct(ctx context.Context, ps *pass, idx recordIndex, pr
 			return nil, err
 		}
 	}
-	return pending, nil
+	return judgedNames, nil
 }
 
 // predecessors pairs each verdict without an open finding with an open finding of the same vuln and component at

@@ -81,6 +81,24 @@ func (s *Store) SetBaseline(ctx context.Context, productID string, at time.Time)
 	})
 }
 
+// SetBaselineFor records that a product's first full ingest finished at at; of its components only those named are
+// baselined with it (the ones judged so far).
+func (s *Store) SetBaselineFor(ctx context.Context, productID string, at time.Time, components []string) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE product SET baseline_at = ? WHERE id = ?`, at.Unix(),
+			productID); err != nil {
+			return err
+		}
+		for _, c := range components {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO component_baseline (product_id, component, baseline_at)
+				VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, productID, c, at.Unix()); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // SetComponentBaseline records that the first complete scan of a component added to a baselined product finished
 // at at; an existing baseline is kept.
 func (s *Store) SetComponentBaseline(ctx context.Context, productID, component string, at time.Time) error {

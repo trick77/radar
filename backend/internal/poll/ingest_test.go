@@ -1,6 +1,7 @@
 package poll
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -338,7 +339,63 @@ func realConfig(base string) SourceConfig {
 		EOLURL: base + "/eol", KEVURL: base + "/kev", EPSSURL: base + "/epss", NucleiURL: base + "/nuclei",
 		RedHatURL: base + "/redhat",
 		Now:       func() time.Time { return time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC) },
+		Sleep:     func(context.Context, time.Duration) error { return nil },
 	}
+}
+
+// NVD requests are paced (6.5 s apart without a key, 0.7 s with one), and a first window just over 120 days back is
+// asked in one request.
+func TestNVDPacingAndFirstWindow(t *testing.T) {
+	var (
+		mu     sync.Mutex
+		starts []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		starts = append(starts, r.URL.Query().Get("lastModStartDate"))
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"totalResults":0,"vulnerabilities":[]}`))
+	}))
+	defer srv.Close()
+	for key, gap := range map[string]time.Duration{"": 6500 * time.Millisecond, "k": 700 * time.Millisecond} {
+		starts = nil
+		clk := &clock{t: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
+		var slept []time.Duration
+		s := NewSources(nil, SourceConfig{NVDURL: srv.URL, NVDKey: key, Now: clk.Now,
+			Sleep: func(_ context.Context, d time.Duration) error {
+				slept = append(slept, d)
+				clk.add(d)
+				return nil
+			}})
+		p := store.Product{ID: "php", Kind: "php"}
+		comps := []Target{target("php", store.RoleSelf, nil, source.PackageRef{Ecosystem: "PHP", Name: "php"})}
+		since := clk.Now().Add(-120*24*time.Hour - 2*time.Minute)
+		for range 2 {
+			if _, err := s.Advisories(ctx, p, comps, since); err != nil {
+				t.Fatal(err)
+			}
+			clk.add(100 * time.Millisecond)
+		}
+		if want := gap - 100*time.Millisecond; len(slept) != 1 || slept[0] != want {
+			t.Errorf("key %q: slept %v, want one wait of %v", key, slept, want)
+		}
+		if len(starts) != 2 || starts[0] != "2026-08-03T00:00:00.000Z" {
+			t.Errorf("key %q: windows from %v, want one request per call from 120 days back", key, starts)
+		}
+	}
+	// A cancelled context ends the wait.
+	if err := sleepCtx(canceled(), time.Hour); err == nil {
+		t.Error("sleep ignored the context")
+	}
+	if err := sleepCtx(ctx, time.Millisecond); err != nil {
+		t.Error(err)
+	}
+}
+
+func canceled() context.Context {
+	c, cancel := context.WithCancel(ctx)
+	cancel()
+	return c
 }
 
 func target(name, role string, running []string, pkgs ...source.PackageRef) Target {
@@ -569,5 +626,35 @@ func TestOpenJDKOldPages(t *testing.T) {
 	var se *SourceErrors
 	if !errors.As(err, &se) || se.Errs[SrcOpenJDK] == nil {
 		t.Errorf("no page parses: err = %v", err)
+	}
+}
+
+// A page that cannot be fetched is no old format: the openjdk source fails for the pass.
+func TestOpenJDKFetchErrorFailsTheSource(t *testing.T) {
+	good, err := os.ReadFile(filepath.Join("..", "source", "openjdk", "testdata", "openjdk-advisory-2026-11-17.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/groups/vulnerability/advisories/":
+			_, _ = w.Write([]byte(`<a href="2026-11-17/">2026-11-17</a> <a href="2026-10-21/">2026-10-21</a>`))
+		case "/groups/vulnerability/advisories/2026-11-17":
+			_, _ = w.Write(good)
+		default:
+			w.WriteHeader(http.StatusBadGateway)
+		}
+	}))
+	defer srv.Close()
+	var logs strings.Builder
+	s := NewSources(nil, SourceConfig{OpenJDKURL: srv.URL, Log: slog.New(slog.NewTextHandler(&logs, nil))})
+	_, err = s.Advisories(ctx, store.Product{ID: "java", Kind: "jdk"},
+		[]Target{target("java", store.RoleSelf, nil, jdkPkg)}, time.Time{})
+	var se *SourceErrors
+	if !errors.As(err, &se) || se.Errs[SrcOpenJDK] == nil || !strings.Contains(se.Errs[SrcOpenJDK].Error(), "502") {
+		t.Errorf("err = %v, want the openjdk source failed with the 502", err)
+	}
+	if strings.Contains(logs.String(), "skipped") {
+		t.Errorf("a fetch error was skipped as an old page:\n%s", logs.String())
 	}
 }

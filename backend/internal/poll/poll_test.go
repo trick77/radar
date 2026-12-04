@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/trick77/radar/internal/alert"
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/source/signal"
 	"github.com/trick77/radar/internal/store"
@@ -570,12 +569,7 @@ func TestFreshInstallIsQuiet(t *testing.T) {
 	lite := litellmProduct
 	lite.Repo = ""
 	e := newEnv(t, lite, javaProduct)
-	alerter := alert.New(alert.Options{Store: e.st, Now: e.clk.Now})
-	e.p.o.AfterPass = func(ctx context.Context) {
-		if err := alerter.Run(ctx); err != nil {
-			t.Error(err)
-		}
-	}
+	e.withAlerter(t)
 	e.src.add("litellm", SrcOSV, pypiAdvisory("osv", "GHSA-r75f-5x8p-qvmc", []string{"CVE-2026-42208"},
 		source.SeverityHigh, vercmp.Range{Introduced: "1.81.16", Fixed: "1.83.7"}))
 	e.src.add("java", SrcOpenJDK, openjdkAdvisory("CVE-2026-114938", 8.1, "25.0.5.0.3"))
@@ -589,7 +583,7 @@ func TestFreshInstallIsQuiet(t *testing.T) {
 	// baselined.
 	e.run(t, e.p.PassFast)
 	e.run(t, e.p.PassSlow)
-	pending, err := e.st.PendingAlerts(ctx, alert.MaxAttempts)
+	pending, err := e.st.PendingAlerts(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -619,7 +613,7 @@ func TestFreshInstallIsQuiet(t *testing.T) {
 	}
 
 	e.run(t, e.p.PassSlow) // a later pass with the same signals stays quiet too
-	if pending, err = e.st.PendingAlerts(ctx, alert.MaxAttempts); err != nil {
+	if pending, err = e.st.PendingAlerts(ctx); err != nil {
 		t.Fatal(err)
 	}
 	summaries, digests := map[string]int{}, 0

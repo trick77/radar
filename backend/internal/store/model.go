@@ -201,6 +201,9 @@ type Finding struct {
 	LastSeen  time.Time
 	// ResolvedAt is when the finding stopped applying; nil while it is open.
 	ResolvedAt *time.Time
+	// SuccessorID is the finding that inherited this one's alerts and mute after the running version changed; 0
+	// when none did.
+	SuccessorID int64
 }
 
 // Alert is a push notification, queued until it is sent.
@@ -219,8 +222,12 @@ type Alert struct {
 	Body      string
 	CreatedAt time.Time
 	// SentAt is nil while the alert is pending.
-	SentAt    *time.Time
-	Attempts  int
+	SentAt   *time.Time
+	Attempts int
+	// LastAttempt is when the last failed send was; nil before the first.
+	LastAttempt *time.Time
+	// GaveUpAt is when the alert was dropped for good (too old, or its finding resolved); nil while it may still go.
+	GaveUpAt  *time.Time
 	LastError string
 	// Covered marks a row that only records a trigger as already told (by a summary or another alert); it was
 	// stored as sent and never pushed.

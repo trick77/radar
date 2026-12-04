@@ -31,6 +31,8 @@ type Client struct {
 	HTTP    *source.Client
 	BaseURL string
 	APIKey  string
+	// Wait is called before every request and may block to pace them; an error ends the fetch. nil = no pacing.
+	Wait func(ctx context.Context) error
 }
 
 // Modified returns the CVEs matching cpe (a "cpe:2.3:a:vendor:product" prefix, sent as virtualMatchString) whose
@@ -106,6 +108,11 @@ func (c Client) pages(ctx context.Context, q url.Values, cpe string, pkg source.
 	for start := 0; ; {
 		q.Set("resultsPerPage", strconv.Itoa(pageSize))
 		q.Set("startIndex", strconv.Itoa(start))
+		if c.Wait != nil {
+			if err := c.Wait(ctx); err != nil {
+				return nil, fmt.Errorf("nvd: %w", err)
+			}
+		}
 		body, err := c.HTTP.Get(ctx, base+"?"+q.Encode(), maxBody, header...)
 		if err != nil {
 			return nil, fmt.Errorf("nvd: %w", err)

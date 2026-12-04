@@ -136,7 +136,7 @@ func (e *env) activity(kind string) []store.Activity {
 
 func (e *env) pending() []store.Alert {
 	e.t.Helper()
-	p, err := e.st.PendingAlerts(e.t.Context(), 1000)
+	p, err := e.st.PendingAlerts(e.t.Context())
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -331,7 +331,7 @@ func TestSend_resolvedBeforeSending(t *testing.T) {
 		t.Errorf("calls = %d, want 1", e.snd.calls)
 	}
 	rows := e.rows(f.ID)
-	if len(rows) != 1 || rows[0].Attempts != MaxAttempts || rows[0].LastError != resolvedText {
+	if len(rows) != 1 || rows[0].GaveUpAt == nil || rows[0].LastError != resolvedText {
 		t.Errorf("rows = %+v", rows)
 	}
 	if acts := e.activity("alert-failed"); len(acts) != 0 {
@@ -403,6 +403,9 @@ func TestSend_retryThenSuccess(t *testing.T) {
 	if p := e.pending(); len(p) != 1 || p[0].Attempts != 1 || p[0].LastError != "channel 1 (ntfy): timeout" {
 		t.Fatalf("pending = %+v", p)
 	}
+	e.run() // the next pass comes before the first retry is due
+	e.wantPushes(0)
+	e.now = e.now.Add(5 * time.Minute)
 	e.run()
 	e.wantPushes(1)
 	if e.snd.sent[0].Severity != notify.High {
@@ -413,18 +416,59 @@ func TestSend_retryThenSuccess(t *testing.T) {
 	}
 }
 
-func TestSend_givesUpAfterFiveFailures(t *testing.T) {
+// The passes of a short outage do not use the retries up: they are spaced 5, 15, 60, 180 minutes, then 6 hours, and
+// the alert goes out once the channel is back.
+func TestSend_shortOutageDoesNotLoseThePush(t *testing.T) {
 	e := newEnv(t)
-	e.queue(1, store.LevelSoon)
-	for range 7 {
+	e.queue(1, store.LevelNow)
+	start := e.now
+	for range 10 { // ten passes within three minutes, the channel down
 		e.snd.errs = []error{errors.New("down")}
 		e.run()
+		e.now = e.now.Add(20 * time.Second)
 	}
-	if e.snd.calls != MaxAttempts {
-		t.Errorf("calls = %d, want %d", e.snd.calls, MaxAttempts)
+	if e.snd.calls != 1 {
+		t.Fatalf("calls during the outage = %d, want 1", e.snd.calls)
 	}
-	if acts := e.activity("alert-failed"); len(acts) != 1 || !strings.Contains(acts[0].Text, "alert 0") {
+	e.snd.errs = nil
+	e.now = start.Add(5 * time.Minute)
+	e.run()
+	e.wantPushes(1)
+	if acts := e.activity("alert-failed"); len(acts) != 0 {
 		t.Errorf("alert-failed = %+v", acts)
+	}
+}
+
+func TestRetryAfter(t *testing.T) {
+	for n, want := range map[int]time.Duration{1: 5 * time.Minute, 2: 15 * time.Minute, 3: time.Hour,
+		4: 3 * time.Hour, 5: 6 * time.Hour, 9: 6 * time.Hour} {
+		if got := retryAfter(n); got != want {
+			t.Errorf("retryAfter(%d) = %v, want %v", n, got, want)
+		}
+	}
+}
+
+// A channel that stays down: the alert is tried on the backoff and given up 72 hours after it was queued, with one
+// alert-failed activity.
+func TestSend_givesUpByAge(t *testing.T) {
+	e := newEnv(t)
+	e.queue(1, store.LevelSoon)
+	start := e.now
+	for e.now.Before(start.Add(80 * time.Hour)) {
+		e.snd.errs = []error{errors.New("down")}
+		e.run()
+		e.now = e.now.Add(15 * time.Minute)
+	}
+	// Attempts at 0, 5m, 20m, 80m, 260m, then every 6h until 72h: 5 + 12 = 17 at most.
+	if e.snd.calls < 10 || e.snd.calls > 17 {
+		t.Errorf("calls = %d", e.snd.calls)
+	}
+	if acts := e.activity("alert-failed"); len(acts) != 1 || !strings.Contains(acts[0].Text, "alert 0") ||
+		!strings.Contains(acts[0].Text, "72 hours") {
+		t.Errorf("alert-failed = %+v", acts)
+	}
+	if len(e.pending()) != 0 {
+		t.Error("alert still pending after 72 hours")
 	}
 }
 
@@ -470,6 +514,72 @@ func TestSend_withoutSenderKeepsAlerts(t *testing.T) {
 	}
 	if err := e.a.Test(t.Context()); err == nil {
 		t.Error("Test without a sender succeeded")
+	}
+}
+
+// Without a channel the planned alerts are stored as covered: a channel configured later sends no backlog, and an
+// older backlog is dropped after 72 hours.
+func TestPlan_withoutChannelNoBacklog(t *testing.T) {
+	e := newEnv(t)
+	e.a = New(Options{Store: e.st, Now: func() time.Time { return e.now }})
+	e.queue(1, store.LevelNow) // queued before: an old backlog
+	e.vuln("CVE-2026-1", "x")
+	e.finding("litellm", "CVE-2026-1", store.LevelNow, true, "kev")
+	if err := e.st.SetBaseline(t.Context(), "litellm", e.now); err != nil {
+		t.Fatal(err)
+	}
+	e.vuln("CVE-2026-2", "y")
+	f := e.finding("litellm", "CVE-2026-2", store.LevelNow, false, "kev")
+	e.run()
+	if p := e.pending(); len(p) != 1 || p[0].Dedup != "test:0" {
+		t.Fatalf("pending without a channel = %+v, want only the old backlog", p)
+	}
+	if rows := e.rows(f.ID); len(rows) != 1 || !rows[0].Covered {
+		t.Errorf("finding rows = %+v, want the push stored as covered", rows)
+	}
+	// A channel arrives three days later: nothing old goes out.
+	e.a = New(Options{Store: e.st, Sender: e.snd, Now: func() time.Time { return e.now }})
+	e.now = e.now.Add(MaxAge)
+	e.run()
+	for _, m := range e.snd.sent { // the week's digest is due by now; nothing of the backlog
+		if !strings.Contains(m.Title, "digest") {
+			t.Errorf("pushed %q from the backlog", m.Title)
+		}
+	}
+	if len(e.pending()) != 0 || len(e.activity("alert-failed")) != 1 {
+		t.Errorf("pending %d, alert-failed %d", len(e.pending()), len(e.activity("alert-failed")))
+	}
+}
+
+// A muted finding whose level rises pushes once although each of its triggers was told before.
+func TestPlan_escalationAboveMutePushesOnce(t *testing.T) {
+	e := newEnv(t)
+	e.baselined("litellm")
+	e.vuln("CVE-2026-1", "x")
+	f := e.finding("litellm", "CVE-2026-1", store.LevelSoon, false, "kev")
+	e.run()
+	e.wantPushes(1)
+	mutedAt := e.now
+	if err := e.st.SetMute(t.Context(), store.Mute{FindingID: f.ID, MutedAt: mutedAt, Level: store.LevelSoon}); err != nil {
+		t.Fatal(err)
+	}
+	e.now = e.now.Add(10 * time.Minute)
+	e.finding("litellm", "CVE-2026-1", store.LevelNow, false, "kev") // level up, no new trigger
+	e.run()
+	e.run()
+	e.wantPushes(2)
+	if !strings.HasPrefix(e.snd.sent[1].Body, "Escalated") {
+		t.Errorf("escalation body = %q", e.snd.sent[1].Body)
+	}
+	if _, muted, _ := e.st.Mute(t.Context(), f.ID); muted {
+		t.Error("still muted after the escalation")
+	}
+	want := fmt.Sprintf("f%d:escalated:now:%d", f.ID, mutedAt.Unix())
+	if !slices.Contains(dedups(e.rows(f.ID)), want) {
+		t.Errorf("rows = %q, want %s", dedups(e.rows(f.ID)), want)
+	}
+	if len(e.activity("unmuted")) != 1 {
+		t.Errorf("unmuted activity = %+v", e.activity("unmuted"))
 	}
 }
 

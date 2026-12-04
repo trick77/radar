@@ -92,8 +92,10 @@ type SourceConfig struct {
 	PyPIURL, MavenURL, PHPURL, PackagistURL, WordPressURL, AdoptiumURL, EOLURL string
 	KEVURL, EPSSURL, NucleiURL, RedHatURL                                      string
 
-	// Now ends the NVD window; nil = the wall clock.
+	// Now ends the NVD window and paces NVD requests; nil = the wall clock.
 	Now func() time.Time
+	// Sleep waits d or until ctx ends, to pace NVD requests; nil = a timer.
+	Sleep func(ctx context.Context, d time.Duration) error
 	// Log takes the warnings about skipped pages; nil = slog.Default().
 	Log *slog.Logger
 }
@@ -109,6 +111,48 @@ const (
 	defaultPHPRepo = "php/php-src"
 	defaultWPRepo  = "WordPress/wordpress-develop"
 )
+
+// Gaps between NVD requests: NVD allows 5 requests per 30 s without an API key, 50 with one.
+const (
+	nvdGapAnonymous = 6500 * time.Millisecond
+	nvdGapKey       = 700 * time.Millisecond
+)
+
+// pacer keeps at least gap between the starts of two requests.
+type pacer struct {
+	mu    sync.Mutex
+	gap   time.Duration
+	last  time.Time
+	now   func() time.Time
+	sleep func(ctx context.Context, d time.Duration) error
+}
+
+// wait blocks until gap has passed since the previous request, then counts this one.
+func (p *pacer) wait(ctx context.Context) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.last.IsZero() {
+		if d := p.last.Add(p.gap).Sub(p.now()); d > 0 {
+			if err := p.sleep(ctx, d); err != nil {
+				return err
+			}
+		}
+	}
+	p.last = p.now()
+	return nil
+}
+
+// sleepCtx waits d or until ctx ends.
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
 
 // nvdCPE is the CPE prefix NVD is asked by, per product kind.
 var nvdCPE = map[string]string{
@@ -162,11 +206,18 @@ func NewSources(c *source.Client, cfg SourceConfig) Sources {
 			secrets = append(secrets, s)
 		}
 	}
+	pace := &pacer{gap: nvdGapAnonymous, now: now, sleep: cfg.Sleep}
+	if cfg.NVDKey != "" {
+		pace.gap = nvdGapKey
+	}
+	if pace.sleep == nil {
+		pace.sleep = sleepCtx
+	}
 	return &realSources{
 		client:  c,
 		osv:     osv.Client{HTTP: c, BaseURL: cfg.OSVURL},
 		ghsa:    ghsa.Client{HTTP: c, BaseURL: cfg.GitHubURL, Token: cfg.GitHubToken},
-		nvd:     nvd.Client{HTTP: c, BaseURL: cfg.NVDURL, APIKey: cfg.NVDKey},
+		nvd:     nvd.Client{HTTP: c, BaseURL: cfg.NVDURL, APIKey: cfg.NVDKey, Wait: pace.wait},
 		openjdk: openjdk.Client{HTTP: c, BaseURL: cfg.OpenJDKURL},
 		wpvuln:  wpvuln.Client{HTTP: c, BaseURL: cfg.WPVulnURL},
 		rel: release.Sources{Client: c, PyPIURL: cfg.PyPIURL, MavenURL: cfg.MavenURL, PHPURL: cfg.PHPURL,
@@ -247,7 +298,13 @@ func (s *realSources) Advisories(ctx context.Context, p store.Product, comps []T
 	}
 	if !since.IsZero() {
 		if cpe, ok := nvdCPE[p.Kind]; ok && hasSelf {
-			as, err := s.nvd.Modified(ctx, cpe, selfPkg, since, s.now())
+			to := s.now()
+			// The first fetch asks 120 days back from the pass's start; measured from now that is a little more,
+			// which would cost a second window for seconds. A longer gap (an old cursor) keeps all its windows.
+			if span := to.Sub(since); span > nvdFirstBack && span <= nvdFirstBack+24*time.Hour {
+				since = to.Add(-nvdFirstBack)
+			}
+			as, err := s.nvd.Modified(ctx, cpe, selfPkg, since, to)
 			c.add(SrcNVD, as, s.scrub(err))
 		}
 		return c.result()
@@ -327,6 +384,12 @@ func (s *realSources) openJDK(ctx context.Context, c *collector, p store.Product
 	var firstErr error
 	for _, d := range dates {
 		as, err := s.openjdk.Advisory(ctx, d)
+		var fe *openjdk.FormatError
+		if err != nil && !errors.As(err, &fe) {
+			// Not fetched (status, transport, context): the source failed this pass.
+			c.add(SrcOpenJDK, nil, s.scrub(err))
+			return
+		}
 		if err != nil {
 			// Pages from before the risk-matrix format (2020-01-14 and older) never parse: skip, warn once.
 			err = s.scrub(err)

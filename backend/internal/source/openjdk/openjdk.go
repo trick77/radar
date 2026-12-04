@@ -70,18 +70,32 @@ func (c Client) Index(ctx context.Context) ([]string, error) {
 	return dates, nil
 }
 
+// FormatError is an advisory page that cannot be read as one: a bad date, or a page fetched fine that does not parse
+// (pages from before the risk-matrix format never do). Any other error of Advisory is a fetch failure.
+type FormatError struct{ Err error }
+
+// Error is the wrapped error's text.
+func (e *FormatError) Error() string { return e.Err.Error() }
+
+// Unwrap returns the wrapped error.
+func (e *FormatError) Unwrap() error { return e.Err }
+
 // Advisory reads one advisory page and returns one Advisory per CVE row of the "OpenJDK" risk matrix (the OpenJFX
-// matrix is skipped).
+// matrix is skipped). A page that cannot be read as an advisory is a *FormatError.
 func (c Client) Advisory(ctx context.Context, date string) ([]source.Advisory, error) {
 	if _, err := time.Parse(dateLayout, date); err != nil {
-		return nil, fmt.Errorf("openjdk: advisory date %q is not YYYY-MM-DD", date)
+		return nil, &FormatError{Err: fmt.Errorf("openjdk: advisory date %q is not YYYY-MM-DD", date)}
 	}
 	u := c.base() + advisoryPath + date
 	body, err := c.HTTP.Get(ctx, u, maxBody)
 	if err != nil {
 		return nil, fmt.Errorf("openjdk: advisory %s: %w", date, err)
 	}
-	return Parse(body, date, u)
+	as, err := Parse(body, date, u)
+	if err != nil {
+		return nil, &FormatError{Err: err}
+	}
+	return as, nil
 }
 
 // rawRow is the Raw record stored with each advisory.

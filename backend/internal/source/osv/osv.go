@@ -185,6 +185,13 @@ func Convert(raw json.RawMessage, pkg source.PackageRef) (a source.Advisory, ok 
 		Affected:   affs,
 		Raw:        append(json.RawMessage(nil), raw...),
 	}
+	// A record rated only by its vector (no database_specific.severity) gets the score's band.
+	if score, ok := source.CVSS3Score(a.CVSSVector); ok {
+		a.CVSSScore = score
+		if strings.TrimSpace(r.DatabaseSpecific.Severity) == "" {
+			a.Severity = source.SeverityFromScore(score)
+		}
+	}
 	if len(r.DatabaseSpecific.CWEIDs) > 0 {
 		a.CWEs = append([]string(nil), r.DatabaseSpecific.CWEIDs...)
 	}

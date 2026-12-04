@@ -2,10 +2,13 @@ package poll
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/trick77/toolkit/notify"
 
 	"github.com/trick77/radar/internal/alert"
 	"github.com/trick77/radar/internal/source"
@@ -15,10 +18,15 @@ import (
 	"github.com/trick77/radar/internal/watch"
 )
 
+// holdSender is a channel that never delivers: planned alerts stay pending for the test to read.
+type holdSender struct{}
+
+func (holdSender) SendMessage(notify.Message) error { return errors.New("held") }
+
 // withAlerter plans (and keeps) alerts after every pass.
 func (e *env) withAlerter(t *testing.T) {
 	t.Helper()
-	a := alert.New(alert.Options{Store: e.st, Now: e.clk.Now})
+	a := alert.New(alert.Options{Store: e.st, Sender: holdSender{}, Now: e.clk.Now})
 	e.p.o.AfterPass = func(ctx context.Context) {
 		if err := a.Run(ctx); err != nil {
 			t.Error(err)
@@ -28,7 +36,7 @@ func (e *env) withAlerter(t *testing.T) {
 
 func (e *env) pending(t *testing.T) []store.Alert {
 	t.Helper()
-	as, err := e.st.PendingAlerts(ctx, alert.MaxAttempts)
+	as, err := e.st.PendingAlerts(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,3 +205,43 @@ func TestComponentAddedLaterIsSummarisedOnce(t *testing.T) {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+// A plugin without a stored release at the product's baseline is not judged yet: it stays out of the baseline and,
+// once judged, is summarised like a component added later instead of pushing each finding.
+func TestComponentNotJudgedAtBaselineIsSummarisedLater(t *testing.T) {
+	wp := watch.Product{ID: "wp", Name: "WordPress", Kind: watch.KindWordPress, Running: []string{"7.1.5"},
+		Plugins: []string{"elementor"}}
+	e := newEnv(t, wp)
+	e.withAlerter(t)
+	plugin := source.PackageRef{Ecosystem: "WordPress-plugin", Name: "elementor"}
+	e.src.add("wp", SrcWPVuln, source.Advisory{Source: "wpvuln", ID: "CVE-2026-7", Severity: source.SeverityCritical,
+		Affected: []source.Affected{{Package: plugin, Ranges: []vercmp.Range{{Fixed: "3.30.0"}}}}})
+	e.scan(t)
+	if e.product(t, "wp").BaselineAt == nil {
+		t.Fatal("wp not baselined")
+	}
+	if bs, _ := e.st.ComponentBaselines(ctx, "wp"); len(bs) != 1 || bs["wp"].IsZero() {
+		t.Fatalf("component baselines = %v, want only the judged core", bs)
+	}
+
+	e.src.releases["wp/elementor"] = []source.Release{{Version: "3.29.1"}}
+	e.run(t, e.p.PassFast)
+	f := one(t, e.findings(t, store.FindingQuery{}))
+	if !f.Baseline {
+		t.Fatalf("finding of the plugin judged after the baseline = %+v", f)
+	}
+	e.run(t, e.p.PassSlow)
+	e.run(t, e.p.PassDaily)
+	var summaries, pushes int
+	for _, a := range e.pending(t) {
+		switch {
+		case a.FindingID != 0:
+			pushes++
+		case strings.HasPrefix(a.Dedup, "component:wp:elementor:"):
+			summaries++
+		}
+	}
+	if summaries != 1 || pushes != 0 {
+		t.Errorf("component summaries %d, per-finding pushes %d; want 1, 0", summaries, pushes)
+	}
+}

@@ -31,8 +31,8 @@ type muteRequest struct {
 	Note   string `json:"note"`
 }
 
-// muteFinding reads the finding a request's token signs; false after a 404 (a bad token and an unknown finding look
-// the same) or a 500.
+// muteFinding reads the finding a request's token signs, or the newest successor of it; false after a 404 (a bad
+// token and an unknown finding look the same) or a 500.
 func (a *api) muteFinding(w http.ResponseWriter, r *http.Request) (store.Finding, bool) {
 	if len(a.d.Secret) == 0 {
 		notFound(w)
@@ -43,7 +43,8 @@ func (a *api) muteFinding(w http.ResponseWriter, r *http.Request) (store.Finding
 		notFound(w)
 		return store.Finding{}, false
 	}
-	f, ok, err := a.d.Store.Finding(r.Context(), id)
+	// A running-version change hands alerts and mute to a successor finding: the link follows it.
+	f, ok, err := a.d.Store.LatestFinding(r.Context(), id)
 	if err != nil {
 		failed(w, r, err)
 		return store.Finding{}, false

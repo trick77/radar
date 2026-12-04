@@ -324,6 +324,35 @@ func TestMute_roundTrip(t *testing.T) {
 	}
 }
 
+// A mute link of a finding replaced by a running-version change acts on its successor, not on the resolved one.
+func TestMute_linkOfReplacedFindingMutesSuccessor(t *testing.T) {
+	fx := newFixture(t)
+	nu := fx.f1
+	nu.ID, nu.Running, nu.Version, nu.FirstSeen = 0, "1.98.5", "1.98.5", time.Time{}
+	_, _, err := fx.st.SaveFinding(ctx, &nu)
+	must(t, err)
+	must(t, fx.st.InheritFinding(ctx, fx.f1.ID, nu.ID))
+	must(t, fx.st.ResolveFinding(ctx, fx.f1.ID, now))
+	path := "/api/v1/mute/" + alert.Token(secret, fx.f1.ID)
+
+	var st MuteState
+	fx.getJSON(t, path, &st)
+	if st.Finding.ID != nu.ID || st.Muted {
+		t.Errorf("GET = %+v, want the successor %d", st, nu.ID)
+	}
+	rec := fx.do(http.MethodPost, path, map[string]string{"action": "mute"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("mute = %d %s", rec.Code, rec.Body.String())
+	}
+	decode(t, rec, &st)
+	if !st.Muted || st.Finding.ID != nu.ID {
+		t.Errorf("POST = %+v", st)
+	}
+	if _, ok, _ := fx.st.Mute(ctx, nu.ID); !ok {
+		t.Error("successor not muted")
+	}
+}
+
 func TestMute_refusals(t *testing.T) {
 	fx := newFixture(t)
 	good := "/api/v1/mute/" + alert.Token(secret, fx.f1.ID)

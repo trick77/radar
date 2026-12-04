@@ -319,6 +319,40 @@ func TestInheritFinding_movesAlertsMuteBaselineFirstSeen(t *testing.T) {
 	}
 }
 
+// A link to a finding that was replaced by a running-version change resolves to the newest successor.
+func TestLatestFinding_followsSuccessors(t *testing.T) {
+	s := open(t)
+	ctx := t.Context()
+	addProduct(t, s, "p")
+	id, _ := upsert(t, s, source.Advisory{Source: "nvd", ID: "CVE-2026-1"}, t0)
+	a := saveAt(t, s, id, "1.0", t0)
+	b := saveAt(t, s, id, "1.1", t0.Add(time.Hour))
+	c := saveAt(t, s, id, "1.2", t0.Add(2*time.Hour))
+	for _, step := range [][2]int64{{a.ID, b.ID}, {b.ID, c.ID}} {
+		if err := s.InheritFinding(ctx, step[0], step[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, _, _ := s.Finding(ctx, a.ID); got.SuccessorID != b.ID {
+		t.Errorf("successor of a = %d, want %d", got.SuccessorID, b.ID)
+	}
+	for _, from := range []int64{a.ID, b.ID, c.ID} {
+		if got, ok, err := s.LatestFinding(ctx, from); err != nil || !ok || got.ID != c.ID {
+			t.Errorf("LatestFinding(%d) = %d, %v, %v; want %d", from, got.ID, ok, err, c.ID)
+		}
+	}
+	// A cycle ends instead of looping.
+	if _, err := s.db.ExecContext(ctx, `UPDATE finding SET successor_id = ? WHERE id = ?`, a.ID, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.LatestFinding(ctx, a.ID); err != nil || !ok {
+		t.Errorf("LatestFinding on a cycle = %v, %v", ok, err)
+	}
+	if _, ok, err := s.LatestFinding(ctx, 99999); err != nil || ok {
+		t.Errorf("LatestFinding of a missing id = %v, %v", ok, err)
+	}
+}
+
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
 
 func TestComponentBaselines(t *testing.T) {
