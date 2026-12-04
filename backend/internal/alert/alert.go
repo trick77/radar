@@ -45,6 +45,7 @@ const (
 	coveredBySibling   = "covered by the alert for another running version"
 	resolvedText       = "resolved before sending"
 	pushedNoFix        = "pushed without a stable fix release"
+	toldNoFix          = "told before, no stable fix release yet"
 	coveredByMute      = "covered by the mute"
 	coveredByThisPlan  = "covered by the alert queued with it"
 )
@@ -190,6 +191,9 @@ func (a *Alerter) Plan(ctx context.Context) error {
 			return err
 		}
 		_, muted = mutes[f.ID]
+		if err := p.markNoFix(ctx, prod, f, muted); err != nil {
+			return err
+		}
 		if err := p.fixAppeared(ctx, prod, f, muted, siblings); err != nil {
 			return err
 		}
@@ -242,6 +246,29 @@ func (p *planner) push(ctx context.Context, al *store.Alert, in findingInput) er
 		p.pushed[in.finding.ID] = true
 	}
 	return err
+}
+
+// markNoFix stores the no-fix marker, without a push, for an unmuted now or soon finding without a stable fix that
+// was told before (a push or a summary's covered rows) but has no marker: a finding told before the marker existed,
+// or pushed while a fix looked released. The user knows the finding already; the marker only makes fixAppeared push
+// once a stable release carries the fix. A finding without any row goes through the normal push instead.
+func (p *planner) markNoFix(ctx context.Context, prod store.Product, f store.Finding, muted bool) error {
+	if muted || f.Level != store.LevelNow && f.Level != store.LevelSoon {
+		return nil
+	}
+	fx, err := p.fix(ctx, prod)
+	if err != nil || patch.Action(f.Level, fx.Patchable(f)) != patch.ActionNoFix {
+		return err
+	}
+	rows, err := p.st.AlertsFor(ctx, f.ID)
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	d := findingDedup(f.ID, triggerNoFix)
+	if slices.ContainsFunc(rows, func(r store.Alert) bool { return r.Dedup == d }) {
+		return nil
+	}
+	return p.covered(ctx, f, triggerNoFix, toldNoFix)
 }
 
 // fixAppeared pushes a finding that was pushed without a stable fix once a stable release carries it: once (dedup

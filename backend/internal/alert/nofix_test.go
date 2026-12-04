@@ -373,3 +373,90 @@ func TestPlan_noFixMarkerInherited(t *testing.T) {
 		t.Errorf("fix push = %+v", m)
 	}
 }
+
+// toldBefore stores what code without the no-fix marker left for f: the baseline summary with f's trigger covered by
+// it, or (pushed) a sent "Patch now" push of f's trigger.
+func (e *env) toldBefore(f store.Finding, pushed bool) {
+	e.t.Helper()
+	ctx := e.t.Context()
+	if err := e.st.SetBaseline(ctx, f.ProductID, e.now); err != nil {
+		e.t.Fatal(err)
+	}
+	cover := []store.Alert{{FindingID: f.ID, ProductID: f.ProductID, Dedup: findingDedup(f.ID, f.Triggers[0]),
+		Level: f.Level, Title: coveredByBaseline, CreatedAt: e.now}}
+	if pushed {
+		cover = nil
+	}
+	if _, err := e.st.QueueSummary(ctx, &store.Alert{ProductID: f.ProductID,
+		Dedup: fmt.Sprintf("baseline:%s:%d", f.ProductID, e.now.Unix()), Title: "Radar watches LiteLLM",
+		Body: "summary", CreatedAt: e.now, Covered: true}, cover); err != nil {
+		e.t.Fatal(err)
+	}
+	if pushed {
+		al := &store.Alert{FindingID: f.ID, ProductID: f.ProductID, Dedup: findingDedup(f.ID, f.Triggers[0]),
+			Level: f.Level, Title: "Patch now: LiteLLM 1.82.0", Body: "Fix: upgrade to 1.83.7rc1 or later",
+			CreatedAt: e.now}
+		if _, err := e.st.QueueAlert(ctx, al); err != nil {
+			e.t.Fatal(err)
+		}
+		if err := e.st.MarkAlertSent(ctx, al.ID, e.now); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+}
+
+// Findings told before the no-fix marker existed get it silently, then the fix push once a stable release ships.
+func TestPlan_noFixMarkerForFindingsToldBefore(t *testing.T) {
+	for _, pushed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pushed=%v", pushed), func(t *testing.T) {
+			e := newEnv(t)
+			e.releases("1.82.0", "1.83.7rc1")
+			e.vuln("CVE-2026-1", "x")
+			f := e.finding("litellm", "CVE-2026-1", store.LevelNow, !pushed, "critical")
+			e.toldBefore(f, pushed)
+			e.run()
+			e.run()
+			e.wantPushes(0)
+			var marker *store.Alert
+			for _, r := range e.rows(f.ID) {
+				if r.Dedup == fmt.Sprintf("f%d:nofix", f.ID) {
+					marker = &r
+				}
+			}
+			if marker == nil || !marker.Covered || marker.Body != "" {
+				t.Fatalf("rows = %q, marker %+v", dedups(e.rows(f.ID)), marker)
+			}
+			e.releases("1.83.7")
+			e.run()
+			e.run()
+			e.wantPushes(1)
+			if m := e.snd.sent[0]; !strings.HasPrefix(m.Title, "Patch now: LiteLLM 1.82.0") ||
+				!strings.Contains(m.Body, "Stable fix released: "+plain("1.83.7")) {
+				t.Errorf("fix push = %+v", m)
+			}
+			if acts := e.activity("fix-available"); len(acts) != 1 {
+				t.Errorf("fix-available activity = %+v", acts)
+			}
+		})
+	}
+}
+
+func TestPlan_noFixMarkerNotForMuted(t *testing.T) {
+	e := newEnv(t)
+	e.releases("1.82.0", "1.83.7rc1")
+	e.vuln("CVE-2026-1", "x")
+	f := e.finding("litellm", "CVE-2026-1", store.LevelNow, true, "critical")
+	e.toldBefore(f, false)
+	e.mute(f.ID, store.LevelNow)
+	e.run()
+	e.wantPushes(0)
+	if got := dedups(e.rows(f.ID)); slices.Contains(got, fmt.Sprintf("f%d:nofix", f.ID)) {
+		t.Errorf("muted rows = %q", got)
+	}
+	e.releases("1.83.7")
+	e.run()
+	e.wantPushes(0)
+	if got := dedups(e.rows(f.ID)); slices.Contains(got, fmt.Sprintf("f%d:fixed", f.ID)) {
+		t.Errorf("muted rows = %q", got)
+	}
+}
