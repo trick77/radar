@@ -179,6 +179,15 @@ type ReleaseCheck struct {
 	CheckedAt time.Time
 }
 
+// ReleaseCheckCount is the size of one release check: how many vulns affect the version, how many are unknown, and
+// whether the advisory sources cover it.
+//
+// Table: release_check
+type ReleaseCheckCount struct {
+	Affected, Unknown int
+	Complete          bool
+}
+
 // CoreFetch is a product's last WPVulnerability core fetch of one version.
 //
 // Table: core_fetch

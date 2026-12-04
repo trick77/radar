@@ -92,6 +92,15 @@ func decodeList[T any](s string) ([]T, error) {
 	return out, nil
 }
 
+// jsonStrings is xs as a JSON array, "[]" when empty: one parameter that json_each(?) unpacks into an IN list.
+func jsonStrings(xs []string) string {
+	if len(xs) == 0 {
+		return "[]"
+	}
+	b, _ := json.Marshal(xs) // strings always marshal
+	return string(b)
+}
+
 // placeholders is n comma-separated "?".
 func placeholders(n int) string { return strings.TrimSuffix(strings.Repeat("?,", n), ",") }
 
@@ -613,41 +622,30 @@ func (s *Store) Vuln(ctx context.Context, id string) (v Vuln, ok bool, err error
 	return v, true, nil
 }
 
-// vulnBatch is how many ids one VulnsByID query asks for, below SQLite's limit of bound variables.
-const vulnBatch = 500
-
 // VulnsByID reads the vulns whose own id is in ids, keyed by id; an alias is not resolved, so an id merged into
 // another vuln is absent from the map.
 func (s *Store) VulnsByID(ctx context.Context, ids []string) (map[string]Vuln, error) {
 	out := map[string]Vuln{}
-	for chunk := range slices.Chunk(ids, vulnBatch) {
-		if err := s.vulnsIn(ctx, chunk, out); err != nil {
-			return nil, err
-		}
+	if len(ids) == 0 {
+		return out, nil
 	}
-	return out, nil
-}
-
-// vulnsIn adds the vulns whose own id is in ids (at least one) to out.
-func (s *Store) vulnsIn(ctx context.Context, ids []string, out map[string]Vuln) error {
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		args[i] = id
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+vulnColumns+` FROM vuln v WHERE v.id IN (?`+
-		strings.Repeat(", ?", len(ids)-1)+`)`, args...)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+vulnColumns+` FROM vuln v
+		WHERE v.id IN (SELECT value FROM json_each(?))`, jsonStrings(ids))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		v, err := scanVuln(rows.Scan)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		out[v.ID] = v
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // Aliases lists the other ids a vuln is known by, sorted, without its own id.

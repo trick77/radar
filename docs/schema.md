@@ -288,6 +288,7 @@ Foreign keys:
 Go types:
 
 - `store.ReleaseCheck` (internal/store): ReleaseCheck is one release of a product's component checked against every stored advisory. A version without a row was not checked.
+- `store.ReleaseCheckCount` (internal/store): ReleaseCheckCount is the size of one release check: how many vulns affect the version, how many are unknown, and whether the advisory sources cover it.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
