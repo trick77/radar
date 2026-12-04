@@ -1,5 +1,10 @@
 // What Radar knows about the vulnerabilities of a version to upgrade to.
-import type { CheckScope, FindingRow, TargetCheck } from "../api/types";
+import type {
+  CheckScope,
+  FindingRow,
+  NofixReason,
+  TargetCheck,
+} from "../api/types";
 import { sep } from "../router";
 import { findingAction } from "./LevelBadge";
 
@@ -61,21 +66,48 @@ export function upgradeFor(
   };
 }
 
-// UpgradeCell is the upgrade of a finding in a table cell. A fix only in a
-// prerelease is no upgrade target: it is named, small, after the note.
+// noFixWords is what a finding without a stable release to patch to says
+// instead of an upgrade: text for a cell or the Fix tile, sub for the line
+// under the tile. A missing reason (an older hub) reads as unknown.
+export function noFixWords(
+  reason: NofixReason | undefined,
+  fixedIn: string,
+): { text: string; sub: string } {
+  switch (reason) {
+    case "prerelease":
+      return {
+        text: "no stable fix yet",
+        sub: `only in prerelease ${fixedIn}`,
+      };
+    case "older-line":
+      return {
+        text: "no fix for this line",
+        sub: `fixed only in ${fixedIn}, an older line`,
+      };
+    default:
+      return { text: "no fix yet", sub: "no release with the fix known" };
+  }
+}
+
+// UpgradeCell is the upgrade of a finding in a table cell. A fix that is no
+// upgrade target (a prerelease, an older line) is named, small, after the note.
 export function UpgradeCell({ f }: { f: FindingRow }) {
-  if (!f.fixedIn)
-    return <span className="font-sans text-muted">no fix yet</span>;
   if (findingAction(f) === "nofix")
     return (
       <>
-        <span className="font-sans text-muted">no stable fix yet</span>
-        <span className="text-faint text-[0.85em]">
-          {sep}
-          {f.fixedIn}
+        <span className="font-sans text-muted">
+          {noFixWords(f.nofixReason, f.fixedIn).text}
         </span>
+        {f.fixedIn && (
+          <span className="text-faint text-[0.85em]">
+            {sep}
+            {f.fixedIn}
+          </span>
+        )}
       </>
     );
+  if (!f.fixedIn)
+    return <span className="font-sans text-muted">no fix yet</span>;
   const u = upgradeFor(f.fixedIn, f.cleanIn, f.fixKnown);
   return (
     <>
