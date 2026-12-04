@@ -125,7 +125,7 @@ func TestRm(t *testing.T) {
 	}
 	out, err := run(t, st, "rm", "web1")
 	if err != nil || out != "removed web1\nits versions stop counting within a minute "+
-		"(at the next start if the server is down)\n" {
+		"(at the next start if the hub is down)\n" {
 		t.Errorf("rm = %q, %v", out, err)
 	}
 	if _, ok, _ := st.HostByName(context.Background(), "web1"); ok {

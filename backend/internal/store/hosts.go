@@ -117,8 +117,8 @@ func noHostIfNone(res sql.Result) error {
 }
 
 // DeleteHost removes a host with everything its agent reported; ErrNoHost when the host is unknown. It leaves the
-// agent running versions alone: the server's next RecomputeAgentRunning sees the change, so it can publish it and
-// kick the poller (a recompute here, in another process, would hide the change from the server).
+// agent running versions alone: the hub's next RecomputeAgentRunning sees the change, so it can publish it and
+// kick the poller (a recompute here, in another process, would hide the change from the hub).
 func (s *Store) DeleteHost(ctx context.Context, name string) error {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM host WHERE name = ?`, name)
 	if err != nil {

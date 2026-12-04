@@ -56,7 +56,7 @@ func jwks(key *rsa.PrivateKey) map[string]any {
 	}}}
 }
 
-// provided wraps svc the way the server holds it.
+// provided wraps svc the way the hub holds it.
 func provided(svc *kitauth.OIDC) *atomic.Pointer[kitauth.OIDC] {
 	p := new(atomic.Pointer[kitauth.OIDC])
 	p.Store(svc)

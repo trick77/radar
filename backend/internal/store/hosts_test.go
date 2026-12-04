@@ -140,7 +140,7 @@ func TestHosts_enrollment(t *testing.T) {
 	if ims, _ := s.HostImages(ctx, 0); len(ims) != 0 {
 		t.Errorf("images of a deleted host remain: %+v", ims)
 	}
-	// The running versions wait for the server's recompute, which then reports the change.
+	// The running versions wait for the hub's recompute, which then reports the change.
 	if got := agentRows(t, s, "litellm"); !reflect.DeepEqual(got, []string{"1.5:1"}) {
 		t.Errorf("agent rows right after delete = %v, want them left for the recompute", got)
 	}

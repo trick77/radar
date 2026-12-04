@@ -20,7 +20,7 @@ fe-build:
 	find backend/web/dist -mindepth 1 ! -name .gitkeep -exec rm -rf {} +
 	cd ui && npm ci && npm run build
 
-# The server with the UI embedded.
+# The hub with the UI embedded.
 build: fe-build
 	cd backend && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/trick77/ship/kit/version.Version=$$(git rev-parse --short HEAD 2>/dev/null || echo dev)" -o ../bin/radar ./cmd/radar
 

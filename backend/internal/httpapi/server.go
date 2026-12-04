@@ -1,4 +1,4 @@
-// Package httpapi is the server's HTTP surface: the JSON API under /api, kit's probes, and the embedded UI on every
+// Package httpapi is the hub's HTTP surface: the JSON API under /api, kit's probes, and the embedded UI on every
 // other path.
 package httpapi
 
@@ -56,7 +56,7 @@ func (a *api) now() time.Time { return a.d.Now().UTC() }
 // tighten it (mute JSON, the login form).
 const maxBodyBytes = agentwire.MaxBody
 
-// New returns the server's root handler.
+// New returns the hub's root handler.
 //
 // Every route is reachable from the internet through Traefik, so the credential each one answers to is decided here:
 // the probes and the agent report sit outside the admin gate, the sign-in routes too (gating them would loop),

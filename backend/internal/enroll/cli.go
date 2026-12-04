@@ -44,10 +44,10 @@ func Run(ctx context.Context, st *store.Store, args []string, out io.Writer, now
 	case "add":
 		err = add(ctx, st, name, out, now)
 	case "rm":
-		// The running server recomputes the versions in use itself, so it notices the removal and acts on it.
+		// The running hub recomputes the versions in use itself, so it notices the removal and acts on it.
 		if err = st.DeleteHost(ctx, name); err == nil {
 			_, err = fmt.Fprintf(out, "removed %s\nits versions stop counting within a minute "+
-				"(at the next start if the server is down)\n", name)
+				"(at the next start if the hub is down)\n", name)
 		}
 	case "token":
 		err = rekey(ctx, st, name, out)

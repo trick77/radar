@@ -666,20 +666,16 @@ func TestParseChallenge(t *testing.T) {
 	}
 }
 
-// captureLog sends slog's default logger into a buffer for the test.
-func captureLog(t *testing.T) *bytes.Buffer {
-	t.Helper()
+// captureLog sends c's log into a buffer.
+func captureLog(c *Client) *bytes.Buffer {
 	var buf bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	t.Cleanup(func() { slog.SetDefault(prev) })
+	c.SetLogger(slog.New(slog.NewTextHandler(&buf, nil)))
 	return &buf
 }
 
 func TestRejectedLoginFallsBackToAnonymous(t *testing.T) {
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
-			logs := captureLog(t)
 			login := Login{User: "bot", Token: secretToken}
 			state := &tokenState{tok: secretBearer}
 			tok := &fakeToken{state: state, rejectLogin: status}
@@ -689,6 +685,7 @@ func TestRejectedLoginFallsBackToAnonymous(t *testing.T) {
 				realm: "https://ghcr.io/token", token: state}
 			regSrv := serve(t, reg)
 			c := newPlainClient(tlsTokenClient(t, tokSrv), Creds{"ghcr.io": login})
+			logs := captureLog(c)
 
 			// Two repositories: each needs its own token, so the login is rejected twice.
 			for _, repo := range []string{"/library/app", "/library/other"} {
@@ -718,7 +715,6 @@ func TestRejectedLoginFallsBackToAnonymous(t *testing.T) {
 }
 
 func TestAcceptedLoginNoFallback(t *testing.T) {
-	logs := captureLog(t)
 	login := Login{User: "bot", Token: secretToken}
 	state := &tokenState{tok: secretBearer}
 	tok := &fakeToken{state: state}
@@ -726,7 +722,9 @@ func TestAcceptedLoginNoFallback(t *testing.T) {
 	t.Cleanup(tokSrv.Close)
 	reg := &fakeRegistry{tags: []string{"1.0.0"}, digests: map[string]string{"1.0.0": wantDigest},
 		realm: "https://ghcr.io/token", token: state}
-	got, err := resolve(t, newPlainClient(tlsTokenClient(t, tokSrv), Creds{"ghcr.io": login}), serve(t, reg))
+	c := newPlainClient(tlsTokenClient(t, tokSrv), Creds{"ghcr.io": login})
+	logs := captureLog(c)
+	got, err := resolve(t, c, serve(t, reg))
 	if err != nil || got != "1.0.0" {
 		t.Fatalf("Resolve = %q, %v", got, err)
 	}
@@ -739,7 +737,6 @@ func TestAcceptedLoginNoFallback(t *testing.T) {
 }
 
 func TestBasicRegistryRejectedLoginStaysAnError(t *testing.T) {
-	logs := captureLog(t)
 	var mu sync.Mutex
 	var authz []string
 	regSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -751,6 +748,7 @@ func TestBasicRegistryRejectedLoginStaysAnError(t *testing.T) {
 	}))
 	t.Cleanup(regSrv.Close)
 	c := New(regSrv.Client(), Creds{hostOf(regSrv): {User: "bot", Token: secretToken}}, "")
+	logs := captureLog(c)
 	_, err := resolve(t, c, regSrv)
 	if err == nil || !strings.Contains(err.Error(), "status 401") {
 		t.Fatalf("err = %v, want the rejected login's 401", err)

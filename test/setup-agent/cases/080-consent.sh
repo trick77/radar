@@ -74,7 +74,7 @@ assert_eq 0 "$RUN_RC" "a re-run without --force completes without hub URL or tok
 assert_eq "$(cat "$TMP/env.before")" "$(cat "$OUT/.env")" "the existing env file is untouched without --force"
 assert_contains "$RUN_OUT" "keep:            $OUT/.env (exists; --force replaces it)" "the plan says it is kept"
 assert_not_contains "$(cat "$OUT/compose.yaml")" "stale" "compose.yaml is overwritten freely"
-assert_not_contains "$RUN_OUT" "Radar URL" "nothing is asked when the env file is kept"
+assert_not_contains "$RUN_OUT" "Radar hub URL" "nothing is asked when the env file is kept"
 
 run_setup --hub-url https://new.example.com --token-file "$TOK" --template-dir "$TEMPLATES" --output-dir "$OUT"
 assert_eq "$(cat "$TMP/env.before")" "$(cat "$OUT/.env")" "flags do not replace a kept env file either"
@@ -85,7 +85,7 @@ VALS=$(values seeded "" "")
 AGENT_VALUES_FILE="$VALS"
 run_setup --force --template-dir "$TEMPLATES" --output-dir "$OUT"
 assert_eq 0 "$RUN_RC" "--force with blank answers completes"
-assert_contains "$RUN_OUT" "Radar URL, scheme and host (e.g. https://radar.example.com) [https://old.example.com]" \
+assert_contains "$RUN_OUT" "Radar hub URL, scheme and host (e.g. https://radar.example.com) [https://old.example.com]" \
     "the hub URL prompt is seeded from the existing env file"
 assert_eq "AGENT_HUB_URL=https://old.example.com" "$(grep '^AGENT_HUB_URL=' "$OUT/.env")" "a blank answer keeps it"
 assert_eq "AGENT_TOKEN=rda_SECRETtesttokenOLD" "$(grep '^AGENT_TOKEN=' "$OUT/.env")" "a blank token keeps the old one"

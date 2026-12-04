@@ -29,7 +29,7 @@ const (
 
 // Config holds the agent's runtime settings.
 type Config struct {
-	// HubURL is the Radar server, scheme and host without a trailing slash.
+	// HubURL is the Radar hub, scheme and host without a trailing slash.
 	HubURL string
 	// Token authenticates the agent at the hub. A credential: never log it.
 	Token string

@@ -1,4 +1,4 @@
-// Package agentwire is the JSON document an agent posts to the server.
+// Package agentwire is the JSON document an agent posts to the hub.
 package agentwire
 
 // Path is where an agent posts its Report.
@@ -7,7 +7,7 @@ const Path = "/api/agent/v1/report"
 // Schema is the Report version this package describes.
 const Schema = 1
 
-// MaxBody is the largest Report body the server reads, in bytes.
+// MaxBody is the largest Report body the hub reads, in bytes.
 const MaxBody = 1 << 20
 
 // Report is one agent run on one host.
@@ -15,10 +15,10 @@ type Report struct {
 	Schema        int         `json:"schema"`
 	AgentVersion  string      `json:"agent_version"`
 	Host          Host        `json:"host"`
-	Containers    []Container `json:"containers"`               // nil = not collected, the server keeps what it has; empty = none
+	Containers    []Container `json:"containers"`               // nil = not collected, the hub keeps what it has; empty = none
 	Packages      []Package   `json:"packages"`                 // same rule
 	Errors        []string    `json:"errors,omitempty"`         // collection faults, shown on the host
-	FailedSockets []string    `json:"failed_sockets,omitempty"` // sockets that did not answer: the server keeps their containers
+	FailedSockets []string    `json:"failed_sockets,omitempty"` // sockets that did not answer: the hub keeps their containers
 }
 
 // Host describes the machine the agent runs on.
@@ -40,7 +40,7 @@ type Container struct {
 	VersionLabel string   `json:"version_label,omitempty"` // org.opencontainers.image.version
 	// VersionEnv holds the variables of the image's configuration whose name ends in _VERSION (e.g.
 	// NGINX_VERSION=1.31.10); never the container's own environment, that holds secrets. Optional, so Schema stays 1:
-	// an old server ignores it, an old agent omits it.
+	// an old hub ignores it, an old agent omits it.
 	VersionEnv map[string]string `json:"version_env,omitempty"`
 }
 

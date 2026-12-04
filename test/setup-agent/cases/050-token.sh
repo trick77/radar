@@ -66,7 +66,7 @@ VALS=$(values nohub "")
 AGENT_VALUES_FILE="$VALS"
 run_setup --token-file "$(token_file nohub)" --template-dir "$TEMPLATES" --output-dir "$OUT"
 assert_eq 1 "$RUN_RC" "an empty hub URL fails"
-assert_contains "$RUN_OUT" "the Radar URL is required" "and says it is required"
+assert_contains "$RUN_OUT" "the Radar hub URL is required" "and says it is required"
 
 VALS=$(values http "http://radar.lan:8080")
 AGENT_VALUES_FILE="$VALS"

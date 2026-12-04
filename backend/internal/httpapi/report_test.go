@@ -141,7 +141,7 @@ func TestReport_oddEntrySkipped(t *testing.T) {
 	}
 	h, _, err := fx.st.HostByName(ctx, "web1")
 	must(t, err)
-	if !strings.Contains(h.CollectError, "2 entries skipped by the server") {
+	if !strings.Contains(h.CollectError, "2 entries skipped by the hub") {
 		t.Errorf("collect error = %q", h.CollectError)
 	}
 	pkgs, err := fx.st.HostPackages(ctx, fx.host.ID)
