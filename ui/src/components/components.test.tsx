@@ -5,7 +5,7 @@ import { Cell } from "./Cell";
 import { Empty, SkeletonRows } from "./Empty";
 import { ErrorNote } from "./ErrorNote";
 import { Header } from "./Header";
-import { isLevel, LevelBadge } from "./LevelBadge";
+import { ActionBadge, isLevel, LevelBadge } from "./LevelBadge";
 import { iconFor, ProductIcon } from "./ProductIcon";
 import { SignalChips } from "./SignalChips";
 import { gridStep, TrendChart } from "./TrendChart";
@@ -23,6 +23,20 @@ test("LevelBadge says the action in words", () => {
   expect(isLevel("soon")).toBe(true);
   expect(isLevel("clear")).toBe(false);
   expect(isLevel(null)).toBe(false);
+});
+
+test("ActionBadge says the first scan is running until it is done", () => {
+  render(
+    <>
+      <ActionBadge level="clear" baselined={false} />
+      <ActionBadge level="watch" baselined={false} />
+      <ActionBadge level="soon" baselined />
+    </>,
+  );
+  expect(screen.getByText("First scan running")).toHaveClass("text-muted");
+  expect(screen.queryByText("Nothing to do")).toBeNull();
+  expect(screen.getByText("Watch")).toHaveClass("do", "do-watch");
+  expect(screen.getByText("Patch soon")).toHaveClass("do", "do-soon");
 });
 
 test("ProductIcon picks by icon, kind, id, then the initial", () => {

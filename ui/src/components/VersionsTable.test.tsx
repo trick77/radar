@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 
 import type { VersionRow, VulnRef } from "../api/types";
-import { product } from "../test/fixtures";
+import { product, running } from "../test/fixtures";
 import {
   compareWithRunning,
   groupVersions,
@@ -185,8 +185,11 @@ describe("VersionsTable", () => {
 
     const yours = screen.getByText("3.4.5").closest("tr")!;
     expect(yours).toHaveClass("row-you");
-    // No agent reports this version: the pill keeps the count, no host line.
-    expect(within(yours).getByText("in use · 3 hosts")).toHaveClass("pill");
+    // Only the watchlist lists this version: no host count, no host line.
+    expect(within(yours).getByText("in use · from watchlist")).toHaveClass(
+      "pill",
+    );
+    expect(within(yours).queryByText(/host/)).toBeNull();
     expect(yours.querySelector(".l2")).toBeNull();
     expect(within(yours).getByText("yours")).toBeInTheDocument();
 
@@ -232,6 +235,20 @@ describe("VersionsTable", () => {
     );
     // A version nobody runs names no host, even when one reports it.
     expect(screen.queryByRole("link", { name: "other" })).toBeNull();
+  });
+
+  test("a reported version without a named host claims no source", () => {
+    render(
+      <VersionsTable
+        product={product({
+          running: [running({ version: "3.4.5", reported: true })],
+        })}
+        rows={rows}
+        vulns={vulns}
+      />,
+    );
+    const yours = screen.getByText("3.4.5").closest("tr")!;
+    expect(within(yours).getByText(/^in use/)).toHaveTextContent(/^in use$/);
   });
 
   test("a gap opens in place and closes again", () => {

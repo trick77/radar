@@ -17,3 +17,20 @@ export function isLevel(s: string | null | undefined): s is Level {
 export function LevelBadge({ level }: { level: Level | "clear" }) {
   return <span className={`do do-${level}`}>{levelLabel[level]}</span>;
 }
+
+// ActionBadge is a product's Action: before its first scan is complete Radar
+// cannot know there is nothing to do, so a clear level reads as the scan.
+export function ActionBadge({
+  level,
+  baselined,
+}: {
+  level: Level | "clear";
+  baselined: boolean;
+}) {
+  if (level === "clear" && !baselined) {
+    return (
+      <span className="text-muted whitespace-nowrap">First scan running</span>
+    );
+  }
+  return <LevelBadge level={level} />;
+}

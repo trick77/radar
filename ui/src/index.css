@@ -541,9 +541,8 @@ a {
     padding-bottom: 1px;
   }
   a.lnk::after {
-    content: " \203A";
+    content: " \2192";
     color: var(--color-accent);
-    font-weight: 600;
   }
   a.lnk:hover {
     border-color: var(--color-accent);
@@ -611,7 +610,7 @@ a {
   }
   .act li {
     display: grid;
-    grid-template-columns: 92px 128px 150px minmax(0, 1fr) 10px;
+    grid-template-columns: 92px 128px 150px minmax(0, 1fr) 16px;
     gap: 14px;
     padding: 9px 18px;
     border-bottom: 1px solid var(--color-raised);
@@ -622,11 +621,9 @@ a {
     border-bottom: 0;
   }
   .act li.go::after {
-    content: "\203A";
+    content: "\2192";
     color: var(--color-accent);
-    font-weight: 600;
-    font-size: 17px;
-    line-height: 1;
+    font-size: 14px;
   }
   .act .when {
     color: var(--color-muted);
@@ -1388,7 +1385,7 @@ a {
     margin-top: 16px;
   }
   .act li {
-    grid-template-columns: minmax(0, 1fr) 10px;
+    grid-template-columns: minmax(0, 1fr) 16px;
     gap: 2px 10px;
   }
   .act li > * {

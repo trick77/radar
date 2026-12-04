@@ -132,7 +132,9 @@ test("header, running, lines, components, findings", async () => {
   // Running: support, latest in line, latest, the hint.
   expect(screen.getByText("update available")).toBeInTheDocument();
   expect(screen.getAllByText("4.2.0")).toHaveLength(1);
-  expect(screen.getByText("line 3.4 · 1 host")).toBeInTheDocument();
+  // Only the watchlist lists 3.4.0: no host count.
+  expect(screen.getByText("line 3.4 · from watchlist")).toBeInTheDocument();
+  expect(screen.queryByText(/1 host/)).toBeNull();
 
   // Lines: newest first, the one in use marked, LTS as a word.
   const lineCells = screen
@@ -199,16 +201,49 @@ test("one component, several running versions, nothing open", async () => {
   });
   getProductMock.mockResolvedValue(d);
   render(<ProductPage id="php" />);
-  expect(await screen.findByText("first scan running")).toBeInTheDocument();
+  expect(await screen.findByText("First scan running")).toBeInTheDocument();
   expect(screen.queryByRole("heading", { name: /Components/ })).toBeNull();
   expect(screen.getByText("up to date")).toBeInTheDocument();
-  expect(screen.getByText(/3 hosts/)).toBeInTheDocument();
+  expect(screen.getAllByText(/from watchlist/)).toHaveLength(2);
+  expect(screen.queryByText(/hosts?\b/)).toBeNull();
   expect(screen.getByText("against 8.3.30, 8.4.1")).toBeInTheDocument();
   expect(
     screen.getByText("Nothing open against your versions."),
   ).toBeInTheDocument();
   expect(screen.getByText("No release lines known yet.")).toBeInTheDocument();
   expect(screen.getByText("Nothing resolved yet.")).toBeInTheDocument();
+});
+
+test("header action before and after the first scan", async () => {
+  const d = detail();
+  d.product.level = "clear";
+  d.product.baselined = false;
+  getProductMock.mockResolvedValue(d);
+  const { unmount } = render(<ProductPage id="spring-boot" />);
+  expect(await screen.findByText("First scan running")).toHaveClass(
+    "text-muted",
+  );
+  expect(screen.queryByText("Nothing to do")).toBeNull();
+  unmount();
+
+  const done = detail();
+  done.product.level = "clear";
+  done.product.baselined = true;
+  getProductMock.mockResolvedValue(done);
+  const second = render(<ProductPage id="spring-boot" />);
+  expect(await screen.findByText("Nothing to do")).toHaveClass("do-clear");
+  expect(screen.queryByText("First scan running")).toBeNull();
+  second.unmount();
+
+  const found = detail();
+  found.product.level = "watch";
+  found.product.baselined = false;
+  getProductMock.mockResolvedValue(found);
+  render(<ProductPage id="spring-boot" />);
+  expect(
+    await screen.findByText("Watch", { selector: ".phead-side .do" }),
+  ).toHaveClass("do-watch");
+  expect(screen.queryByText("First scan running")).toBeNull();
 });
 
 test("upgrade targets say what is known about them", async () => {
@@ -255,7 +290,7 @@ test("no upgrade target line before the first scan", async () => {
   ];
   getProductMock.mockResolvedValue(d);
   render(<ProductPage id="spring-boot" />);
-  expect(await screen.findByText("first scan running")).toBeInTheDocument();
+  await screen.findByRole("heading", { name: "Spring Boot" });
   expect(screen.queryByText(/known vulnerabilit/)).toBeNull();
 });
 
@@ -336,7 +371,7 @@ test("no Versions section before the first scan", async () => {
   d.product.baselined = false;
   getProductMock.mockResolvedValue(d);
   render(<ProductPage id="spring-boot" />);
-  expect(await screen.findByText("first scan running")).toBeInTheDocument();
+  await screen.findByRole("heading", { name: "Spring Boot" });
   expect(screen.queryByRole("heading", { name: /^Versions/ })).toBeNull();
   expect(screen.queryByText("4.2.0", { selector: ".vtable *" })).toBeNull();
 });
@@ -369,6 +404,34 @@ test("running rows link the hosts reported running them", async () => {
   expect(l2).toHaveTextContent(
     "line 3.4 · 7 hosts · db1, h3, h4, h5, h6 +2 more",
   );
+});
+
+test("a running row counts only the hosts that report it", async () => {
+  const d = detail({
+    hosts: [
+      { name: "web1", version: "3.4.0", state: "ok" },
+      { name: "web2", version: "3.4.0", state: "ok" },
+    ],
+  });
+  // Listed in the watchlist too: its stored count does not add a host.
+  d.product.running[0].hosts = 3;
+  d.product.running[0].reported = true;
+  getProductMock.mockResolvedValue(d);
+  render(<ProductPage id="spring-boot" />);
+  const web1 = await screen.findByRole("link", { name: "web1" });
+  expect(web1.closest(".l2")).toHaveTextContent(
+    "line 3.4 · 2 hosts · web1, web2",
+  );
+  expect(screen.queryByText(/from watchlist/)).toBeNull();
+});
+
+test("a reported running row without a named host claims no source", async () => {
+  const d = detail();
+  d.product.running[0].reported = true;
+  getProductMock.mockResolvedValue(d);
+  render(<ProductPage id="spring-boot" />);
+  expect(await screen.findByText("line 3.4")).toBeInTheDocument();
+  expect(screen.queryByText(/from watchlist/)).toBeNull();
 });
 
 test("the version in use names its hosts in the Versions table", async () => {
