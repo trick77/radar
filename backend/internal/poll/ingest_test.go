@@ -19,6 +19,7 @@ import (
 	"github.com/trick77/radar/internal/source/signal"
 	"github.com/trick77/radar/internal/store"
 	"github.com/trick77/radar/internal/vercmp"
+	"github.com/trick77/radar/internal/watch"
 )
 
 func TestReleases(t *testing.T) {
@@ -311,6 +312,37 @@ func TestCycles(t *testing.T) {
 	e.run(t, e.p.PassDaily)
 	if st := e.state(t, SrcEOL); st.ErrText != "eol down" {
 		t.Errorf("eol state = %+v", st)
+	}
+}
+
+// Removing a go product's eol slug clears the release lines stored under it on the next daily pass.
+func TestCyclesClearedWhenTheGoSlugGoes(t *testing.T) {
+	body, err := os.ReadFile(filepath.Join("..", "source", "release", "testdata", "eol-php.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/eol/api/traefik.json" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+	traefik := watch.Product{ID: "traefik", Name: "Traefik", Kind: watch.KindGo,
+		Package: "github.com/traefik/traefik/v3", EOL: "traefik"}
+	e := newEnv(t, traefik)
+	e.p.o.Sources = NewSources(nil, realConfig(srv.URL))
+	e.run(t, e.p.PassDaily)
+	if cs, err := e.st.Cycles(ctx, "traefik"); err != nil || len(cs) == 0 {
+		t.Fatalf("cycles with a slug = %d, %v", len(cs), err)
+	}
+	traefik.EOL = ""
+	e.sync(t, traefik)
+	e.clk.add(24 * time.Hour)
+	e.run(t, e.p.PassDaily)
+	if cs, err := e.st.Cycles(ctx, "traefik"); err != nil || len(cs) != 0 {
+		t.Errorf("cycles after the slug went = %+v, %v; want none", cs, err)
 	}
 }
 
@@ -649,8 +681,8 @@ func TestRealSourcesGoCycles(t *testing.T) {
 		t.Fatalf("cycles = %v, %v", cs, err)
 	}
 	cs, err = s.Cycles(ctx, store.Product{ID: "other", Kind: "go"})
-	if err != nil || cs != nil {
-		t.Errorf("cycles without a slug = %v, %v", cs, err)
+	if err != nil || cs == nil || len(cs) != 0 {
+		t.Errorf("cycles without a slug = %#v, %v; want an empty non-nil slice", cs, err)
 	}
 	mu.Lock()
 	defer mu.Unlock()

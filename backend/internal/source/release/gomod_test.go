@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -66,7 +67,7 @@ func TestGoModule(t *testing.T) {
 	for _, r := range rs {
 		got = append(got, r.Version)
 	}
-	if want := []string{"3.7.9", "3.8.0-rc.1", "3.8.0"}; strings.Join(got, " ") != strings.Join(want, " ") {
+	if want := []string{"2.0.0", "3.7.9", "3.8.0-rc.1", "3.8.0"}; strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Fatalf("versions = %v, want %v", got, want)
 	}
 	assertSorted(t, vercmp.Dotted, rs)
@@ -81,6 +82,28 @@ func TestGoModule(t *testing.T) {
 	}
 	if p := paths(); len(p) == 0 || p[0] != "/github.com/traefik/traefik/v3/@v/list" {
 		t.Errorf("paths = %v", p)
+	}
+}
+
+func TestGoModuleIncompatible(t *testing.T) {
+	srv, paths := goProxy(t, "v25.0.6+incompatible\nv25.0.5+incompatible\nv25.0.5\nv1.13.1\n")
+	rs, err := goSources(srv.URL).GoModule(context.Background(), "github.com/docker/docker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range rs {
+		got = append(got, r.Version)
+	}
+	if want := []string{"1.13.1", "25.0.5", "25.0.6"}; strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("versions = %v, want %v", got, want)
+	}
+	if r, _ := find(rs, "25.0.6"); r.Published.IsZero() {
+		t.Errorf("25.0.6 = %+v, want a date", r)
+	}
+	// The .info request names the version as the proxy lists it.
+	if !slices.Contains(paths(), "/github.com/docker/docker/@v/v25.0.6+incompatible.info") {
+		t.Errorf("paths = %v", paths())
 	}
 }
 

@@ -151,9 +151,13 @@ func Convert(raw json.RawMessage, pkg source.PackageRef) (a source.Advisory, ok 
 		if !samePackage(e.Package.Ecosystem, e.Package.Name, pkg) {
 			continue
 		}
-		af := source.Affected{Package: pkg, Ranges: ranges(e.Ranges)}
-		if len(e.Versions) > 0 {
-			af.Versions = append([]string(nil), e.Versions...)
+		norm := func(v string) string { return v }
+		if strings.EqualFold(pkg.Ecosystem, "go") {
+			norm = goVersion
+		}
+		af := source.Affected{Package: pkg, Ranges: ranges(e.Ranges, norm)}
+		for _, v := range e.Versions {
+			af.Versions = append(af.Versions, norm(v))
 		}
 		if len(af.Ranges) == 0 && len(af.Versions) == 0 {
 			continue
@@ -235,8 +239,13 @@ func normPyPI(s string) string {
 	return b.String()
 }
 
-// ranges walks the events of every ECOSYSTEM and SEMVER range; GIT ranges are ignored.
-func ranges(rs []osvRange) []vercmp.Range {
+// goVersion drops the "+incompatible" a Go version of major 2 or above carries on a module without a /vN path: the
+// release adapter stores that version without it, and the version scheme cannot parse it.
+func goVersion(v string) string { return strings.TrimSuffix(v, "+incompatible") }
+
+// ranges walks the events of every ECOSYSTEM and SEMVER range, passing each version through norm; GIT ranges are
+// ignored.
+func ranges(rs []osvRange, norm func(string) string) []vercmp.Range {
 	var out []vercmp.Range
 	for _, r := range rs {
 		if r.Type != "ECOSYSTEM" && r.Type != "SEMVER" {
@@ -249,20 +258,20 @@ func ranges(rs []osvRange) []vercmp.Range {
 				if cur != nil {
 					continue // still open: the earlier introduction stands
 				}
-				intro := *ev.Introduced
+				intro := norm(*ev.Introduced)
 				if intro == "0" {
 					intro = ""
 				}
 				cur = &vercmp.Range{Introduced: intro}
 			case ev.Fixed != nil:
 				if cur != nil {
-					cur.Fixed = *ev.Fixed
+					cur.Fixed = norm(*ev.Fixed)
 					out = append(out, *cur)
 					cur = nil
 				}
 			case ev.LastAffected != nil:
 				if cur != nil {
-					cur.LastAffected = *ev.LastAffected
+					cur.LastAffected = norm(*ev.LastAffected)
 					out = append(out, *cur)
 					cur = nil
 				}

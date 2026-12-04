@@ -478,7 +478,7 @@ func (p *Poller) ingestCycles(ctx context.Context, ps *pass) error {
 			ps.fail(SrcEOL, err)
 			continue
 		}
-		if cs == nil {
+		if cs == nil { // no cycle source: leave the stored lines alone; an empty slice clears them below
 			continue
 		}
 		ps.succeed(SrcEOL)

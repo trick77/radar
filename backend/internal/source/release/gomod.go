@@ -13,11 +13,16 @@ import (
 
 // goInfoMax caps the .info requests per call: the proxy answers one request per version, and only the newest
 // releases' dates matter for the version table, so a module with hundreds of tags would otherwise cost hundreds of
-// requests per pass.
+// requests per pass. An older release comes back without a date; the store keeps the date it already has.
 const goInfoMax = 30
 
-// GoModule lists the releases of a Go module from {GoProxy}/{module}/@v/list. Versions not valid under Dotted
-// (pseudo-versions, "+incompatible") are dropped and the leading "v" is stripped. Published comes from
+// goIncompatible marks a tag of major 2 or above on a module without a /vN path; the version itself is the part
+// before it.
+const goIncompatible = "+incompatible"
+
+// GoModule lists the releases of a Go module from {GoProxy}/{module}/@v/list. The leading "v" and a trailing
+// "+incompatible" are stripped (a version listed in both forms counts once); what is then not valid under Dotted
+// (pseudo-versions) is dropped. Published comes from
 // {GoProxy}/{module}/@v/{version}.info for the newest goInfoMax stable releases only; a failing .info leaves the date
 // unset.
 func (s Sources) GoModule(ctx context.Context, module string) ([]source.Release, error) {
@@ -33,10 +38,11 @@ func (s Sources) GoModule(ctx context.Context, module string) ([]source.Release,
 	var rs []source.Release
 	for _, line := range strings.Split(string(body), "\n") {
 		raw := strings.TrimSpace(line)
-		if !strings.HasPrefix(raw, "v") || !vercmp.Valid(vercmp.Dotted, raw) {
+		plain := strings.TrimSuffix(raw, goIncompatible)
+		if !strings.HasPrefix(plain, "v") || !vercmp.Valid(vercmp.Dotted, plain) {
 			continue
 		}
-		v := strings.TrimPrefix(raw, "v")
+		v := strings.TrimPrefix(plain, "v")
 		if _, dup := tag[v]; dup {
 			continue
 		}

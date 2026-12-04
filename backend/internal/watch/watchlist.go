@@ -10,6 +10,8 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -71,9 +73,9 @@ var (
 	idPattern        = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 	repoPattern      = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 	packagistPattern = regexp.MustCompile(`^[^/\s]+/[^/\s]+$`)
-	// goModulePattern is a Go module path: a host with a dot, then at least one more segment, e.g.
-	// "github.com/traefik/traefik/v3".
-	goModulePattern = regexp.MustCompile(`^[A-Za-z0-9_~-]+(?:\.[A-Za-z0-9_~-]+)+(?:/[A-Za-z0-9._~-]+)+$`)
+	// goModulePattern is a Go module path: a host with a dot, then optional path segments, e.g.
+	// "github.com/traefik/traefik/v3" or "tailscale.com".
+	goModulePattern = regexp.MustCompile(`^[A-Za-z0-9_~-]+(?:\.[A-Za-z0-9_~-]+)+(?:/[A-Za-z0-9._~-]+)*$`)
 	eolPattern      = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*$`)
 )
 
@@ -97,11 +99,34 @@ func Load(path string) (Watchlist, error) {
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		return Watchlist{}, fmt.Errorf("%s: more than one YAML document", path)
 	}
+	w.normalize()
 	if err := w.Validate(); err != nil {
 		return Watchlist{}, fmt.Errorf("%s: %w", path, err)
 	}
 	w.fillDefaults()
 	return w, nil
+}
+
+// normalize rewrites values into the form they are stored and compared in, ahead of Validate so a duplicate shows:
+// a go product's running versions lose one leading "v", as its releases are stored without it.
+func (w *Watchlist) normalize() {
+	for i := range w.Products {
+		p := &w.Products[i]
+		if p.Kind != KindGo {
+			continue
+		}
+		for j, v := range p.Running {
+			p.Running[j] = TrimGoVersionPrefix(v)
+		}
+	}
+}
+
+// TrimGoVersionPrefix drops one leading "v" or "V" from a Go version ("v3.8.0" → "3.8.0").
+func TrimGoVersionPrefix(v string) string {
+	if strings.HasPrefix(v, "v") || strings.HasPrefix(v, "V") {
+		return v[1:]
+	}
+	return v
 }
 
 func (w *Watchlist) fillDefaults() {
@@ -180,23 +205,63 @@ func checkRunning(running []string, fault func(string, ...any)) {
 	}
 }
 
-// imageOwner is a product listing an image pattern.
-type imageOwner struct {
-	label string
-	kind  Kind
-	major int
+// ImageMajors are the major versions whose images a product takes: a jdk product its major, a go product the major
+// of its module path; nil (every major) for the other kinds and for a jdk product without a major.
+func (p Product) ImageMajors() []int {
+	switch p.Kind {
+	case KindJDK:
+		if p.Major > 0 {
+			return []int{p.Major}
+		}
+	case KindGo:
+		return GoModuleMajors(p.Package)
+	}
+	return nil
 }
 
-// shares reports whether o and other may list the same pattern: two jdk products of different majors may, as the
-// mapper tells their images apart by the tag's major.
+var (
+	goMajorSuffix  = regexp.MustCompile(`/v([0-9]+)$`)
+	gopkgInVersion = regexp.MustCompile(`^gopkg\.in/.*\.v([0-9]+)$`)
+)
+
+// GoModuleMajors are the majors a Go module path covers: N for a "/vN" suffix (N >= 2), N for a gopkg.in path ending
+// in ".vN", else 0 and 1, the majors that need no suffix.
+func GoModuleMajors(module string) []int {
+	for _, re := range []*regexp.Regexp{gopkgInVersion, goMajorSuffix} {
+		if m := re.FindStringSubmatch(module); m != nil {
+			if n, err := strconv.Atoi(m[1]); err == nil && (n >= 2 || re == gopkgInVersion) {
+				return []int{n}
+			}
+		}
+	}
+	return []int{0, 1}
+}
+
+// imageOwner is a product listing an image pattern.
+type imageOwner struct {
+	label  string
+	kind   Kind
+	majors []int
+}
+
+// shares reports whether o and other may list the same pattern: two jdk products, or two go products, whose majors do
+// not overlap may, as the mapper tells their images apart by the tag's major.
 func (o imageOwner) shares(other imageOwner) bool {
-	return o.label != other.label && o.kind == KindJDK && other.kind == KindJDK && o.major != other.major
+	if o.label == other.label || o.kind != other.kind || len(o.majors) == 0 || len(other.majors) == 0 {
+		return false
+	}
+	for _, m := range o.majors {
+		if slices.Contains(other.majors, m) {
+			return false
+		}
+	}
+	return true
 }
 
 // checkImages checks a product's image patterns; owner maps each pattern seen so far to the products listing it, so
-// one pattern cannot name two products (jdk products of different majors excepted).
+// one pattern cannot name two products (jdk or go products of different majors excepted).
 func checkImages(p Product, label string, owner map[string][]imageOwner, fault func(string, ...any)) {
-	me := imageOwner{label: label, kind: p.Kind, major: p.Major}
+	me := imageOwner{label: label, kind: p.Kind, majors: p.ImageMajors()}
 	for _, pat := range p.Images {
 		if pat == "" {
 			fault("image pattern is empty")

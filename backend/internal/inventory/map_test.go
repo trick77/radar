@@ -127,6 +127,8 @@ func TestMapper_ImageGo(t *testing.T) {
 		{"major tag with label", "traefik:v3", "v3.8.0", Assignment{"traefik", "3.8.0"}},
 		{"minor tag with label", "ghcr.io/authelia/authelia:4.39", "4.39.28", Assignment{"authelia", "4.39.28"}},
 		{"latest without label", "traefik:latest", "", Assignment{"traefik", ""}},
+		{"other major", "traefik:v2.11.5", "", Assignment{}},
+		{"other major in the label", "traefik:latest", "v2.11.5", Assignment{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := m.Image(tc.image, nil, tc.label); got != tc.want {
@@ -136,10 +138,45 @@ func TestMapper_ImageGo(t *testing.T) {
 	}
 }
 
+func TestMapper_ImageGoMajor(t *testing.T) {
+	gomod := func(id, module string) watch.Product {
+		return watch.Product{ID: id, Name: id, Kind: watch.KindGo, Package: module, Images: []string{"**/traefik"}}
+	}
+	m := NewMapper(watch.Watchlist{Products: []watch.Product{
+		gomod("traefik3", "github.com/traefik/traefik/v3"),
+		gomod("traefik2", "github.com/traefik/traefik/v2"),
+	}})
+	for _, tc := range []struct {
+		image, label string
+		want         Assignment
+	}{
+		{"traefik:v2.11.5", "", Assignment{"traefik2", "2.11.5"}},
+		{"traefik:v3.8.0", "", Assignment{"traefik3", "3.8.0"}},
+		{"traefik:v3", "v3.8.0", Assignment{"traefik3", "3.8.0"}},
+		{"traefik:latest", "", Assignment{"traefik3", ""}},
+	} {
+		if got := m.Image(tc.image, nil, tc.label); got != tc.want {
+			t.Errorf("Image(%q, label %q) = %+v, want %+v", tc.image, tc.label, got, tc.want)
+		}
+	}
+	// Without a /vN suffix a module covers majors 0 and 1.
+	m = NewMapper(watch.Watchlist{Products: []watch.Product{gomod("old", "github.com/traefik/traefik")}})
+	for image, want := range map[string]Assignment{
+		"traefik:v0.9.0":  {"old", "0.9.0"},
+		"traefik:v1.7.34": {"old", "1.7.34"},
+		"traefik:v2.11.5": {},
+	} {
+		if got := m.Image(image, nil, ""); got != want {
+			t.Errorf("Image(%q) = %+v, want %+v", image, got, want)
+		}
+	}
+}
+
 func TestMapper_Package(t *testing.T) {
 	m := NewMapper(watch.Watchlist{Products: []watch.Product{
 		{ID: "lite", Name: "Lite", Kind: watch.KindPyPI, Package: "Lite_LLM.proxy"},
 		{ID: "boot", Name: "Boot", Kind: watch.KindMavenBoot, Components: watch.DefaultBootComponents()},
+		{ID: "traefik", Name: "Traefik", Kind: watch.KindGo, Package: "github.com/traefik/traefik/v3"},
 	}})
 	for _, tc := range []struct {
 		eco, name, version string
@@ -152,6 +189,9 @@ func TestMapper_Package(t *testing.T) {
 		{"Maven", "org.springframework.boot:spring-boot", "3.4.0", Assignment{"boot", "3.4.0"}},
 		{"Maven", "org.springframework:spring-core", "6.2.0", Assignment{}},
 		{"npm", "lite-llm-proxy", "1.0.0", Assignment{}},
+		{"Go", "github.com/traefik/traefik/v3", "v3.8.0", Assignment{"traefik", "3.8.0"}},
+		{"Go", "github.com/traefik/traefik/v3", "3.8.0", Assignment{"traefik", "3.8.0"}},
+		{"Go", "github.com/Traefik/traefik/v3", "v3.8.0", Assignment{}},
 	} {
 		if got := m.Package(tc.eco, tc.name, tc.version); got != tc.want {
 			t.Errorf("Package(%q, %q, %q) = %+v, want %+v", tc.eco, tc.name, tc.version, got, tc.want)

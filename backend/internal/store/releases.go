@@ -11,7 +11,8 @@ import (
 	"github.com/trick77/radar/internal/source"
 )
 
-// PutReleases upserts a component's releases; a stored release keeps its first_seen. added lists the versions not
+// PutReleases upserts a component's releases; a stored release keeps its first_seen, and its published date when
+// the new one is unknown. added lists the versions not
 // stored before, in the order of rs.
 func (s *Store) PutReleases(ctx context.Context, productID, component string, rs []source.Release, now time.Time) (added []string, err error) {
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
@@ -30,7 +31,9 @@ func (s *Store) PutReleases(ctx context.Context, productID, component string, rs
 				added = append(added, r.Version)
 				continue
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE release SET published = ?, prerelease = ?, yanked = ?
+			// No source takes a date back; an adapter that did not fetch one (the Go proxy past its newest releases,
+			// a failed request) must not erase the stored one.
+			if _, err := tx.ExecContext(ctx, `UPDATE release SET published = COALESCE(?, published), prerelease = ?, yanked = ?
 				WHERE product_id = ? AND component = ? AND version = ?`, nullTime(r.Published), boolInt(r.Prerelease),
 				boolInt(r.Yanked), productID, component, r.Version); err != nil {
 				return err

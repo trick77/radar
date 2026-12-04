@@ -191,6 +191,14 @@ func TestValidate_faults(t *testing.T) {
 			{ID: "b", Name: "B", Kind: KindJDK, Major: 25, Images: []string{"**/eclipse-temurin"}},
 			{ID: "c", Name: "C", Kind: KindPHP, Images: []string{"**/eclipse-temurin"}},
 		}}, `product c: image pattern "**/eclipse-temurin" is also listed by product a`},
+		{"image in two go products of one major", Watchlist{Products: []Product{
+			{ID: "a", Name: "A", Kind: KindGo, Package: "github.com/traefik/traefik/v3", Images: []string{"**/traefik"}},
+			{ID: "b", Name: "B", Kind: KindGo, Package: "example.com/traefik/v3", Images: []string{"**/traefik"}},
+		}}, `product b: image pattern "**/traefik" is also listed by product a`},
+		{"image in two go products of majors 0 and 1", Watchlist{Products: []Product{
+			{ID: "a", Name: "A", Kind: KindGo, Package: "example.com/a", Images: []string{"**/app"}},
+			{ID: "b", Name: "B", Kind: KindGo, Package: "example.com/b", Images: []string{"**/app"}},
+		}}, `product b: image pattern "**/app" is also listed by product a`},
 		{"image twice in one jdk product", Watchlist{Products: []Product{
 			{ID: "a", Name: "A", Kind: KindJDK, Major: 21, Images: []string{"**/eclipse-temurin"}},
 			{ID: "b", Name: "B", Kind: KindJDK, Major: 25, Images: []string{"**/eclipse-temurin", "**/eclipse-temurin"}},
@@ -239,9 +247,51 @@ func TestValidate_acceptsEveryKind(t *testing.T) {
 			Images: []string{"localhost:5000/wp?/[a-z]*"}},
 		{ID: "traefik", Name: "Traefik", Kind: KindGo, Package: "github.com/traefik/traefik/v3", Repo: "traefik/traefik",
 			EOL: "traefik", Images: []string{"**/traefik"}},
+		{ID: "traefik2", Name: "Traefik 2", Kind: KindGo, Package: "github.com/traefik/traefik/v2",
+			Images: []string{"**/traefik"}},
+		{ID: "tailscale", Name: "Tailscale", Kind: KindGo, Package: "tailscale.com"},
 	}, Intervals: map[string]string{"osv": "1m"}}
 	if err := w.Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestGoModuleMajors(t *testing.T) {
+	for module, want := range map[string][]int{
+		"github.com/traefik/traefik/v3": {3},
+		"github.com/traefik/traefik/v2": {2},
+		"github.com/traefik/traefik":    {0, 1},
+		"example.com/m/v1":              {0, 1},
+		"tailscale.com":                 {0, 1},
+		"gopkg.in/yaml.v3":              {3},
+		"gopkg.in/yaml.v1":              {1},
+	} {
+		if got := GoModuleMajors(module); !reflect.DeepEqual(got, want) {
+			t.Errorf("GoModuleMajors(%q) = %v, want %v", module, got, want)
+		}
+	}
+	if got := (Product{Kind: KindPHP, Major: 8}).ImageMajors(); got != nil {
+		t.Errorf("php majors = %v, want nil", got)
+	}
+}
+
+func TestLoad_goRunningLosesTheV(t *testing.T) {
+	w, err := Load(write(t, "products:\n  - id: traefik\n    name: Traefik\n    kind: go\n"+
+		"    package: github.com/traefik/traefik/v3\n    running: [\"v3.8.0\", \"V3.7.0\", \"3.6.0\"]\n"+
+		"  - id: php\n    name: PHP\n    kind: php\n    running: [\"v8.3.0\"]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := w.Products[0].Running, []string{"3.8.0", "3.7.0", "3.6.0"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("go running = %v, want %v", got, want)
+	}
+	if got := w.Products[1].Running; !reflect.DeepEqual(got, []string{"v8.3.0"}) {
+		t.Errorf("php running = %v, want it untouched", got)
+	}
+	_, err = Load(write(t, "products:\n  - id: traefik\n    name: Traefik\n    kind: go\n"+
+		"    package: github.com/traefik/traefik/v3\n    running: [\"v3.8.0\", \"3.8.0\"]\n"))
+	if err == nil || !strings.Contains(err.Error(), `running version "3.8.0" listed twice`) {
+		t.Errorf("err = %v, want the duplicate found", err)
 	}
 }
 
