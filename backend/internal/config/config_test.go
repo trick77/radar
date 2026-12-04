@@ -34,12 +34,14 @@ func TestLoad_fromEnv(t *testing.T) {
 		"BACKEND_POLL_SLOW":    "2h",
 		"BACKEND_POLL_DAILY":   "2d",
 		"BACKEND_OFFLINE":      "true",
+		"BACKEND_LLM_MODEL":    "glm-5.3-flash",
 	}))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
 	want := Config{Addr: "127.0.0.1:9000", DataDir: "/data", ConfDir: "/conf", GitHubToken: "ghp_x",
-		NVDKey: "nvd-key", PollFast: 5 * time.Minute, PollSlow: 2 * time.Hour, PollDaily: 48 * time.Hour, Offline: true}
+		NVDKey: "nvd-key", PollFast: 5 * time.Minute, PollSlow: 2 * time.Hour, PollDaily: 48 * time.Hour, Offline: true,
+		LLMModel: "glm-5.3-flash"}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Errorf("Load = %+v, want %+v", cfg, want)
 	}
