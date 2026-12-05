@@ -153,9 +153,19 @@ func TestFetch(t *testing.T) {
 	}
 
 	_, err = Fetch(context.Background(), nil, srv.URL, "9.9.9")
-	var se *source.StatusError
-	if !errors.As(err, &se) || se.Code != http.StatusNotFound {
+	if !errors.Is(err, ErrNoRelease) ||
+		err.Error() != "boot 9.9.9: no Spring Boot BOM for this version on the Maven repository (check watchlist running:)" {
 		t.Errorf("404: err = %v (path %s)", err, path)
+	}
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(failing.Close)
+	_, err = Fetch(context.Background(), nil, failing.URL, "3.4.0")
+	var se *source.StatusError
+	if !errors.As(err, &se) || se.Code != http.StatusInternalServerError || errors.Is(err, ErrNoRelease) ||
+		!strings.HasPrefix(err.Error(), "bom: boot 3.4.0: source: ") {
+		t.Errorf("500: err = %v", err)
 	}
 	if _, err := Fetch(context.Background(), nil, srv.URL, "0.0.1"); err == nil {
 		t.Error("malformed: want error")

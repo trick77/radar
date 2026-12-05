@@ -235,6 +235,62 @@ func TestGitHubReleaseAnnouncements(t *testing.T) {
 	}
 }
 
+// realBoot answers BootVersions through the real Sources, everything else from the fake.
+type realBoot struct {
+	*fake
+	real Sources
+}
+
+func (r realBoot) BootVersions(ctx context.Context, v string, comps []Target) (map[string]string, error) {
+	return r.real.BootVersions(ctx, v, comps)
+}
+
+// A running Boot version Maven Central has no BOM for fails maven-bom with a hint at the watchlist; the product's
+// other running versions are still ingested. Another status keeps the raw error.
+func TestBootUnknownVersion(t *testing.T) {
+	pom, err := os.ReadFile(filepath.Join("..", "source", "bom", "testdata", "boot-dependencies-3.4.0.pom"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := http.StatusNotFound
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/spring-boot-dependencies-4.2.0.pom") {
+			_, _ = w.Write(pom)
+			return
+		}
+		w.WriteHeader(status)
+	}))
+	t.Cleanup(srv.Close)
+	p := bootProduct
+	p.Running = []string{"4.2.1", "4.2.0"}
+	e := newEnv(t, p)
+	e.p.o.Sources = realBoot{fake: e.src, real: NewSources(nil, SourceConfig{MavenURL: srv.URL})}
+
+	e.run(t, e.p.PassFast)
+	want := "spring 4.2.1: no Spring Boot BOM for this version on the Maven repository (check watchlist running:)"
+	if st := e.state(t, SrcBOM); st.ErrText != want {
+		t.Errorf("bom error = %q, want %q", st.ErrText, want)
+	}
+	cvs, err := e.st.ComponentVersions(ctx, "spring")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := map[string]bool{}
+	for _, cv := range cvs {
+		stored[cv.Running] = true
+	}
+	if !stored["4.2.0"] || stored["4.2.1"] {
+		t.Errorf("component versions stored for %v, want 4.2.0 only", stored)
+	}
+
+	status = http.StatusInternalServerError
+	e.run(t, e.p.PassFast)
+	if st := e.state(t, SrcBOM); !strings.HasPrefix(st.ErrText, "bom: boot 4.2.1: source: ") ||
+		!strings.HasSuffix(st.ErrText, "spring-boot-dependencies-4.2.1.pom: status 500") {
+		t.Errorf("bom error on 500 = %q, want the raw status error", st.ErrText)
+	}
+}
+
 func TestBootFailure(t *testing.T) {
 	e := newEnv(t, bootProduct)
 	e.src.bootErr = errors.New("bom: boot 3.4.0: status 404")
