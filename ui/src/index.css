@@ -578,16 +578,24 @@ a {
     border-bottom: 1px solid #5a5852;
     padding-bottom: 1px;
   }
-  /* An inline box holding a word joiner, not an inline-block: a line may
-     break before an inline-block, which left the chevron alone on a line. */
+  /* Text glyph after a no-break space: no break opportunity before it, so the
+     chevron never sits alone on a line; no image, so the CSP cannot block it.
+     Own colour, so the hover white on the link leaves it in accent. Larger
+     than the text with line-height 0, so it neither grows the line nor moves
+     the underline; top shifts its middle onto the x-height middle. Empty alt
+     text keeps screen readers quiet (fallback line for older browsers). Sans
+     on code links too: the mono font has a wide NBSP and no bold weight. */
   a.lnk::after {
-    content: "\2060";
-    padding: 0 0.14em 0 0.6em;
-    background-color: var(--color-accent);
-    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 6 10'%3E%3Cpath d='M1 1l4 4-4 4' fill='none' stroke='%23000' stroke-width='1.6'/%3E%3C/svg%3E")
-      no-repeat right 0.14em center / 0.3em 0.5em;
-    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 6 10'%3E%3Cpath d='M1 1l4 4-4 4' fill='none' stroke='%23000' stroke-width='1.6'/%3E%3C/svg%3E")
-      no-repeat right 0.14em center / 0.3em 0.5em;
+    content: "\00a0\203a";
+    content: "\00a0\203a" / "";
+    font-family: var(--font-sans);
+    color: var(--color-accent);
+    padding-right: 0.14em;
+    font-size: 1.25em;
+    line-height: 0;
+    font-weight: 600;
+    position: relative;
+    top: 0.12em;
   }
   a.lnk:hover {
     border-color: var(--color-accent);

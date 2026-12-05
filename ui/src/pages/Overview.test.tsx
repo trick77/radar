@@ -485,3 +485,8 @@ test("clip shortens long summaries at a word", () => {
   expect(c.endsWith("word…")).toBe(true);
   expect(clip("x".repeat(200), 10)).toBe("x".repeat(10) + "…");
 });
+
+test("clip drops trailing whitespace", () => {
+  expect(clip("short summary \n")).toBe("short summary");
+  expect(clip("abc " + " ".repeat(20), 10)).toBe("abc");
+});
