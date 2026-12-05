@@ -39,10 +39,12 @@ export function rowClick(to: string) {
   };
 }
 
-// clip shortens a summary to what fits two lines of a table cell.
+// clip shortens a summary to what fits two lines of a table cell. No trailing
+// whitespace: it would allow a line break before the link's chevron.
 export function clip(text: string, max = 110): string {
-  if (text.length <= max) return text;
-  const cut = text.slice(0, max);
+  const t = text.trimEnd();
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max);
   const space = cut.lastIndexOf(" ");
   return `${(space > max * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,.;:]+$/, "")}…`;
 }
