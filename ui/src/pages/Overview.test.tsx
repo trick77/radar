@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 
 import type { Overview } from "../api/types";
+import { actionHint } from "../components/LevelBadge";
 import type { ApiState } from "../data";
 import { bazarr, overview, product, running } from "../test/fixtures";
 import { clip, OverviewPage } from "./Overview";
@@ -127,7 +128,7 @@ test("support wording, unbaselined and empty products", () => {
   expect(boot.getByText("Patch now")).toHaveClass("do-now");
   expect(boot.getByText("First scan running")).toHaveClass("l2");
   expect(screen.getAllByText("First scan running")).toHaveLength(1);
-  expect(boot.queryByText("—", { selector: "td[colspan] *" })).toBeNull();
+  expect(boot.getByText("2 soon").closest(".rest")).toHaveClass("l2");
   // Running the latest gets no line of its own.
   expect(screen.queryByText("up to date")).toBeNull();
   const wp = within(
@@ -145,29 +146,32 @@ test("a fix only in a prerelease says no fix yet, counted on its own", () => {
     products: [product(), bazarr()],
   });
   render(<OverviewPage state={state({ data: o })} />);
-  const heads = screen
-    .getAllByRole("columnheader")
-    .map((h) => h.textContent)
-    .filter((t) => /Patch|No fix|Watch/.test(t ?? ""));
-  expect(heads).toEqual(["Patch now", "Patch soon", "No fix yet", "Watch"]);
+  const heads = screen.getAllByRole("columnheader");
+  expect(heads.map((h) => h.textContent)).toEqual([
+    "Product",
+    "Running",
+    "Latest",
+    "Action",
+    "Most urgent finding",
+  ]);
+  expect(
+    screen.getByRole("columnheader", { name: "Action" }).getAttribute("title"),
+  ).toContain("No fix yet:");
+  expect(screen.getByRole("columnheader", { name: "Action" })).toHaveClass(
+    "th-help",
+  );
 
   const tr = screen.getAllByRole("link", { name: "Bazarr" })[0].closest("tr")!;
   const r = within(tr);
-  expect(r.getByText("No fix yet")).toHaveClass("do", "do-nofix");
+  const badge = r.getByText("No fix yet");
+  expect(badge).toHaveClass("do", "do-nofix");
+  expect(badge.querySelector(".do-n")).toHaveTextContent(/^1$/);
+  expect(badge).toHaveAttribute("title", actionHint.nofix);
+  expect(tr.querySelector(".rest")).toHaveTextContent(/^2 to watch$/);
   expect(r.queryByText("Patch now")).toBeNull();
   expect(r.queryByText("up to date")).toBeNull();
   expect(r.queryByText("update available")).toBeNull();
-  const nums = [...tr.querySelectorAll("td.num")].map((td) => [
-    td.getAttribute("data-label"),
-    td.textContent,
-  ]);
-  expect(nums).toEqual([
-    ["Patch now", "0"],
-    ["Patch soon", "0"],
-    ["No fix yet", "1"],
-    ["Watch", "2"],
-  ]);
-  expect(r.getByText("1", { selector: ".cnt" })).toHaveClass("cnt-nofix");
+  expect(tr.querySelectorAll("td.num")).toHaveLength(0);
 
   // Its own tile, filtering the findings by action.
   const tile = screen.getByRole("link", { name: /No fix yet\s*1/ });
@@ -208,18 +212,66 @@ test("only a baselined clear product row is idle", () => {
     "text-muted",
   );
   expect(row("Fresh").queryByText("Nothing to do")).toBeNull();
-  expect(
-    row("Fresh").getByText("—", { selector: "td[colspan] *" }),
-  ).toHaveClass("text-faint");
-  // Findings in the first scan: badge, the note, the counts so far.
+  // Its zeros are not known yet: no count, no rest line.
+  expect(tr("Fresh").querySelector(".do-n")).toBeNull();
+  expect(tr("Fresh").querySelector(".rest")).toBeNull();
+  // Findings in the first scan: badge with its count, the note, the rest so
+  // far.
   expect(tr("Nginx")).not.toHaveClass("idle");
   expect(row("Nginx").getByText("Patch soon")).toHaveClass("do-soon");
+  expect(row("Nginx").getAllByText("First scan running")).toHaveLength(1);
   expect(row("Nginx").getByText("First scan running")).toHaveClass("l2");
-  expect(tr("Nginx").querySelector("td[colspan]")).toBeNull();
-  expect(tr("Nginx").querySelectorAll("td.num")).toHaveLength(4);
-  expect(
-    row("Fresh").getByText("—", { selector: "td[colspan] *" }).closest("td"),
-  ).toHaveAttribute("colspan", "4");
+});
+
+test("the action badge carries its count, the rest follow in a line", () => {
+  const o = overview({
+    products: [
+      product({
+        id: "php",
+        level: "now",
+        baselined: true,
+        counts: { now: 3, soon: 5, nofix: 0, watch: 43 },
+      }),
+      product({
+        id: "nginx",
+        name: "Nginx",
+        level: "soon",
+        counts: { now: 0, soon: 1, nofix: 2, watch: 0 },
+      }),
+    ],
+  });
+  render(<OverviewPage state={state({ data: o })} />);
+  const tr = screen.getAllByRole("link", { name: "PHP" })[0].closest("tr")!;
+  const badge = within(tr).getByText("Patch now");
+  expect(badge).toHaveClass("do", "do-now");
+  expect(badge).toHaveTextContent(/^Patch now 3$/);
+  expect(badge).toHaveAttribute("title", actionHint.now);
+  expect(badge.querySelector(".do-n")).toHaveTextContent(/^3$/);
+  const rest = tr.querySelector(".rest")!;
+  expect(rest).toHaveClass("l2");
+  expect(rest).toHaveTextContent(/^5 soon · 43 to watch$/);
+  // Each count stays on one line; the line wraps only between them.
+  const soon = within(rest as HTMLElement).getByText("5 soon");
+  expect(soon).toHaveClass("whitespace-nowrap");
+  expect(soon).not.toHaveClass("text-faint");
+  expect(within(rest as HTMLElement).getByText("43 to watch")).toHaveClass(
+    "whitespace-nowrap",
+    "text-faint",
+  );
+
+  // No fix yet keeps its urgency colour in the line.
+  const nginx = screen
+    .getAllByRole("link", { name: "Nginx" })[0]
+    .closest("tr")!;
+  expect(within(nginx).getByText("Patch soon")).toHaveAttribute(
+    "title",
+    actionHint.soon,
+  );
+  expect(nginx.querySelector(".rest")).toHaveTextContent(/^2 no fix$/);
+  expect(within(nginx).getByText("2 no fix")).toHaveClass(
+    "whitespace-nowrap",
+    "rest-nofix",
+  );
 });
 
 test("idle products come last, by name; the rest keep API order", () => {

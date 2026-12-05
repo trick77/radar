@@ -1,5 +1,5 @@
 // The overview: what needs doing, per product, over time, and lately.
-import type { MouseEvent } from "react";
+import { Fragment, type MouseEvent } from "react";
 
 import type {
   Action,
@@ -14,14 +14,16 @@ import { Empty, SkeletonRows } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
 import {
   ActionBadge,
+  actionHint,
   actions,
+  actionShort,
   countsKnown,
   levelLabel,
   updateOnly,
 } from "../components/LevelBadge";
 import { ProductIcon } from "../components/ProductIcon";
 import { formatDate, RelTime } from "../components/RelTime";
-import { Count, supportLine } from "../components/Support";
+import { supportLine } from "../components/Support";
 import { TrendChart } from "../components/TrendChart";
 import { knownText } from "../components/Upgrade";
 import type { ApiState } from "../data";
@@ -113,7 +115,38 @@ function ordered(products: ProductRow[]): ProductRow[] {
   return [...first, ...products.filter(updateOnly), ...idle];
 }
 
+const restClass: Partial<Record<Action, string>> = {
+  nofix: "rest-nofix",
+  watch: "text-faint",
+};
+
+// RestCounts lists the open counts besides the product's own action: no fix
+// in its urgency colour, to watch faint. A line wraps between counts, never
+// inside one.
+function RestCounts({ p }: { p: ProductRow }) {
+  const rest = actions.filter((a) => a !== p.level && p.counts[a] > 0);
+  if (rest.length === 0) return null;
+  return (
+    <span className="l2 rest">
+      {rest.map((a, i) => (
+        <Fragment key={a}>
+          {i > 0 && " · "}
+          <span
+            className={["whitespace-nowrap", restClass[a]]
+              .filter(Boolean)
+              .join(" ")}
+          >
+            {`${p.counts[a]} ${actionShort[a]}`}
+          </span>
+        </Fragment>
+      ))}
+    </span>
+  );
+}
+
 function ProductRowView({ p }: { p: ProductRow }) {
+  // Before the first scan finds anything, zero everywhere is not yet known.
+  const known = countsKnown(p);
   return (
     <tr
       className={isIdle(p) ? "go idle" : "go"}
@@ -139,21 +172,11 @@ function ProductRowView({ p }: { p: ProductRow }) {
           level={p.level}
           baselined={p.baselined}
           update={updateOnly(p)}
+          n={known && p.level !== "clear" ? p.counts[p.level] : undefined}
+          title={p.level !== "clear" ? actionHint[p.level] : undefined}
         />
+        {known && <RestCounts p={p} />}
       </Cell>
-      {countsKnown(p) ? (
-        actions.map((lv) => (
-          <Cell key={lv} className="num" label={levelLabel[lv]}>
-            <Count n={p.counts[lv]} level={lv} />
-          </Cell>
-        ))
-      ) : (
-        // In the first scan with nothing found yet the zeros are not known;
-        // the Action cell says the scan is running.
-        <Cell colSpan={actions.length} className="num" label="Open">
-          <span className="text-faint">{"—"}</span>
-        </Cell>
-      )}
       <Cell label="Most urgent finding" className="cell-wide">
         {p.newest ? (
           <>
@@ -187,12 +210,14 @@ function Products({ data }: { data: OverviewData | undefined }) {
             <th>Product</th>
             <th>Running</th>
             <th>Latest</th>
-            <th>Action</th>
-            {actions.map((lv) => (
-              <th key={lv} className="num">
-                {levelLabel[lv]}
-              </th>
-            ))}
+            <th
+              className="th-help"
+              title={actions
+                .map((a) => `${levelLabel[a]}: ${actionHint[a]}`)
+                .join("\n")}
+            >
+              Action
+            </th>
             <th>Most urgent finding</th>
           </tr>
         </thead>
@@ -202,7 +227,7 @@ function Products({ data }: { data: OverviewData | undefined }) {
               <ProductRowView key={p.id} p={p} />
             ))
           ) : (
-            <SkeletonRows cols={9} />
+            <SkeletonRows cols={5} />
           )}
         </tbody>
       </table>
