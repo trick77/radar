@@ -115,6 +115,9 @@ type Release struct {
 	Published  time.Time // zero when unknown
 	Prerelease bool
 	Yanked     bool
+	// NoImage marks a stable release the product's image repository has no tag for (watchlist registry); never
+	// set by a release adapter.
+	NoImage bool
 }
 
 // Cycle is one release line's support window (endoflife.date).

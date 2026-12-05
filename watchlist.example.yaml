@@ -31,6 +31,9 @@ products:
     images: ["**/litellm", "**/litellm-non_root"]
     # version_env: an image variable holding the version (NGINX_VERSION); when the image has it, it wins over tag and label. Needs images.
     # A product naming version_env may share an image pattern with one product that does not: the image then feeds both.
+    # registry: an image repository (host/path, no glob); only releases with a tag there count as stable (latest, fix,
+    # upgrade target). It must name the image actually run. Optional, every kind but maven-boot.
+    registry: ghcr.io/berriai/litellm-non_root
     # note: a free-text remark the UI shows. Optional, every kind. (icon: likewise optional.)
     note: proxy
 

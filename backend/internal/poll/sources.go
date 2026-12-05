@@ -25,6 +25,7 @@ import (
 	"github.com/trick77/radar/internal/source/signal"
 	"github.com/trick77/radar/internal/source/wpvuln"
 	"github.com/trick77/radar/internal/store"
+	"github.com/trick77/radar/internal/vercmp"
 	"github.com/trick77/radar/internal/watch"
 )
 
@@ -36,6 +37,9 @@ const (
 	SrcOpenJDK = "openjdk"
 	SrcWPVuln  = "wpvuln"
 )
+
+// SrcRegistry names the image repository lookups of products with a watchlist registry in source_state.
+const SrcRegistry = "registry"
 
 // Sources is everything the poller fetches; the real one wraps the adapters, tests use a fake.
 type Sources interface {
@@ -59,6 +63,9 @@ type Sources interface {
 	Nuclei(ctx context.Context) (map[string]string, error)
 	// RedHat is Red Hat's rating of one CVE; ok is false when Red Hat does not know it.
 	RedHat(ctx context.Context, cve string) (signal.RedHatRating, bool, error)
+	// ImageVersions lists the stable versions, under sc, the product's image repository (watchlist registry) has a
+	// tag for. configured is false when the product names none; a missing repository is an error.
+	ImageVersions(ctx context.Context, p store.Product, sc vercmp.Scheme) (versions []string, configured bool, err error)
 }
 
 // Target is one component with its package names.
@@ -108,6 +115,19 @@ type SourceConfig struct {
 	Sleep func(ctx context.Context, d time.Duration) error
 	// Log takes the warnings about skipped pages; nil = slog.Default().
 	Log *slog.Logger
+
+	// Registry lists the tags of the image repositories in Registries; nil = no product's releases are checked.
+	Registry ImageLister
+	// Registries maps a product id to the image repository its watchlist names (registry): only a release with a
+	// tag there counts as stable.
+	Registries map[string]string
+}
+
+// ImageLister lists the versions an image repository has a tag for, newest first; found is false for a missing
+// repository. *registry.Client is one.
+type ImageLister interface {
+	Versions(ctx context.Context, repository string, valid func(tag string) (version string, ok bool),
+		less func(a, b string) bool) (versions []string, found bool, err error)
 }
 
 // Defaults the real Sources applies.
@@ -215,6 +235,9 @@ type realSources struct {
 	selfPkg map[string]string
 	// badPages lists the OpenJDK advisory pages already warned about.
 	badPages map[string]bool
+	// images and imageRepo are SourceConfig.Registry and Registries.
+	images    ImageLister
+	imageRepo map[string]string
 }
 
 // NewSources builds the real Sources over c (nil = source.NewClient(nil)).
@@ -252,12 +275,14 @@ func NewSources(c *source.Client, cfg SourceConfig) Sources {
 			GitHubCache: &release.GitHubCache{}},
 		sig: signal.Feeds{HTTP: c, KEVURL: cfg.KEVURL, EPSSURL: cfg.EPSSURL, NucleiURL: cfg.NucleiURL,
 			RedHatURL: cfg.RedHatURL},
-		maven:    cfg.MavenURL,
-		secrets:  secrets,
-		now:      now,
-		log:      cmp.Or(cfg.Log, slog.Default()),
-		selfPkg:  map[string]string{},
-		badPages: map[string]bool{},
+		maven:     cfg.MavenURL,
+		secrets:   secrets,
+		now:       now,
+		log:       cmp.Or(cfg.Log, slog.Default()),
+		selfPkg:   map[string]string{},
+		badPages:  map[string]bool{},
+		images:    cfg.Registry,
+		imageRepo: maps.Clone(cfg.Registries),
 	}
 }
 
@@ -546,6 +571,44 @@ func (s *realSources) Releases(ctx context.Context, p store.Product, t Target) (
 		return nil, nil
 	}
 	return rs, s.scrub(err)
+}
+
+// ImageVersions implements Sources.
+func (s *realSources) ImageVersions(ctx context.Context, p store.Product, sc vercmp.Scheme) ([]string, bool, error) {
+	repo := s.imageRepo[p.ID]
+	if repo == "" || s.images == nil {
+		return nil, false, nil
+	}
+	vs, err := listImageVersions(ctx, s.images, repo, sc)
+	return vs, true, s.scrub(err)
+}
+
+// listImageVersions asks l for repo's stable versions under sc. A missing repository is an error, and so is one
+// without a single version tag (the wrong repository, or tags the rule does not read): it would mark every release.
+func listImageVersions(ctx context.Context, l ImageLister, repo string, sc vercmp.Scheme) ([]string, error) {
+	vs, found, err := l.Versions(ctx, repo, imageTagVersion(sc), func(a, b string) bool { return lower(sc, a, b) })
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fmt.Errorf("registry: repository %s not found", repo)
+	}
+	if len(vs) == 0 {
+		return nil, fmt.Errorf("%s: no version tags", repo)
+	}
+	return vs, nil
+}
+
+// imageTagVersion reads a stable version under sc from an image tag: the version itself or "v" + version, nothing
+// else. Unlike the inventory's tag rule it cuts no suffix: 1.110.4-lts is no image of release 1.110.4.
+func imageTagVersion(sc vercmp.Scheme) func(tag string) (string, bool) {
+	return func(tag string) (string, bool) {
+		v := strings.TrimPrefix(tag, "v")
+		if !vercmp.Valid(sc, v) || vercmp.Prerelease(sc, v) {
+			return "", false
+		}
+		return v, true
+	}
 }
 
 // Cycles implements Sources.

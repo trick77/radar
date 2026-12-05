@@ -290,7 +290,8 @@ func (ps *pass) finish(ctx context.Context) error {
 		}
 		streakStarts := prev.LastErr == nil || prev.LastOK != nil && !prev.LastOK.Before(*prev.LastErr)
 		if streakStarts {
-			if !strings.HasPrefix(text, n+":") {
+			// A source's own error may start with its name already ("registry ghcr.io: …").
+			if !strings.HasPrefix(text, n+":") && !strings.HasPrefix(text, n+" ") {
 				text = n + ": " + text
 			}
 			if err := ps.activity(ctx, "source-error", "", "", text); err != nil {

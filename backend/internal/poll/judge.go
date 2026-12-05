@@ -458,8 +458,8 @@ func lastAffected(a source.Advisory, pkg source.PackageRef, sc vercmp.Scheme, ve
 	return best
 }
 
-// fixTarget is the lowest stored non-prerelease, non-yanked release above last in ver's release line; "" when none is
-// stored.
+// fixTarget is the lowest stored non-prerelease, non-yanked release with an image (watchlist registry) above last in
+// ver's release line; "" when none is stored.
 func fixTarget(sc vercmp.Scheme, rels []store.Release, last, ver string) string {
 	line, err := vercmp.Line(sc, ver)
 	if err != nil {
@@ -467,7 +467,7 @@ func fixTarget(sc vercmp.Scheme, rels []store.Release, last, ver string) string 
 	}
 	best := ""
 	for _, r := range rels {
-		if r.Prerelease || r.Yanked || vercmp.Prerelease(sc, r.Version) || !lower(sc, last, r.Version) {
+		if r.Prerelease || r.Yanked || r.NoImage || vercmp.Prerelease(sc, r.Version) || !lower(sc, last, r.Version) {
 			continue
 		}
 		if l, err := vercmp.Line(sc, r.Version); err != nil || l != line {

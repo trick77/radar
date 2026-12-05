@@ -257,13 +257,25 @@ func serve(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	var rc *registry.Client
+	if !cfg.Offline {
+		rc = registry.New(nil, cfg.RegistryAuth, "radar/"+version.String()+" (+https://github.com/trick77/radar)")
+		rc.SetLogger(log.With("component", "registry"))
+	}
 	var poller *poll.Poller
 	if cfg.Offline {
 		log.Info("offline: poller not started")
 	} else {
+		srcCfg := poll.SourceConfig{GitHubToken: cfg.GitHubToken, NVDKey: cfg.NVDKey, Registry: rc,
+			Registries: map[string]string{}}
+		for _, p := range wl.Products {
+			if p.Registry != "" {
+				srcCfg.Registries[p.ID] = p.Registry
+			}
+		}
 		poller = poll.New(poll.Options{
 			Store:    st,
-			Sources:  poll.NewSources(source.NewClient(nil), poll.SourceConfig{GitHubToken: cfg.GitHubToken, NVDKey: cfg.NVDKey}),
+			Sources:  poll.NewSources(source.NewClient(nil), srcCfg),
 			Log:      log.With("component", "poll"),
 			Fast:     cfg.PollFast,
 			Slow:     cfg.PollSlow,
@@ -291,8 +303,6 @@ func serve(log *slog.Logger) error {
 	if cfg.Offline {
 		log.Info("offline: image digests are not looked up at their registry")
 	} else {
-		rc := registry.New(nil, cfg.RegistryAuth, "radar/"+version.String()+" (+https://github.com/trick77/radar)")
-		rc.SetLogger(log.With("component", "registry"))
 		invOpts.Resolver = rc
 	}
 	inv := inventory.New(invOpts)

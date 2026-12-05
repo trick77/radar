@@ -113,6 +113,64 @@ func TestStable(t *testing.T) {
 	}
 }
 
+func TestStableDropsNoImage(t *testing.T) {
+	rels := []store.Release{rel("1.110.4", false, false), rel("1.112.2", false, false)}
+	rels[1].NoImage = true
+	if got, want := Stable(vercmp.PEP440, rels), []string{"1.110.4"}; !slices.Equal(got, want) {
+		t.Errorf("Stable = %v, want %v", got, want)
+	}
+	p := New(vercmp.PEP440, "litellm", rels)
+	f := store.Finding{Component: "litellm", Running: "1.100.0", FixedIn: "1.112.0"}
+	if got := p.Release(f); got != "" {
+		t.Errorf("Release = %q, want none: the fix has no image yet", got)
+	}
+	if got := p.Reason(f); got != ReasonNoImage {
+		t.Errorf("Reason = %q, want %q", got, ReasonNoImage)
+	}
+	if got := p.NoImageRelease(f); got != "1.112.2" {
+		t.Errorf("NoImageRelease = %q, want 1.112.2", got)
+	}
+}
+
+func TestNoImageRelease(t *testing.T) {
+	rels := []store.Release{rel("1.110.4", false, false), rel("1.112.2", false, false), rel("1.111.0", false, false),
+		rel("1.111.5", false, true), rel("1.113.0rc1", true, false)}
+	rels[1].NoImage, rels[2].NoImage, rels[3].NoImage = true, true, true
+	p := New(vercmp.PEP440, "litellm", rels)
+	f := func(fixed, running string) store.Finding {
+		return store.Finding{Component: "litellm", Running: running, FixedIn: fixed, Level: store.LevelNow}
+	}
+	for _, tt := range []struct {
+		name        string
+		f           store.Finding
+		release     string
+		wantRelease string
+		reason      string
+	}{
+		// The lowest image-less release at or above the fix; the yanked one never counts.
+		{"lowest without image", f("1.111.1", "1.100.0"), "", "1.112.2", ReasonNoImage},
+		{"ascending, not stored order", f("1.111.0", "1.100.0"), "", "1.111.0", ReasonNoImage},
+		{"a stable release with image wins", f("1.110.0", "1.100.0"), "1.110.4", "", ""},
+		{"fix only in a pre-release", f("1.113.0rc1", "1.100.0"), "", "", ReasonPrerelease},
+		{"older line beats noimage", f("1.99.0", "1.110.4"), "", "", ReasonOlderLine},
+		{"other component", store.Finding{Component: "x", FixedIn: "1.111.0"}, "", "", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := p.Release(tt.f); got != tt.release {
+				t.Errorf("Release = %q, want %q", got, tt.release)
+			}
+			if got := p.NoImageRelease(tt.f); got != tt.wantRelease {
+				t.Errorf("NoImageRelease = %q, want %q", got, tt.wantRelease)
+			}
+			if tt.reason != "" {
+				if got := p.Reason(tt.f); got != tt.reason {
+					t.Errorf("Reason = %q, want %q", got, tt.reason)
+				}
+			}
+		})
+	}
+}
+
 func TestScheme(t *testing.T) {
 	for kind, want := range map[string]vercmp.Scheme{"pypi": vercmp.PEP440, "maven-boot": vercmp.Maven,
 		"jdk": vercmp.JDK, "php": vercmp.Dotted, "github": vercmp.Dotted} {

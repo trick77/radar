@@ -31,7 +31,7 @@ func TestLoad_example(t *testing.T) {
 		t.Fatalf("ids = %v, want %v", ids, want)
 	}
 	if p := w.Products[0]; p.Kind != KindPyPI || p.Package != "litellm" || p.Repo != "BerriAI/litellm" || p.Note != "proxy" ||
-		!reflect.DeepEqual(p.Running, []string{"1.98.1"}) {
+		!reflect.DeepEqual(p.Running, []string{"1.98.1"}) || p.Registry != "ghcr.io/berriai/litellm-non_root" {
 		t.Errorf("litellm = %+v", p)
 	}
 	if got := w.Products[1].Components; !reflect.DeepEqual(got, DefaultBootComponents()) {
@@ -221,6 +221,13 @@ func TestValidate_faults(t *testing.T) {
 		{"boot with images", Watchlist{Products: []Product{{ID: "boot", Name: "Boot", Kind: KindMavenBoot,
 			Components: DefaultBootComponents(), Images: []string{"ghcr.io/org/app"}}}},
 			"product boot: images: not supported for kind maven-boot"},
+		{"boot with registry", Watchlist{Products: []Product{{ID: "boot", Name: "Boot", Kind: KindMavenBoot,
+			Components: DefaultBootComponents(), Registry: "ghcr.io/org/app"}}},
+			"product boot: registry: not supported for kind maven-boot"},
+		{"registry glob", ok(func(p *Product) { p.Registry = "**/litellm" }), "registry: "},
+		{"registry without host", ok(func(p *Product) { p.Registry = "/berriai/litellm" }), "registry: "},
+		{"registry without path", ok(func(p *Product) { p.Registry = "ghcr.io" }), "registry: "},
+		{"registry with tag", ok(func(p *Product) { p.Registry = "ghcr.io/org/app:1.0" }), "registry: "},
 		{"empty image", ok(func(p *Product) { p.Images = []string{""} }), "image pattern is empty"},
 		{"uppercase image", ok(func(p *Product) { p.Images = []string{"ghcr.io/Org/app"} }), "must be lowercase"},
 		{"image with tag", ok(func(p *Product) { p.Images = []string{"ghcr.io/org/app:1.0"} }), "tag or digest"},

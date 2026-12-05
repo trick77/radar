@@ -1,6 +1,7 @@
 package poll
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -132,6 +133,11 @@ func (p *Poller) ingestReleases(ctx context.Context, ps *pass, prod store.Produc
 		if err != nil {
 			return err
 		}
+		if t.Component.Role == store.RoleSelf {
+			if rs, err = p.markNoImage(ctx, ps, prod, t, rs, known); err != nil {
+				return err
+			}
+		}
 		added, err := p.o.Store.PutReleases(ctx, prod.ID, t.Component.Name, rs, ps.now)
 		if err != nil {
 			return err
@@ -146,7 +152,7 @@ func (p *Poller) ingestReleases(ctx context.Context, ps *pass, prod store.Produc
 		}
 		skip := map[string]bool{}
 		for _, r := range rs {
-			skip[r.Version] = r.Prerelease || r.Yanked || backfilled(prod, t, known, r)
+			skip[r.Version] = r.Prerelease || r.Yanked || r.NoImage || backfilled(prod, t, known, r)
 		}
 		for _, v := range added {
 			if skip[v] {
@@ -162,6 +168,117 @@ func (p *Poller) ingestReleases(ctx context.Context, ps *pass, prod store.Produc
 		}
 	}
 	return nil
+}
+
+// markNoImage returns rs with NoImage set on every stable release the product's image repository (watchlist
+// registry) has no tag for; known is the component's stored releases. A successful lookup also sets the flag of the
+// stored releases rs does not list (past a source's page cap). A failed lookup (recorded as a registry source
+// failure) keeps the stored flags, so stability does not flap with the registry, and marks a stable release not
+// stored yet: the red source shows why it is held back. Without a registry the stored flags are cleared.
+func (p *Poller) markNoImage(ctx context.Context, ps *pass, prod store.Product, t Target, rs []source.Release,
+	known []store.Release) ([]source.Release, error) {
+	sc, ok := schemeOf(t)
+	var (
+		images     []string
+		configured bool
+		err        error
+	)
+	if ok {
+		images, configured, err = p.o.Sources.ImageVersions(ctx, prod, sc)
+	}
+	if !configured {
+		if !slices.ContainsFunc(known, func(k store.Release) bool { return k.NoImage }) {
+			return rs, nil
+		}
+		// Before PutReleases, so the cleared releases are not taken for newly stable ones and announced.
+		n, err := p.o.Store.ClearNoImage(ctx, prod.ID, t.Component.Name)
+		ps.changed = ps.changed || n > 0
+		return rs, err
+	}
+	stable := func(version string, pre bool) bool { return !pre && !vercmp.Prerelease(sc, version) }
+	out := slices.Clone(rs)
+	if err != nil {
+		ps.fail(SrcRegistry, err)
+		stored := make(map[string]bool, len(known))
+		for _, k := range known {
+			stored[k.Version] = k.NoImage
+		}
+		for i, r := range out {
+			flag, seen := stored[r.Version]
+			out[i].NoImage = flag || !seen && stable(r.Version, r.Prerelease)
+		}
+		return out, nil
+	}
+	ps.succeed(SrcRegistry)
+	has := newVersionSet(sc, images)
+	fetched := make(map[string]bool, len(out))
+	for i, r := range out {
+		fetched[r.Version] = true
+		out[i].NoImage = stable(r.Version, r.Prerelease) && !has.contains(r.Version)
+	}
+	rest := map[string]bool{}
+	for _, k := range known {
+		if !fetched[k.Version] {
+			rest[k.Version] = stable(k.Version, k.Prerelease) && !has.contains(k.Version)
+		}
+	}
+	if len(rest) > 0 {
+		n, err := p.o.Store.SetNoImage(ctx, prod.ID, t.Component.Name, rest)
+		if err != nil {
+			return nil, err
+		}
+		ps.changed = ps.changed || n > 0
+	}
+	return out, nil
+}
+
+// versionSet answers whether a version is among a list under one scheme: by a normalised key, else by a binary
+// search with vercmp for the spellings the key does not unify.
+type versionSet struct {
+	sc     vercmp.Scheme
+	keys   map[string]bool
+	sorted []string
+}
+
+func newVersionSet(sc vercmp.Scheme, vs []string) versionSet {
+	s := versionSet{sc: sc, keys: make(map[string]bool, len(vs))}
+	for _, v := range vs {
+		s.keys[versionKey(v)] = true
+	}
+	s.sorted, _ = vercmp.Sort(sc, vs)
+	return s
+}
+
+func (s versionSet) contains(v string) bool {
+	if s.keys[versionKey(v)] {
+		return true
+	}
+	if !vercmp.Valid(s.sc, v) {
+		return false
+	}
+	_, found := slices.BinarySearchFunc(s.sorted, v, func(e, target string) int {
+		c, _ := vercmp.Compare(s.sc, e, target) // both parse: sorted holds valid versions only
+		return c
+	})
+	return found
+}
+
+// versionKey is v lowercased without a leading "v", its leading numeric fields without leading zeros and without
+// trailing zero fields: "v1.110.0" and "1.110" share a key.
+func versionKey(v string) string {
+	v = strings.TrimPrefix(strings.ToLower(v), "v")
+	end := strings.IndexFunc(v, func(r rune) bool { return r != '.' && (r < '0' || r > '9') })
+	if end < 0 {
+		end = len(v)
+	}
+	fields := strings.Split(v[:end], ".")
+	for i, f := range fields {
+		fields[i] = cmp.Or(strings.TrimLeft(f, "0"), "0")
+	}
+	for len(fields) > 1 && fields[len(fields)-1] == "0" {
+		fields = fields[:len(fields)-1]
+	}
+	return strings.Join(fields, ".") + v[end:]
 }
 
 // backfillAge is how much older than the newest known release a GitHub release must be to count as backfilled.

@@ -85,12 +85,12 @@ func finish(sc vercmp.Scheme, rs []source.Release) []source.Release {
 	return out
 }
 
-// Latest picks, under scheme sc, the highest non-prerelease, non-yanked release overall and the highest one in the
-// same line as running ("" when running does not parse or nothing matches).
+// Latest picks, under scheme sc, the highest non-prerelease, non-yanked release with an image overall and the highest
+// one in the same line as running ("" when running does not parse or nothing matches).
 func Latest(sc vercmp.Scheme, rs []source.Release, running string) (overall, inLine string) {
 	line, lineErr := vercmp.Line(sc, running)
 	for _, r := range rs {
-		if r.Yanked || vercmp.Prerelease(sc, r.Version) || !vercmp.Valid(sc, r.Version) {
+		if r.Yanked || r.NoImage || vercmp.Prerelease(sc, r.Version) || !vercmp.Valid(sc, r.Version) {
 			continue
 		}
 		if higher(sc, r.Version, overall) {

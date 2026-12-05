@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 const (
@@ -323,6 +324,52 @@ func parseRepository(s string) (repo, error) {
 		endpoint = "registry-1.docker.io"
 	}
 	return repo{host: host, path: path, endpoint: endpoint}, nil
+}
+
+// ValidRepository reports why s is not a repository Versions and Resolve can ask: host/path, the path without "..",
+// no glob, tag or digest, no whitespace or upper case.
+func ValidRepository(s string) error {
+	if _, err := parseRepository(s); err != nil {
+		return err
+	}
+	_, path, _ := strings.Cut(s, "/")
+	switch {
+	case strings.ContainsAny(s, "*?[]"):
+		return fmt.Errorf("registry: repository %q must not be a glob", s)
+	case strings.ContainsAny(path, ":@"):
+		return fmt.Errorf("registry: repository %q must not have a tag or digest", s)
+	case strings.ContainsFunc(s, unicode.IsSpace), s != strings.ToLower(s):
+		return fmt.Errorf("registry: repository %q must be lowercase without whitespace", s)
+	}
+	for seg := range strings.SplitSeq(path, "/") {
+		if seg == "" {
+			return fmt.Errorf("registry: repository %q has an empty path segment", s)
+		}
+	}
+	return nil
+}
+
+// Versions returns the versions the repository has a tag for, newest first: valid and less as for Resolve, tags of
+// one version counted once. found is false for a missing repository. Only the tag list is read, no manifest.
+func (c *Client) Versions(ctx context.Context, repository string, valid func(tag string) (version string, ok bool),
+	less func(a, b string) bool) (versions []string, found bool, err error) {
+	r, err := parseRepository(repository)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := c.checkLiteral(r); err != nil {
+		return nil, false, err
+	}
+	tags, found, err := c.tags(ctx, r)
+	if err != nil || !found {
+		return nil, false, err
+	}
+	all := candidates(tags, valid, less)
+	versions = make([]string, len(all))
+	for i, cand := range all {
+		versions[i] = cand.version
+	}
+	return versions, true, nil
 }
 
 // Resolve returns the version among candidates whose tag has the digest, "" when none has.
