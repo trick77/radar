@@ -81,7 +81,15 @@ function Latest({ p }: { p: ProductRow }) {
       <span className="ver">{p.latest}</span>
       {behind && <span className="l2 warn-t upd">update available</span>}
       {known && (
-        <span className="l2 warn-t whitespace-normal">{known.text}</span>
+        // A long line may wrap, but only between its parts.
+        <span className="l2 warn-t whitespace-normal">
+          {known.text.split(" · ").map((part, i) => (
+            <Fragment key={i}>
+              {i > 0 && " · "}
+              <span className="kv-part">{part}</span>
+            </Fragment>
+          ))}
+        </span>
       )}
     </>
   );
@@ -167,7 +175,7 @@ function ProductRowView({ p }: { p: ProductRow }) {
       <Cell label="Latest" className="whitespace-nowrap">
         <Latest p={p} />
       </Cell>
-      <Cell label="Action" className={isIdle(p) ? "cell-empty" : undefined}>
+      <Cell label="Action" className={isIdle(p) ? "cell-sr" : undefined}>
         {isIdle(p) ? (
           <span className="sr-only">{levelLabel.clear}</span>
         ) : (
