@@ -179,7 +179,12 @@ test("a fix only in a prerelease says no fix yet, counted on its own", () => {
 test("only a baselined clear product row is idle", () => {
   const o = overview({
     products: [
-      product({ id: "wp", name: "WordPress", level: "clear" }),
+      product({
+        id: "wp",
+        name: "WordPress",
+        level: "clear",
+        running: [running({ behind: false })],
+      }),
       product({ id: "go", name: "Go", level: "watch" }),
       product({ id: "new", name: "Fresh", level: "clear", baselined: false }),
       product({ id: "nb", name: "Nginx", level: "soon", baselined: false }),
@@ -218,10 +223,11 @@ test("only a baselined clear product row is idle", () => {
 });
 
 test("idle products come last, by name; the rest keep API order", () => {
+  const current = [running({ behind: false })];
   const products = [
-    product({ id: "z", name: "Zeta", level: "clear" }),
+    product({ id: "z", name: "Zeta", level: "clear", running: current }),
     product({ id: "php", name: "PHP", level: "now" }),
-    product({ id: "a", name: "Alpha", level: "clear" }),
+    product({ id: "a", name: "Alpha", level: "clear", running: current }),
     product({ id: "f", name: "Fresh", level: "clear", baselined: false }),
   ];
   const o = overview({ products, activity: [] });
@@ -236,6 +242,78 @@ test("idle products come last, by name; the rest keep API order", () => {
     "Alpha",
     "Fresh",
   ]);
+});
+
+test("findings by urgency, then updates, then idle by name", () => {
+  const current = [running({ behind: false })];
+  const products = [
+    product({ id: "zz", name: "Zed", level: "clear", running: current }),
+    product({ id: "w", name: "Watcher", level: "watch" }),
+    product({ id: "up1", name: "Upper", level: "clear" }),
+    product({ id: "litellm", name: "LiteLLM", level: "soon" }),
+    product({ id: "f", name: "Fresh", level: "clear", baselined: false }),
+    bazarr(),
+    product({ id: "java", name: "Java", level: "now" }),
+    product({ id: "aa", name: "Ace", level: "clear", running: current }),
+    product({ id: "s2", name: "Second soon", level: "soon" }),
+    product({ id: "up0", name: "Another update", level: "clear" }),
+  ];
+  render(<OverviewPage state={state({ data: overview({ products }) })} />);
+  const names = [...document.querySelectorAll("tbody tr .prod a")].map(
+    (a) => a.textContent,
+  );
+  // A first scan with nothing found yet keeps its watchlist slot.
+  expect(names).toEqual([
+    "Java",
+    "LiteLLM",
+    "Fresh",
+    "Second soon",
+    "Bazarr",
+    "Watcher",
+    "Upper",
+    "Another update",
+    "Ace",
+    "Zed",
+  ]);
+  const tr = (name: string) =>
+    screen.getAllByRole("link", { name })[0].closest("tr")!;
+  expect(within(tr("Upper")).getByText("Update")).toHaveClass(
+    "do",
+    "do-update",
+  );
+  expect(within(tr("Upper")).queryByText("Nothing to do")).toBeNull();
+  expect(tr("Upper")).not.toHaveClass("idle");
+  expect(within(tr("Ace")).getByText("Nothing to do")).toHaveClass("do-clear");
+  expect(tr("Ace")).toHaveClass("idle");
+  expect(tr("Zed")).toHaveClass("idle");
+  // Update is no counter column.
+  expect(
+    screen.queryByRole("columnheader", { name: "Update" }),
+  ).not.toBeInTheDocument();
+});
+
+test("a latest with known vulnerabilities is no update; the row stays idle", () => {
+  const products = [
+    product({
+      id: "risky",
+      name: "Risky",
+      level: "clear",
+      latestCheck: { affected: 2, unknown: 0, complete: true },
+    }),
+    product({ id: "java", name: "Java", level: "now" }),
+  ];
+  render(<OverviewPage state={state({ data: overview({ products }) })} />);
+  const tr = screen.getAllByRole("link", { name: "Risky" })[0].closest("tr")!;
+  expect(tr).toHaveClass("idle");
+  expect(within(tr).getByText("Nothing to do")).toHaveClass("do-clear");
+  expect(within(tr).queryByText("Update")).toBeNull();
+  // The Latest cell still says why.
+  expect(within(tr).getByText("update available")).toBeInTheDocument();
+  expect(within(tr).getByText("2 known vulnerabilities")).toHaveClass("warn-t");
+  const names = [...document.querySelectorAll("tbody tr .prod a")].map(
+    (a) => a.textContent,
+  );
+  expect(names).toEqual(["Java", "Risky"]);
 });
 
 test("activity, sources and trend", () => {

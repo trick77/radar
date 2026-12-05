@@ -68,10 +68,12 @@ export function upgradeFor(
 
 // noFixWords is what a finding without a stable release to patch to says
 // instead of an upgrade: text for a cell or the Fix tile, sub for the line
-// under the tile. A missing reason (an older hub) reads as unknown.
+// under the tile. A missing reason (an older hub) reads as unknown. release is
+// the version without an image, named for "noimage" in place of fixedIn.
 export function noFixWords(
   reason: NofixReason | undefined,
   fixedIn: string,
+  release?: string,
 ): { text: string; sub: string } {
   switch (reason) {
     case "prerelease":
@@ -84,28 +86,36 @@ export function noFixWords(
         text: "no fix for this line",
         sub: `fixed only in ${fixedIn}, an older line`,
       };
+    case "noimage":
+      return {
+        text: "no image yet",
+        sub: `fixed in ${release || fixedIn}, no image yet`,
+      };
     default:
       return { text: "no fix yet", sub: "no release with the fix known" };
   }
 }
 
 // UpgradeCell is the upgrade of a finding in a table cell. A fix that is no
-// upgrade target (a prerelease, an older line) is named, small, after the note.
+// upgrade target (a prerelease, an older line, a release without an image) is
+// named, small, after the note.
 export function UpgradeCell({ f }: { f: FindingRow }) {
-  if (findingAction(f) === "nofix")
+  if (findingAction(f) === "nofix") {
+    const named = (f.nofixReason === "noimage" && f.nofixRelease) || f.fixedIn;
     return (
       <>
         <span className="font-sans text-muted">
-          {noFixWords(f.nofixReason, f.fixedIn).text}
+          {noFixWords(f.nofixReason, f.fixedIn, f.nofixRelease).text}
         </span>
-        {f.fixedIn && (
+        {named && (
           <span className="text-faint text-[0.85em]">
             {sep}
-            {f.fixedIn}
+            {named}
           </span>
         )}
       </>
     );
+  }
   if (!f.fixedIn)
     return <span className="font-sans text-muted">no fix yet</span>;
   const u = upgradeFor(f.fixedIn, f.cleanIn, f.fixKnown);

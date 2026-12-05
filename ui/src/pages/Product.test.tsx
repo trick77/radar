@@ -291,11 +291,25 @@ test("header action before and after the first scan", async () => {
   const done = detail();
   done.product.level = "clear";
   done.product.baselined = true;
+  done.product.running = [running({ behind: false })];
   getProductMock.mockResolvedValue(done);
   const second = render(<ProductPage id="spring-boot" />);
   expect(await screen.findByText("Nothing to do")).toHaveClass("do-clear");
   expect(screen.queryByText("First scan running")).toBeNull();
   second.unmount();
+
+  // Nothing open but a version behind the latest: an update, not idle.
+  const behind = detail();
+  behind.product.level = "clear";
+  behind.product.baselined = true;
+  behind.product.running = [running({ behind: true })];
+  getProductMock.mockResolvedValue(behind);
+  const third = render(<ProductPage id="spring-boot" />);
+  expect(
+    await screen.findByText("Update", { selector: ".phead-side .do" }),
+  ).toHaveClass("do-update");
+  expect(screen.queryByText("Nothing to do")).toBeNull();
+  third.unmount();
 
   const found = detail();
   found.product.level = "watch";

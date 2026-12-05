@@ -20,6 +20,7 @@ import {
   actions,
   countsKnown,
   levelLabel,
+  updateOnly,
 } from "../components/LevelBadge";
 import { isNotFound, NotFound } from "../components/NotFound";
 import { ProductIcon } from "../components/ProductIcon";
@@ -45,7 +46,11 @@ function Header({ d }: { d: ProductDetail }) {
         </div>
       </div>
       <div className="phead-side">
-        <ActionBadge level={p.level} baselined={p.baselined} />
+        <ActionBadge
+          level={p.level}
+          baselined={p.baselined}
+          update={updateOnly(p)}
+        />
         {countsKnown(p) &&
           actions.map((lv) => (
             <span key={lv} className="phead-cnt">

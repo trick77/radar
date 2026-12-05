@@ -551,6 +551,12 @@ a {
     background: var(--color-success-tint);
     color: var(--color-success);
   }
+  /* Nothing open, a newer release to run: the sun of "update available". */
+  .do-update {
+    background: var(--color-sun-tint);
+    color: var(--color-sun);
+    box-shadow: inset 0 0 0 1px var(--color-sun-line);
+  }
 
   a.lnk {
     border-bottom: 1px solid #5a5852;

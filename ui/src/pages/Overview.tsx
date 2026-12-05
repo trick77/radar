@@ -17,6 +17,7 @@ import {
   actions,
   countsKnown,
   levelLabel,
+  updateOnly,
 } from "../components/LevelBadge";
 import { ProductIcon } from "../components/ProductIcon";
 import { formatDate, RelTime } from "../components/RelTime";
@@ -84,20 +85,32 @@ function Latest({ p }: { p: ProductRow }) {
   );
 }
 
-// A product with nothing to do; one still in its first scan is not idle.
+// A product with nothing to do; one still in its first scan is not idle, nor
+// is one with an update to install.
 function isIdle(p: ProductRow): boolean {
-  return p.level === "clear" && p.baselined;
+  return p.level === "clear" && p.baselined && !updateOnly(p);
 }
 
-// Products that need action keep the watchlist order; the idle ones follow,
-// by name.
+// Products with findings come first, most urgent action first, ties in
+// watchlist order; one in its first scan with nothing found yet keeps its
+// watchlist slot among them. Products with only an update follow in watchlist
+// order, then the idle ones by name.
 function ordered(products: ProductRow[]): ProductRow[] {
+  const open = products.filter((p) => !isIdle(p) && !updateOnly(p));
+  const ranked = open
+    .filter((p) => p.level !== "clear")
+    .sort(
+      (a, b) =>
+        actions.indexOf(a.level as Action) - actions.indexOf(b.level as Action),
+    );
+  let next = 0;
+  const first = open.map((p) => (p.level === "clear" ? p : ranked[next++]));
   const idle = products
     .filter(isIdle)
     .sort((a, b) =>
       a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
     );
-  return [...products.filter((p) => !isIdle(p)), ...idle];
+  return [...first, ...products.filter(updateOnly), ...idle];
 }
 
 function ProductRowView({ p }: { p: ProductRow }) {
@@ -122,7 +135,11 @@ function ProductRowView({ p }: { p: ProductRow }) {
         <Latest p={p} />
       </Cell>
       <Cell label="Action">
-        <ActionBadge level={p.level} baselined={p.baselined} />
+        <ActionBadge
+          level={p.level}
+          baselined={p.baselined}
+          update={updateOnly(p)}
+        />
       </Cell>
       {countsKnown(p) ? (
         actions.map((lv) => (

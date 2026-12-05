@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 
+import type { RunningRow } from "../api/types";
 import { bazarrFinding, finding, overview } from "../test/fixtures";
 import { Cell } from "./Cell";
 import { Empty, SkeletonRows } from "./Empty";
@@ -12,6 +13,7 @@ import {
   findingAction,
   isAction,
   LevelBadge,
+  updateOnly,
 } from "./LevelBadge";
 import { iconFor, ProductIcon } from "./ProductIcon";
 import { SignalChips } from "./SignalChips";
@@ -30,6 +32,47 @@ test("LevelBadge says the action in words", () => {
   expect(isAction("soon")).toBe(true);
   expect(isAction("clear")).toBe(false);
   expect(isAction(null)).toBe(false);
+});
+
+test("ActionBadge says Update for a clear product behind the latest", () => {
+  render(
+    <>
+      <div data-testid="upd">
+        <ActionBadge level="clear" baselined update />
+      </div>
+      <div data-testid="soon">
+        <ActionBadge level="soon" baselined update />
+      </div>
+      <div data-testid="scan">
+        <ActionBadge level="clear" baselined={false} update />
+      </div>
+    </>,
+  );
+  const box = (id: string) => within(screen.getByTestId(id));
+  expect(box("upd").getByText("Update")).toHaveClass("do", "do-update");
+  expect(box("soon").getByText("Patch soon")).toHaveClass("do-soon");
+  expect(box("scan").getByText("First scan running")).toBeInTheDocument();
+  const behind = [{ behind: true }] as RunningRow[];
+  const current = [{ behind: false }] as RunningRow[];
+  const p = (over: Partial<Parameters<typeof updateOnly>[0]>) =>
+    updateOnly({
+      level: "clear",
+      baselined: true,
+      running: behind,
+      latestCheck: null,
+      ...over,
+    });
+  expect(p({})).toBe(true);
+  expect(p({ running: current })).toBe(false);
+  expect(p({ baselined: false })).toBe(false);
+  expect(p({ level: "watch" })).toBe(false);
+  // A latest with known vulnerabilities of its own is no update to badge.
+  expect(p({ latestCheck: { affected: 0, unknown: 2, complete: true } })).toBe(
+    true,
+  );
+  expect(p({ latestCheck: { affected: 1, unknown: 0, complete: true } })).toBe(
+    false,
+  );
 });
 
 test("ActionBadge says the first scan is running until it is done", () => {
@@ -289,6 +332,12 @@ test("UpgradeCell names why there is no fix to patch to", () => {
   expect(
     cell({ nofixReason: "older-line", fixedIn: "1.5.9" }),
   ).toHaveTextContent(/^no fix for this line · 1\.5\.9$/);
+  expect(cell({ nofixReason: "noimage", fixedIn: "1.6.4" })).toHaveTextContent(
+    /^no image yet · 1\.6\.4$/,
+  );
+  expect(
+    cell({ nofixReason: "noimage", fixedIn: "", nofixRelease: "1.6.5" }),
+  ).toHaveTextContent(/^no image yet · 1\.6\.5$/);
   expect(cell({ nofixReason: "unknown", fixedIn: "" })).toHaveTextContent(
     /^no fix yet$/,
   );
@@ -308,6 +357,18 @@ test("UpgradeCell names why there is no fix to patch to", () => {
     text: "no fix for this line",
     sub: "fixed only in 1.5.9, an older line",
   });
+  expect(noFixWords("noimage", "1.6.4")).toEqual({
+    text: "no image yet",
+    sub: "fixed in 1.6.4, no image yet",
+  });
+  expect(noFixWords("noimage", "1.6.4", "1.6.5")).toEqual({
+    text: "no image yet",
+    sub: "fixed in 1.6.5, no image yet",
+  });
+  // The release only counts for "noimage".
+  expect(noFixWords("older-line", "1.5.9", "1.6.5").sub).toBe(
+    "fixed only in 1.5.9, an older line",
+  );
   expect(noFixWords(undefined, "")).toEqual({
     text: "no fix yet",
     sub: "no release with the fix known",
