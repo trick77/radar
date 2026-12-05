@@ -16,6 +16,27 @@ function state(over: Partial<ApiState<Overview>> = {}): ApiState<Overview> {
   };
 }
 
+function cellOf(tr: HTMLElement, label: string): HTMLElement {
+  return tr.querySelector<HTMLElement>(`td[data-label="${label}"]`)!;
+}
+
+// An empty cell has no text and is marked so phone cards can hide it.
+function expectEmptyCell(tr: HTMLElement, label: string) {
+  const cell = cellOf(tr, label);
+  expect(cell).toHaveClass("cell-empty");
+  expect(cell).toHaveTextContent(/^$/);
+}
+
+// An idle row's Action cell shows nothing: no badge, no dash, only the
+// action spelled out for screen readers.
+function expectIdleAction(tr: HTMLElement) {
+  const cell = cellOf(tr, "Action");
+  expect(cell).toHaveClass("cell-empty");
+  expect(cell).toHaveTextContent(/^Nothing to do$/);
+  expect(within(cell).getByText("Nothing to do")).toHaveClass("sr-only");
+  expect(cell.querySelector(".do")).toBeNull();
+}
+
 afterEach(() => {
   window.history.replaceState(null, "", "/");
 });
@@ -49,6 +70,9 @@ test("product row: versions, support, counts, most urgent finding", () => {
   expect(r.getByText("supported until 31.12.2027")).toBeInTheDocument();
   expect(r.getByText("update available")).toBeInTheDocument();
   expect(r.getByText("Patch now")).toBeInTheDocument();
+  // A row with something to do keeps both cells, on a phone too.
+  expect(cellOf(row, "Action")).not.toHaveClass("cell-empty");
+  expect(cellOf(row, "Most urgent finding")).not.toHaveClass("cell-empty");
   expect(
     r.getByRole("link", { name: "Memory corruption in stream filters" }),
   ).toHaveAttribute("href", "/v/CVE-2026-1");
@@ -129,6 +153,11 @@ test("support wording, unbaselined and empty products", () => {
   expect(boot.getByText("First scan running")).toHaveClass("l2");
   expect(screen.getAllByText("First scan running")).toHaveLength(1);
   expect(boot.getByText("2 soon").closest(".rest")).toHaveClass("l2");
+  // No most urgent finding yet: the cell stays empty.
+  expectEmptyCell(
+    screen.getAllByRole("link", { name: "Spring Boot" })[0].closest("tr")!,
+    "Most urgent finding",
+  );
   // Running the latest gets no line of its own.
   expect(screen.queryByText("up to date")).toBeNull();
   const wp = within(
@@ -137,7 +166,9 @@ test("support wording, unbaselined and empty products", () => {
   expect(
     wp.getByText("8.6.0", { selector: ".ver" }).closest("td"),
   ).toHaveTextContent(/^8\.6\.0$/);
-  expect(screen.getByText("Nothing to do")).toBeInTheDocument();
+  expectIdleAction(
+    screen.getAllByRole("link", { name: "WordPress" })[0].closest("tr")!,
+  );
 });
 
 test("a fix only in a prerelease says no fix yet, counted on its own", () => {
@@ -201,7 +232,7 @@ test("only a baselined clear product row is idle", () => {
     screen.getAllByRole("link", { name })[0].closest("tr")!;
   expect(tr("WordPress")).toHaveClass("idle");
   expect(tr("WordPress")).not.toHaveClass("quiet");
-  expect(row("WordPress").getByText("Nothing to do")).toHaveClass("do-clear");
+  expectIdleAction(tr("WordPress"));
   expect(row("WordPress").queryByText("First scan running")).toBeNull();
   expect(tr("Go")).not.toHaveClass("idle");
   expect(tr("Fresh")).not.toHaveClass("idle");
@@ -211,7 +242,6 @@ test("only a baselined clear product row is idle", () => {
   expect(row("Fresh").getByText("First scan running")).toHaveClass(
     "text-muted",
   );
-  expect(row("Fresh").queryByText("Nothing to do")).toBeNull();
   // Its zeros are not known yet: no count, no rest line.
   expect(tr("Fresh").querySelector(".do-n")).toBeNull();
   expect(tr("Fresh").querySelector(".rest")).toBeNull();
@@ -333,9 +363,12 @@ test("findings by urgency, then updates, then idle by name", () => {
     "do",
     "do-update",
   );
-  expect(within(tr("Upper")).queryByText("Nothing to do")).toBeNull();
+  expect(cellOf(tr("Upper"), "Action")).not.toHaveClass("cell-empty");
+  expect(
+    cellOf(tr("Upper"), "Action").querySelector(".do-update"),
+  ).not.toBeNull();
   expect(tr("Upper")).not.toHaveClass("idle");
-  expect(within(tr("Ace")).getByText("Nothing to do")).toHaveClass("do-clear");
+  expectIdleAction(tr("Ace"));
   expect(tr("Ace")).toHaveClass("idle");
   expect(tr("Zed")).toHaveClass("idle");
   // Update is no counter column.
@@ -357,7 +390,7 @@ test("a latest with known vulnerabilities is no update; the row stays idle", () 
   render(<OverviewPage state={state({ data: overview({ products }) })} />);
   const tr = screen.getAllByRole("link", { name: "Risky" })[0].closest("tr")!;
   expect(tr).toHaveClass("idle");
-  expect(within(tr).getByText("Nothing to do")).toHaveClass("do-clear");
+  expectIdleAction(tr);
   expect(within(tr).queryByText("Update")).toBeNull();
   // The Latest cell still says why.
   expect(within(tr).getByText("update available")).toBeInTheDocument();
