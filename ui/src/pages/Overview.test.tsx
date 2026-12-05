@@ -28,10 +28,12 @@ function expectEmptyCell(tr: HTMLElement, label: string) {
 }
 
 // An idle row's Action cell shows nothing: no badge, no dash, only the
-// action spelled out for screen readers.
+// action spelled out for screen readers; phone cards hide the cell from sight
+// only, so it is still read out.
 function expectIdleAction(tr: HTMLElement) {
   const cell = cellOf(tr, "Action");
-  expect(cell).toHaveClass("cell-empty");
+  expect(cell).toHaveClass("cell-sr");
+  expect(cell).not.toHaveClass("cell-empty");
   expect(cell).toHaveTextContent(/^Nothing to do$/);
   expect(within(cell).getByText("Nothing to do")).toHaveClass("sr-only");
   expect(cell.querySelector(".do")).toBeNull();
@@ -104,11 +106,14 @@ test("latest names its known vulnerabilities, only when there are", () => {
   render(<OverviewPage state={state({ data: o })} />);
   const row = (name: string) =>
     within(screen.getAllByRole("link", { name })[0].closest("tr")!);
-  expect(
-    row("Spring Boot").getByText(
-      "2 known vulnerabilities so far · 1 unverified",
-    ),
-  ).toHaveClass("l2", "warn-t");
+  // The line wraps only between its parts.
+  const part = row("Spring Boot").getByText("2 known vulnerabilities so far");
+  expect(part).toHaveClass("kv-part");
+  expect(row("Spring Boot").getByText("1 unverified")).toHaveClass("kv-part");
+  expect(part.closest(".l2")).toHaveClass("warn-t");
+  expect(part.closest(".l2")).toHaveTextContent(
+    "2 known vulnerabilities so far · 1 unverified",
+  );
   expect(row("PHP").queryByText(/known vulnerabilit/)).toBeNull();
   expect(row("Node").queryByText(/known vulnerabilit/)).toBeNull();
 });
@@ -242,6 +247,9 @@ test("only a baselined clear product row is idle", () => {
   expect(row("Fresh").getByText("First scan running")).toHaveClass(
     "text-muted",
   );
+  expect(cellOf(tr("Fresh"), "Action")).not.toHaveClass("cell-empty");
+  expect(cellOf(tr("Fresh"), "Action")).not.toHaveClass("cell-sr");
+  expect(row("Fresh").queryByText("Nothing to do")).toBeNull();
   // Its zeros are not known yet: no count, no rest line.
   expect(tr("Fresh").querySelector(".do-n")).toBeNull();
   expect(tr("Fresh").querySelector(".rest")).toBeNull();
@@ -394,7 +402,9 @@ test("a latest with known vulnerabilities is no update; the row stays idle", () 
   expect(within(tr).queryByText("Update")).toBeNull();
   // The Latest cell still says why.
   expect(within(tr).getByText("update available")).toBeInTheDocument();
-  expect(within(tr).getByText("2 known vulnerabilities")).toHaveClass("warn-t");
+  expect(
+    within(tr).getByText("2 known vulnerabilities").closest(".l2"),
+  ).toHaveClass("warn-t");
   const names = [...document.querySelectorAll("tbody tr .prod a")].map(
     (a) => a.textContent,
   );
