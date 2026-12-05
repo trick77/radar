@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/trick77/radar/internal/patch"
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/source/ghsa"
 	"github.com/trick77/radar/internal/source/signal"
@@ -49,6 +50,154 @@ func TestReleases(t *testing.T) {
 	e.run(t, e.p.PassFast)
 	if st := e.state(t, "pypi"); st.ErrText != "pypi down" {
 		t.Errorf("pypi state = %+v", st)
+	}
+}
+
+// With a watchlist registry, a release without an image tag is stored but not stable; a failed lookup leaves every
+// release stable and fails the registry source.
+func TestReleasesWithoutImage(t *testing.T) {
+	p := litellmProduct
+	p.Repo = ""
+	e := newEnv(t, p)
+	e.src.releases["litellm/litellm"] = []source.Release{{Version: "1.110.4"}, {Version: "1.112.2"},
+		{Version: "1.113.0rc1", Prerelease: true}}
+	reg := &tagLister{found: true,
+		tags: []string{"1.110.4", "v1.110.4", "1.112.0-rc.1", "1.112.2-lts", "1.112.2-dev.3", "sha256-ab.sig"}}
+	e.src.images = map[string]*tagLister{"litellm": reg}
+	stable := func() []string {
+		t.Helper()
+		rs, err := e.st.Releases(ctx, "litellm", "litellm")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return patch.Stable(vercmp.PEP440, rs)
+	}
+	announced := func() []string {
+		t.Helper()
+		var out []string
+		for _, a := range e.activity(t, "release") {
+			out = append(out, a.Text)
+		}
+		slices.Sort(out)
+		return out
+	}
+
+	e.scan(t)
+	if got := stable(); !slices.Equal(got, []string{"1.110.4"}) {
+		t.Errorf("stable = %v, want [1.110.4]", got)
+	}
+	if st := e.state(t, SrcRegistry); st.LastOK == nil || st.ErrText != "" {
+		t.Errorf("registry state = %+v, want ok", st)
+	}
+	asked := e.src.imagesAsked
+	e.run(t, e.p.PassFast)
+	if n := e.src.imagesAsked - asked; n != 1 {
+		t.Errorf("registry asked %d times in one pass, want 1", n)
+	}
+
+	// A failed lookup keeps the stored flags and holds back a stable release first seen meanwhile; it is not
+	// announced. The source-error activity names the registry once.
+	reg.err = errors.New("registry ghcr.io: x: status 500")
+	e.src.releases["litellm/litellm"] = append(e.src.releases["litellm/litellm"], source.Release{Version: "1.113.0"})
+	e.run(t, e.p.PassFast)
+	if got := stable(); !slices.Equal(got, []string{"1.110.4"}) {
+		t.Errorf("registry down: stable = %v, want [1.110.4]", got)
+	}
+	if st := e.state(t, SrcRegistry); st.ErrText != "registry ghcr.io: x: status 500" {
+		t.Errorf("registry state = %+v, want the 500", st)
+	}
+	if st := e.state(t, "pypi"); st.ErrText != "" {
+		t.Errorf("pypi state = %+v: a registry failure must not fail the release source", st)
+	}
+	if got := e.activity(t, "source-error"); len(got) != 1 || got[0].Text != "registry ghcr.io: x: status 500" {
+		t.Errorf("source-error activity = %+v, want the registry error once, without a doubled prefix", got)
+	}
+	if got := announced(); len(got) != 0 {
+		t.Errorf("announced %q while the registry is down", got)
+	}
+
+	reg.err, reg.found = nil, false
+	e.run(t, e.p.PassFast)
+	if got := stable(); !slices.Equal(got, []string{"1.110.4"}) {
+		t.Errorf("repository missing: stable = %v, want the stored flags kept", got)
+	}
+	if st := e.state(t, SrcRegistry); !strings.Contains(st.ErrText, "not found") {
+		t.Errorf("registry state = %+v, want not found", st)
+	}
+
+	// A listing without a single version tag is a failure too, not "every release lacks an image".
+	reg.found, reg.tags = true, []string{"latest", "sha256-ab.sig"}
+	e.run(t, e.p.PassFast)
+	if st := e.state(t, SrcRegistry); st.ErrText != "ghcr.io/x/litellm: no version tags" {
+		t.Errorf("registry state = %+v, want no version tags", st)
+	}
+	if got := stable(); !slices.Equal(got, []string{"1.110.4"}) {
+		t.Errorf("no version tags: stable = %v, want the stored flags kept", got)
+	}
+
+	// The next successful listing corrects the flags; a release whose image appeared is announced then, and the
+	// pass reports a change.
+	reg.tags = []string{"1.110.4", "v1.112.2"}
+	changes := e.changes.Load()
+	e.run(t, e.p.PassFast)
+	if got := stable(); !slices.Equal(got, []string{"1.110.4", "1.112.2"}) {
+		t.Errorf("registry back: stable = %v, want [1.110.4 1.112.2]", got)
+	}
+	if got := announced(); !slices.Equal(got, []string{"LiteLLM 1.112.2 released"}) {
+		t.Errorf("announced %q, want 1.112.2 only", got)
+	}
+	if e.changes.Load() == changes {
+		t.Error("no change reported for a release whose image appeared")
+	}
+
+	// A stored release the source no longer lists (past its page cap) follows the listing too.
+	e.src.releases["litellm/litellm"] = []source.Release{{Version: "1.110.4"}, {Version: "1.113.0"}}
+	reg.tags = []string{"1.110.4"}
+	e.run(t, e.p.PassFast)
+	if got := stable(); !slices.Equal(got, []string{"1.110.4"}) {
+		t.Errorf("unlisted release: stable = %v, want [1.110.4]", got)
+	}
+
+	// Without a registry the stored flags are cleared, silently.
+	e.src.images = nil
+	e.run(t, e.p.PassFast)
+	if got := stable(); !slices.Equal(got, []string{"1.110.4", "1.112.2", "1.113.0"}) {
+		t.Errorf("registry removed: stable = %v, want every release", got)
+	}
+	if got := announced(); !slices.Equal(got, []string{"LiteLLM 1.112.2 released"}) {
+		t.Errorf("announced %q after the registry was removed, want nothing new", got)
+	}
+}
+
+func TestVersionSet(t *testing.T) {
+	s := newVersionSet(vercmp.PEP440, []string{"1.110.4", "1.110.0", "2.0.0"})
+	for v, want := range map[string]bool{"1.110.4": true, "v1.110.4": true, "1.110": true, "01.110.0": true,
+		"2": true, "2.0.0+local": true, "2.0.0.post0": false, "1.110.5": false, "1.110.4rc1": false, "junk": false} {
+		if got := s.contains(v); got != want {
+			t.Errorf("contains(%q) = %v, want %v", v, got, want)
+		}
+	}
+	for v, want := range map[string]string{"v1.110.0": "1.110", "1.0.0-1": "1-1", "0.0": "0", "1.020.3": "1.20.3"} {
+		if got := versionKey(v); got != want {
+			t.Errorf("versionKey(%q) = %q, want %q", v, got, want)
+		}
+	}
+}
+
+func TestRealSourcesImageVersions(t *testing.T) {
+	prod := store.Product{ID: "litellm", Kind: string(watch.KindPyPI)}
+	s := NewSources(nil, SourceConfig{})
+	if _, configured, err := s.ImageVersions(ctx, prod, vercmp.PEP440); configured || err != nil {
+		t.Errorf("no registry: configured %v, err %v", configured, err)
+	}
+	reg := &tagLister{found: true, tags: []string{"v1.110.4", "1.110.4", "1.109.0", "1.111.0-rc.1", "latest"}}
+	s = NewSources(nil, SourceConfig{Registry: reg, Registries: map[string]string{"litellm": "ghcr.io/berriai/litellm"}})
+	vs, configured, err := s.ImageVersions(ctx, prod, vercmp.PEP440)
+	if !configured || err != nil || !slices.Equal(vs, []string{"1.110.4", "1.109.0"}) {
+		t.Errorf("ImageVersions = %v, %v, %v; want [1.110.4 1.109.0]", vs, configured, err)
+	}
+	if _, configured, _ := s.ImageVersions(ctx, store.Product{ID: "other"}, vercmp.PEP440); configured {
+		t.Error("a product without registry is configured")
 	}
 }
 

@@ -59,11 +59,12 @@ func Scheme(kind string) vercmp.Scheme {
 	}
 }
 
-// Stable is the releases that count as "latest": not pre-release, not yanked, parsable; ascending.
+// Stable is the releases that count as "latest": not pre-release, not yanked, not without an image (watchlist
+// registry), parsable; ascending.
 func Stable(sc vercmp.Scheme, rels []store.Release) []string {
 	var vs []string
 	for _, r := range rels {
-		if r.Prerelease || r.Yanked || vercmp.Prerelease(sc, r.Version) {
+		if r.Prerelease || r.Yanked || r.NoImage || vercmp.Prerelease(sc, r.Version) {
 			continue
 		}
 		vs = append(vs, r.Version)
@@ -81,6 +82,9 @@ type Product struct {
 	Stable []string
 	// pre is the self component's pre-releases that are not yanked.
 	pre []string
+	// noImage is the self component's releases that would be stable but have no image (watchlist registry),
+	// ascending.
+	noImage []string
 	// known is false when no release of the self component is stored at all.
 	known bool
 }
@@ -88,11 +92,17 @@ type Product struct {
 // New is the Product of a self component self with releases rels under sc.
 func New(sc vercmp.Scheme, self string, rels []store.Release) Product {
 	p := Product{Scheme: sc, Self: self, Stable: Stable(sc, rels), known: len(rels) > 0}
+	var noImage []string
 	for _, r := range rels {
-		if !r.Yanked && (r.Prerelease || vercmp.Prerelease(sc, r.Version)) {
+		pre := r.Prerelease || vercmp.Prerelease(sc, r.Version)
+		switch {
+		case !r.Yanked && pre:
 			p.pre = append(p.pre, r.Version)
+		case !r.Yanked && r.NoImage:
+			noImage = append(noImage, r.Version)
 		}
 	}
+	p.noImage, _ = vercmp.Sort(sc, noImage)
 	return p
 }
 
@@ -103,6 +113,9 @@ const (
 	// ReasonOlderLine: the fix shipped on an older line only (fixed version at or below the running one), and no
 	// newer release is known to be unaffected.
 	ReasonOlderLine = "older-line"
+	// ReasonNoImage: a stable release carries the fix, but the product's image repository (watchlist registry) has no
+	// tag for it yet; NoImageRelease names it.
+	ReasonNoImage = "noimage"
 	// ReasonUnknown: no fixed version is known, or no release carrying it is stored yet.
 	ReasonUnknown = "unknown"
 )
@@ -114,6 +127,9 @@ func (p Product) Reason(f store.Finding) string {
 	}
 	if p.FixedBelow(f) {
 		return ReasonOlderLine
+	}
+	if p.NoImageRelease(f) != "" {
+		return ReasonNoImage
 	}
 	if vercmp.Prerelease(p.Scheme, f.FixedIn) {
 		return ReasonPrerelease
@@ -173,11 +189,26 @@ func (p Product) Release(f store.Finding) string {
 	if p.Self == "" || f.Component != p.Self || !p.known {
 		return ""
 	}
+	return p.lowestFix(p.Stable, f)
+}
+
+// NoImageRelease is the release Release would pick for f if the releases without an image (watchlist registry)
+// counted as stable: the fix is out, its image is not. "" when there is none, and whenever Release finds one.
+func (p Product) NoImageRelease(f store.Finding) string {
+	if p.Self == "" || f.Component != p.Self || !p.known || len(p.noImage) == 0 || p.Release(f) != "" {
+		return ""
+	}
+	return p.lowestFix(p.noImage, f)
+}
+
+// lowestFix is the lowest of vs (ascending) above f's running version (when that parses) and at or above f's fixed
+// version; "" when f has no fixed version, it does not parse, or the fix shipped on an older line only.
+func (p Product) lowestFix(vs []string, f store.Finding) string {
 	if f.FixedIn == "" || !vercmp.Valid(p.Scheme, f.FixedIn) || p.FixedBelow(f) {
 		return ""
 	}
 	runningOK := vercmp.Valid(p.Scheme, f.Running)
-	for _, v := range p.Stable {
+	for _, v := range vs {
 		if c, err := vercmp.Compare(p.Scheme, v, f.FixedIn); err != nil || c < 0 {
 			continue
 		}

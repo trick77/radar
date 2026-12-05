@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/trick77/radar/internal/registry"
 )
 
 // Kind names how a product's vulnerabilities and releases are looked up.
@@ -67,6 +69,9 @@ type Product struct {
 	VersionEnv string `yaml:"version_env,omitempty"`
 	// CPEs are NVD vendor:product pairs ("f5:nginx") whose CVEs NVD is asked for; kind github only, at most MaxCPEs.
 	CPEs []string `yaml:"cpes,omitempty"`
+	// Registry is the image repository (host/path, no glob) whose tags decide which releases count as stable: a
+	// release without a tag there is never latest, a fix or an upgrade target.
+	Registry string `yaml:"registry,omitempty"`
 }
 
 // MaxVersionEnvLen caps the name of a version variable (and the hub's reported values): longer ones are dropped
@@ -194,6 +199,11 @@ func (w Watchlist) Validate() error {
 		checkRunning(p.Running, fault)
 		checkKind(p, fault)
 		checkImages(p, label, imageOwner, fault)
+		if p.Registry != "" {
+			if err := registry.ValidRepository(p.Registry); err != nil {
+				fault("registry: %v", err)
+			}
+		}
 	}
 	for name, v := range w.Intervals {
 		d, err := time.ParseDuration(v)
@@ -369,6 +379,9 @@ func checkKind(p Product, fault func(string, ...any)) {
 		checkComponents(p.Components, fault)
 		if len(p.Images) > 0 {
 			fault("images: not supported for kind maven-boot (an image tag is the application's version, not Spring Boot's)")
+		}
+		if p.Registry != "" {
+			fault("registry: not supported for kind maven-boot (an image tag is the application's version, not Spring Boot's)")
 		}
 	case KindWordPress:
 		allowed = map[string]bool{"plugins": true}

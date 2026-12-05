@@ -468,6 +468,58 @@ func TestResolveRateLimited(t *testing.T) {
 	}
 }
 
+func TestVersions(t *testing.T) {
+	reg := &fakeRegistry{
+		tags:     []string{"1.110.4", "v1.110.4", "0.9.0", "sha256-abc.sig", "1.2.0-lts", "latest", "1.111.0"},
+		pageSize: 3,
+	}
+	srv := serve(t, reg)
+	got, found, err := newPlainClient(nil, nil).Versions(context.Background(), hostOf(srv)+"/berriai/app",
+		validTag, olderVersion)
+	if err != nil || !found {
+		t.Fatalf("Versions: found %v, err %v", found, err)
+	}
+	if want := []string{"1.111.0", "1.110.4", "1.2.0", "0.9.0"}; !slices.Equal(got, want) {
+		t.Errorf("Versions = %v, want %v", got, want)
+	}
+	if reg.pages != 3 {
+		t.Errorf("pages = %d, want 3", reg.pages)
+	}
+	if len(reg.asked) != 0 {
+		t.Errorf("asked manifests %v, want none", reg.asked)
+	}
+}
+
+func TestVersionsMissingAndFailing(t *testing.T) {
+	c := newPlainClient(nil, nil)
+	srv := serve(t, &fakeRegistry{missing: true})
+	got, found, err := c.Versions(context.Background(), hostOf(srv)+"/a/b", validTag, olderVersion)
+	if err != nil || found || got != nil {
+		t.Errorf("missing repository: %v, %v, %v; want nil, false, nil", got, found, err)
+	}
+	srv = serve(t, &fakeRegistry{status: http.StatusInternalServerError})
+	if _, found, err := c.Versions(context.Background(), hostOf(srv)+"/a/b", validTag, olderVersion); err == nil || found {
+		t.Errorf("status 500: found %v, err %v; want an error", found, err)
+	}
+	if _, _, err := c.Versions(context.Background(), "ghcr.io", validTag, olderVersion); err == nil {
+		t.Errorf("repository without path accepted")
+	}
+}
+
+func TestValidRepository(t *testing.T) {
+	for _, s := range []string{"ghcr.io/berriai/litellm-non_root", "docker.io/library/nginx", "harbor.corp:5000/a/b"} {
+		if err := ValidRepository(s); err != nil {
+			t.Errorf("ValidRepository(%q) = %v", s, err)
+		}
+	}
+	for _, s := range []string{"", "ghcr.io", "/a/b", "ghcr.io/", "**/litellm", "ghcr.io/berriai/*", "ghcr.io/a/b:1.0",
+		"ghcr.io/a/b@sha256:aa", "ghcr.io/A/b", "ghcr.io/a//b", "ghcr.io/a/../b", "ghcr.io/a b"} {
+		if err := ValidRepository(s); err == nil {
+			t.Errorf("ValidRepository(%q) accepted", s)
+		}
+	}
+}
+
 func TestResolveBadInput(t *testing.T) {
 	c := newPlainClient(nil, nil)
 	for _, repo := range []string{"", "docker.io", "/library/x", "docker.io/"} {

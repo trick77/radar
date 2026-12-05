@@ -1,6 +1,7 @@
 package poll
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/trick77/radar/internal/source"
@@ -131,6 +132,10 @@ func TestFixTarget(t *testing.T) {
 	}
 	if got := fixTarget(vercmp.JDK, rels, "25.0.5.0.3", "bad"); got != "" {
 		t.Errorf("fixTarget of a bad version = %q", got)
+	}
+	noImage := append(slices.Clone(rels), store.Release{Version: "25.0.5.1", NoImage: true})
+	if got := fixTarget(vercmp.JDK, noImage, "25.0.5.0.3", "25.0.5"); got != "25.0.6" {
+		t.Errorf("fixTarget with a release without image = %q, want 25.0.6", got)
 	}
 	adv := source.Advisory{Affected: []source.Affected{
 		{Package: jdkPkg, Ranges: []vercmp.Range{{Introduced: "25", LastAffected: "25.0.5.0.3"},

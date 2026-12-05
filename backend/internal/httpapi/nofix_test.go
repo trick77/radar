@@ -161,3 +161,33 @@ func TestNoFix_reason(t *testing.T) {
 		}
 	}
 }
+
+// TestNoFix_noImage: f1 (litellm 1.98.4, now, fixed in 1.99.0) whose fix release has no image yet is nofix for
+// reason noimage and names that release; once the image is out it is now again.
+func TestNoFix_noImage(t *testing.T) {
+	fx := newFixture(t)
+	_, err := fx.st.PutReleases(ctx, "litellm", "litellm", []source.Release{{Version: "1.98.4"},
+		{Version: "1.99.0rc1", Prerelease: true}, {Version: "1.99.2", NoImage: true}, {Version: "1.99.1", NoImage: true}}, now)
+	must(t, err)
+	f1 := func() FindingRow {
+		t.Helper()
+		var list FindingList
+		fx.getJSON(t, "/api/v1/findings?product=litellm", &list)
+		for _, r := range list.Findings {
+			if r.ID == fx.f1.ID {
+				return r
+			}
+		}
+		t.Fatal("f1 not listed")
+		return FindingRow{}
+	}
+	if r := f1(); r.Action != "nofix" || r.NoFixReason != "noimage" || r.NoFixRelease != "1.99.1" {
+		t.Errorf("f1 = action %q reason %q release %q; want nofix noimage 1.99.1", r.Action, r.NoFixReason,
+			r.NoFixRelease)
+	}
+	_, err = fx.st.PutReleases(ctx, "litellm", "litellm", []source.Release{{Version: "1.99.1"}}, now)
+	must(t, err)
+	if r := f1(); r.Action != store.LevelNow || r.NoFixReason != "" || r.NoFixRelease != "" {
+		t.Errorf("f1 with the image out = action %q reason %q release %q", r.Action, r.NoFixReason, r.NoFixRelease)
+	}
+}

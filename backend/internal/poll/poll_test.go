@@ -52,6 +52,54 @@ type fake struct {
 	core      map[string][]source.Advisory
 	coreErr   map[string]error
 	coreAsked []string
+	// images answers ImageVersions per product id (watchlist registry) through the real tag rule; imagesAsked counts
+	// the lookups.
+	images      map[string]*tagLister
+	imagesAsked int
+}
+
+// tagLister is an ImageLister over a fixed tag list, ordered and de-duplicated as the registry client does.
+type tagLister struct {
+	tags  []string
+	err   error
+	found bool
+}
+
+func (l *tagLister) Versions(_ context.Context, _ string, valid func(string) (string, bool),
+	less func(a, b string) bool) ([]string, bool, error) {
+	if l.err != nil || !l.found {
+		return nil, false, l.err
+	}
+	var out []string
+	for _, tag := range l.tags {
+		if v, ok := valid(tag); ok && !slices.Contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	slices.SortFunc(out, func(a, b string) int {
+		if less(a, b) {
+			return 1
+		}
+		if less(b, a) {
+			return -1
+		}
+		return 0
+	})
+	return out, true, nil
+}
+
+func (f *fake) ImageVersions(ctx context.Context, p store.Product, sc vercmp.Scheme) ([]string, bool, error) {
+	f.mu.Lock()
+	l := f.images[p.ID]
+	if l != nil {
+		f.imagesAsked++
+	}
+	f.mu.Unlock()
+	if l == nil {
+		return nil, false, nil
+	}
+	vs, err := listImageVersions(ctx, l, "ghcr.io/x/"+p.ID, sc)
+	return vs, true, err
 }
 
 func newFake() *fake {

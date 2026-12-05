@@ -261,7 +261,10 @@ type Release struct {
 	Published  time.Time
 	Prerelease bool
 	Yanked     bool
-	FirstSeen  time.Time
+	// NoImage is true when the product's image repository had no tag for this stable release at the last poll;
+	// such a release is listed but never counts as stable.
+	NoImage   bool
+	FirstSeen time.Time
 }
 
 // ReleaseCheck is one release of a product's component checked against every stored advisory. A version without a

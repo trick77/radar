@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -12,16 +13,17 @@ import (
 )
 
 // PutReleases upserts a component's releases; a stored release keeps its first_seen, and its published date when
-// the new one is unknown. added lists the versions not stored before and the stored pre-releases now marked stable
-// (a GitHub release promoted under the same tag), in the order of rs.
+// the new one is unknown. added lists the versions not stored before, the stored pre-releases now marked stable
+// (a GitHub release promoted under the same tag) and the stored releases without an image that now have one, in the
+// order of rs.
 func (s *Store) PutReleases(ctx context.Context, productID, component string, rs []source.Release, now time.Time) (added []string, err error) {
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		added = nil
 		for _, r := range rs {
 			res, err := tx.ExecContext(ctx, `INSERT INTO release (product_id, component, version, published, prerelease,
-					yanked, first_seen) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+					yanked, no_image, first_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
 				productID, component, r.Version, nullTime(r.Published), boolInt(r.Prerelease), boolInt(r.Yanked),
-				now.Unix())
+				boolInt(r.NoImage), now.Unix())
 			if err != nil {
 				return err
 			}
@@ -31,19 +33,19 @@ func (s *Store) PutReleases(ctx context.Context, productID, component string, rs
 				added = append(added, r.Version)
 				continue
 			}
-			var wasPre bool
-			if err := tx.QueryRowContext(ctx, `SELECT prerelease FROM release WHERE product_id = ? AND component = ?
-				AND version = ?`, productID, component, r.Version).Scan(&wasPre); err != nil {
+			var wasPre, wasNoImage bool
+			if err := tx.QueryRowContext(ctx, `SELECT prerelease, no_image FROM release WHERE product_id = ?
+				AND component = ? AND version = ?`, productID, component, r.Version).Scan(&wasPre, &wasNoImage); err != nil {
 				return err
 			}
-			if wasPre && !r.Prerelease {
+			if wasPre && !r.Prerelease || wasNoImage && !r.NoImage {
 				added = append(added, r.Version)
 			}
 			// No source takes a date back; an adapter that did not fetch one (the Go proxy past its newest releases,
 			// a failed request) must not erase the stored one.
-			if _, err := tx.ExecContext(ctx, `UPDATE release SET published = COALESCE(?, published), prerelease = ?, yanked = ?
-				WHERE product_id = ? AND component = ? AND version = ?`, nullTime(r.Published), boolInt(r.Prerelease),
-				boolInt(r.Yanked), productID, component, r.Version); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE release SET published = COALESCE(?, published), prerelease = ?, yanked = ?,
+				no_image = ? WHERE product_id = ? AND component = ? AND version = ?`, nullTime(r.Published),
+				boolInt(r.Prerelease), boolInt(r.Yanked), boolInt(r.NoImage), productID, component, r.Version); err != nil {
 				return err
 			}
 		}
@@ -55,10 +57,45 @@ func (s *Store) PutReleases(ctx context.Context, productID, component string, rs
 	return added, nil
 }
 
+// ClearNoImage unmarks every stored release of a component without an image; n is how many were marked.
+func (s *Store) ClearNoImage(ctx context.Context, productID, component string) (n int64, err error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE release SET no_image = 0 WHERE product_id = ? AND component = ?
+		AND no_image = 1`, productID, component)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// SetNoImage sets the no_image flag of the stored releases of a component named in flags (version → flag); a
+// version not stored is skipped. n is how many rows changed.
+func (s *Store) SetNoImage(ctx context.Context, productID, component string, flags map[string]bool) (n int64, err error) {
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		n = 0
+		for _, v := range slices.Sorted(maps.Keys(flags)) {
+			res, err := tx.ExecContext(ctx, `UPDATE release SET no_image = ? WHERE product_id = ? AND component = ?
+				AND version = ? AND no_image != ?`, boolInt(flags[v]), productID, component, v, boolInt(flags[v]))
+			if err != nil {
+				return err
+			}
+			c, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			n += c
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
 // Releases lists a component's releases by version text (callers order them by their version scheme).
 func (s *Store) Releases(ctx context.Context, productID, component string) ([]Release, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT product_id, component, version, published, prerelease, yanked,
-		first_seen FROM release WHERE product_id = ? AND component = ? ORDER BY version`, productID, component)
+		no_image, first_seen FROM release WHERE product_id = ? AND component = ? ORDER BY version`, productID, component)
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +108,7 @@ func (s *Store) Releases(ctx context.Context, productID, component string) ([]Re
 			firstSeen int64
 		)
 		if err := rows.Scan(&r.ProductID, &r.Component, &r.Version, &published, &r.Prerelease, &r.Yanked,
-			&firstSeen); err != nil {
+			&r.NoImage, &firstSeen); err != nil {
 			return nil, err
 		}
 		r.Published, r.FirstSeen = fromNull(published), unixTime(firstSeen)

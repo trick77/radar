@@ -412,6 +412,7 @@ Go types:
 | `prerelease` | INTEGER | no | `0` |  |
 | `yanked` | INTEGER | no | `0` |  |
 | `first_seen` | INTEGER | no |  |  |
+| `no_image` | INTEGER | no | `0` |  |
 
 Foreign keys:
 
@@ -755,6 +756,7 @@ erDiagram
         INTEGER prerelease
         INTEGER yanked
         INTEGER first_seen
+        INTEGER no_image
     }
     release_check {
         TEXT product_id PK, FK

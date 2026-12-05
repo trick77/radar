@@ -39,6 +39,58 @@ func TestReleases(t *testing.T) {
 	}
 }
 
+func TestPutReleasesNoImage(t *testing.T) {
+	s := open(t)
+	ctx := t.Context()
+	addProduct(t, s, "p")
+	if _, err := s.PutReleases(ctx, "p", "core", []source.Release{{Version: "1.0"}, {Version: "1.1", NoImage: true}},
+		t0); err != nil {
+		t.Fatal(err)
+	}
+	noImage := func() map[string]bool {
+		t.Helper()
+		rs, err := s.Releases(ctx, "p", "core")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]bool{}
+		for _, r := range rs {
+			out[r.Version] = r.NoImage
+		}
+		return out
+	}
+	if got := noImage(); !reflect.DeepEqual(got, map[string]bool{"1.0": false, "1.1": true}) {
+		t.Fatalf("inserted: no_image = %v", got)
+	}
+	// The flag follows every fetch both ways; a release whose image appeared counts as newly stable.
+	added, err := s.PutReleases(ctx, "p", "core", []source.Release{{Version: "1.0", NoImage: true}, {Version: "1.1"}}, t0)
+	if err != nil || !reflect.DeepEqual(added, []string{"1.1"}) {
+		t.Fatalf("image out: added = %v, %v; want [1.1]", added, err)
+	}
+	if got := noImage(); !reflect.DeepEqual(got, map[string]bool{"1.0": true, "1.1": false}) {
+		t.Fatalf("updated: no_image = %v", got)
+	}
+
+	// SetNoImage changes the stored rows named, skips unknown versions and counts the changed rows only.
+	n, err := s.SetNoImage(ctx, "p", "core", map[string]bool{"1.0": true, "1.1": true, "9.9": true})
+	if err != nil || n != 1 {
+		t.Fatalf("SetNoImage = %d, %v; want 1 row", n, err)
+	}
+	if got := noImage(); !reflect.DeepEqual(got, map[string]bool{"1.0": true, "1.1": true}) {
+		t.Fatalf("set: no_image = %v", got)
+	}
+	n, err = s.ClearNoImage(ctx, "p", "core")
+	if err != nil || n != 2 {
+		t.Fatalf("ClearNoImage = %d, %v; want 2 rows", n, err)
+	}
+	if got := noImage(); !reflect.DeepEqual(got, map[string]bool{"1.0": false, "1.1": false}) {
+		t.Fatalf("cleared: no_image = %v", got)
+	}
+	if n, err := s.ClearNoImage(ctx, "p", "core"); err != nil || n != 0 {
+		t.Fatalf("ClearNoImage again = %d, %v; want 0", n, err)
+	}
+}
+
 func TestPutReleasesReportsAPromotion(t *testing.T) {
 	s := open(t)
 	ctx := t.Context()
@@ -293,6 +345,8 @@ func TestReleaseQueries_closedStore(t *testing.T) {
 	checks := map[string]error{}
 	_, checks["PutReleases"] = s.PutReleases(ctx, "p", "c", nil, t0)
 	_, checks["Releases"] = s.Releases(ctx, "p", "c")
+	_, checks["ClearNoImage"] = s.ClearNoImage(ctx, "p", "c")
+	_, checks["SetNoImage"] = s.SetNoImage(ctx, "p", "c", map[string]bool{"1": true})
 	checks["PutCycles"] = s.PutCycles(ctx, "p", nil)
 	_, checks["Cycles"] = s.Cycles(ctx, "p")
 	checks["PutComponentVersions"] = s.PutComponentVersions(ctx, "p", "1", nil)
