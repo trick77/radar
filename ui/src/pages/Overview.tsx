@@ -167,18 +167,27 @@ function ProductRowView({ p }: { p: ProductRow }) {
       <Cell label="Latest" className="whitespace-nowrap">
         <Latest p={p} />
       </Cell>
-      <Cell label="Action">
-        <ActionBadge
-          level={p.level}
-          baselined={p.baselined}
-          update={updateOnly(p)}
-          n={known && p.level !== "clear" ? p.counts[p.level] : undefined}
-          title={p.level !== "clear" ? actionHint[p.level] : undefined}
-        />
-        {known && <RestCounts p={p} />}
+      <Cell label="Action" className={isIdle(p) ? "cell-empty" : undefined}>
+        {isIdle(p) ? (
+          <span className="sr-only">{levelLabel.clear}</span>
+        ) : (
+          <>
+            <ActionBadge
+              level={p.level}
+              baselined={p.baselined}
+              update={updateOnly(p)}
+              n={known && p.level !== "clear" ? p.counts[p.level] : undefined}
+              title={p.level !== "clear" ? actionHint[p.level] : undefined}
+            />
+            {known && <RestCounts p={p} />}
+          </>
+        )}
       </Cell>
-      <Cell label="Most urgent finding" className="cell-wide">
-        {p.newest ? (
+      <Cell
+        label="Most urgent finding"
+        className={p.newest ? "cell-wide" : "cell-wide cell-empty"}
+      >
+        {p.newest && (
           <>
             <Link
               className="lnk"
@@ -193,8 +202,6 @@ function ProductRowView({ p }: { p: ProductRow }) {
               {formatDate(p.newest.firstSeen)}
             </span>
           </>
-        ) : (
-          <span className="text-faint">{"—"}</span>
         )}
       </Cell>
     </tr>
