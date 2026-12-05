@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 
@@ -19,13 +20,18 @@ const (
 	maxRounds = 5
 )
 
+// ErrNoRelease is a Boot version the Maven repository has no BOM for (404): a typo in the watchlist's running
+// versions.
+var ErrNoRelease = errors.New("no Spring Boot BOM for this version on the Maven repository (check watchlist running:)")
+
 // Managed maps "group:artifact" to the version Spring Boot manages for it.
 type Managed map[string]string
 
 // Fetch reads {mavenBase}/org/springframework/boot/spring-boot-dependencies/{bootVersion}/spring-boot-dependencies-
 // {bootVersion}.pom and resolves it with Parse. The result holds the managed entries plus the imported BOMs
 // (a direct entry wins on a clash), so Version(m, m, groupArtifact) answers from it alone. mavenBase "" =
-// https://repo1.maven.org/maven2; c nil = a fresh source.NewClient(nil).
+// https://repo1.maven.org/maven2; c nil = a fresh source.NewClient(nil). A POM Central answers 404 for is
+// ErrNoRelease.
 func Fetch(ctx context.Context, c *source.Client, mavenBase, bootVersion string) (Managed, error) {
 	if bootVersion == "" {
 		return nil, errors.New("bom: empty boot version")
@@ -40,6 +46,9 @@ func Fetch(ctx context.Context, c *source.Client, mavenBase, bootVersion string)
 	u := strings.TrimRight(mavenBase, "/") + "/org/springframework/boot/spring-boot-dependencies/" + v +
 		"/spring-boot-dependencies-" + v + ".pom"
 	body, err := c.Get(ctx, u, maxBody)
+	if se := (*source.StatusError)(nil); errors.As(err, &se) && se.Code == http.StatusNotFound {
+		return nil, fmt.Errorf("boot %s: %w", bootVersion, ErrNoRelease)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("bom: boot %s: %w", bootVersion, err)
 	}

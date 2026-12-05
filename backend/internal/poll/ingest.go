@@ -14,6 +14,7 @@ import (
 
 	"github.com/trick77/radar/internal/patch"
 	"github.com/trick77/radar/internal/source"
+	"github.com/trick77/radar/internal/source/bom"
 	"github.com/trick77/radar/internal/store"
 	"github.com/trick77/radar/internal/vercmp"
 	"github.com/trick77/radar/internal/watch"
@@ -329,6 +330,9 @@ func (p *Poller) ingestBoot(ctx context.Context, ps *pass, prod store.Product, t
 	for _, run := range targets[0].Running {
 		m, err := p.o.Sources.BootVersions(ctx, run, targets)
 		if err != nil {
+			if errors.Is(err, bom.ErrNoRelease) {
+				err = fmt.Errorf("%s %s: %w", prod.ID, run, bom.ErrNoRelease)
+			}
 			ps.fail(SrcBOM, err)
 			continue
 		}
