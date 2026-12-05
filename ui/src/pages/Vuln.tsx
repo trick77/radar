@@ -99,9 +99,9 @@ export function upgradeOf(findings: FindingRow[], fix: Fix): Upgrade {
 
 // waitingFix is a finding behind the fix agreed on when that fix is no
 // upgrade target: every finding it covers has no stable release to patch to
-// (a prerelease, an older line, none known). Its nofixReason is the one they
-// share, unknown when they differ. Null when there is a stable fix to name, or
-// no single fix.
+// (a prerelease, an older line, no image yet, none known). Its nofixReason is
+// the one they share, unknown when they differ. Null when there is a stable
+// fix to name, or no single fix.
 export function waitingFix(
   findings: FindingRow[],
   fix: Fix,
@@ -134,7 +134,11 @@ function fixTile(
     ];
   if (!fix.version) return ["no fix yet", "no fixed release known", ""];
   if (waiting) {
-    const w = noFixWords(waiting.nofixReason, fix.version);
+    const w = noFixWords(
+      waiting.nofixReason,
+      fix.version,
+      waiting.nofixRelease,
+    );
     return [w.text, w.sub, ""];
   }
   if (!up.note) return [fix.version, "fixed release for you", "ok"];

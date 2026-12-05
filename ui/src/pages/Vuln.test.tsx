@@ -267,6 +267,31 @@ test("a fix only on an older line says so, not no stable fix", async () => {
   expect(tile).toHaveTextContent("fixed only in 1.5.9, an older line");
 });
 
+test("a fix released without an image yet says so", async () => {
+  const v = java();
+  v.level = "nofix";
+  v.findings = [
+    bazarrFinding({
+      vulnId: "CVE-2026-114938",
+      fixedIn: "1.6.4",
+      nofixReason: "noimage",
+      nofixRelease: "1.6.5",
+    }),
+  ];
+  getVulnMock.mockResolvedValue(v);
+  render(<VulnPage id="CVE-2026-114938" />);
+  await screen.findByText("No fix yet", { selector: ".pills .do" });
+  // The release without an image is named, not fixedIn.
+  expect(document.querySelector(".verdict-go")).toHaveTextContent(
+    /^no image yet · 1\.6\.5$/,
+  );
+  expect(screen.queryByText(/upgrade to/)).toBeNull();
+  const tile = screen.getByText("Fix").closest(".sig-tile")!;
+  expect(tile.querySelector(".v")).toHaveTextContent(/^no image yet$/);
+  expect(tile.querySelector(".v")).not.toHaveClass("tone-ok");
+  expect(tile).toHaveTextContent("fixed in 1.6.5, no image yet");
+});
+
 test("a fix with no known release says no fix yet", async () => {
   const v = java();
   v.level = "nofix";

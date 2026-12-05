@@ -8,9 +8,9 @@ export type Level = "now" | "soon" | "watch";
 export type Action = Level | "nofix";
 
 // NofixReason is why there is no stable release to patch to: the fix is out
-// only as a prerelease, exists only on an older release line, or no release
-// with the fix is known.
-export type NofixReason = "prerelease" | "older-line" | "unknown";
+// only as a prerelease, exists only on an older release line, is released but
+// has no image published yet, or no release with the fix is known.
+export type NofixReason = "prerelease" | "older-line" | "noimage" | "unknown";
 
 export type Severity = "none" | "low" | "medium" | "high" | "critical";
 
@@ -56,6 +56,9 @@ export type FindingRow = {
   // nofixReason says why a nofix finding has nothing to patch to; set only
   // when action is nofix.
   nofixReason?: NofixReason;
+  // nofixRelease is the released version that carries the fix but has no
+  // image yet; set only with nofixReason "noimage".
+  nofixRelease?: string;
   triggers: string[];
   signals: Signals;
   needs: string;
