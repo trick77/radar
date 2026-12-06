@@ -130,23 +130,39 @@ const restClass: Partial<Record<Action, string>> = {
   watch: "text-faint",
 };
 
-// RestCounts lists the open counts besides the product's own action: no fix
-// in its urgency colour, to watch faint. A line wraps between counts, never
-// inside one.
+// RestCounts is the count line of the Action cell (after the first scan note,
+// if any): first how many findings ask for the product's own action, named,
+// since a bare number in the badge read as nothing; then the other open
+// counts. No fix in its urgency colour, to watch faint, the own count too. A
+// line wraps between counts, never inside one.
 function RestCounts({ p }: { p: ProductRow }) {
-  const rest = actions.filter((a) => a !== p.level && p.counts[a] > 0);
-  if (rest.length === 0) return null;
+  const items: { key: string; text: string; cls?: string }[] = [];
+  if (p.level !== "clear" && p.counts[p.level] > 0) {
+    const own = p.counts[p.level];
+    items.push({
+      key: "own",
+      text: `${own} finding${own === 1 ? "" : "s"}`,
+      cls: restClass[p.level],
+    });
+  }
+  for (const a of actions) {
+    if (a === p.level || p.counts[a] === 0) continue;
+    items.push({
+      key: a,
+      text: `${p.counts[a]} ${actionShort[a]}`,
+      cls: restClass[a],
+    });
+  }
+  if (items.length === 0) return null;
   return (
     <span className="l2 rest">
-      {rest.map((a, i) => (
-        <Fragment key={a}>
+      {items.map((it, i) => (
+        <Fragment key={it.key}>
           {i > 0 && " · "}
           <span
-            className={["whitespace-nowrap", restClass[a]]
-              .filter(Boolean)
-              .join(" ")}
+            className={["whitespace-nowrap", it.cls].filter(Boolean).join(" ")}
           >
-            {`${p.counts[a]} ${actionShort[a]}`}
+            {it.text}
           </span>
         </Fragment>
       ))}
@@ -186,7 +202,6 @@ function ProductRowView({ p }: { p: ProductRow }) {
               level={p.level}
               baselined={p.baselined}
               update={updateOnly(p)}
-              n={known && p.level !== "clear" ? p.counts[p.level] : undefined}
               title={p.level !== "clear" ? actionHint[p.level] : undefined}
             />
             {known && <RestCounts p={p} />}
