@@ -75,22 +75,15 @@ test("ActionBadge says Update for a clear product behind the latest", () => {
   );
 });
 
-test("LevelBadge carries a count above zero inside the badge", () => {
+test("LevelBadge is its word alone, never a bare number", () => {
   const { container } = render(
     <>
-      <LevelBadge level="soon" n={4} />
-      <LevelBadge level="watch" n={0} />
+      <LevelBadge level="soon" />
       <LevelBadge level="now" />
     </>,
   );
   const badges = [...container.querySelectorAll(".do")];
-  expect(badges.map((b) => b.textContent)).toEqual([
-    "Patch soon 4",
-    "Watch",
-    "Patch now",
-  ]);
-  expect(badges[0].querySelector(".do-n")).toHaveTextContent(/^4$/);
-  expect(container.querySelectorAll(".do-n")).toHaveLength(1);
+  expect(badges.map((b) => b.textContent)).toEqual(["Patch soon", "Patch now"]);
 });
 
 test("ActionBadge says the first scan is running until it is done", () => {

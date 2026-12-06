@@ -58,26 +58,18 @@ export function findingAction(f: Pick<FindingRow, "level" | "action">): Action {
   return f.action ?? f.level;
 }
 
-// LevelBadge shows a level; n, when above zero, is how many findings ask for
-// it.
+// LevelBadge shows a level as its word, never with a bare number: a count
+// beside it reads as nothing in particular.
 export function LevelBadge({
   level,
-  n,
   title,
 }: {
   level: BadgeLevel;
-  n?: number;
   title?: string;
 }) {
   return (
     <span className={`do do-${level}`} title={title}>
       {levelLabel[level]}
-      {n !== undefined && n > 0 && (
-        <>
-          {" "}
-          <span className="do-n">{n}</span>
-        </>
-      )}
     </span>
   );
 }
@@ -90,20 +82,17 @@ export function ActionBadge({
   level,
   baselined,
   update = false,
-  n,
   title,
 }: {
   level: Action | "clear";
   baselined: boolean;
   update?: boolean;
-  n?: number;
   title?: string;
 }) {
   if (baselined) {
     return (
       <LevelBadge
         level={level === "clear" && update ? "update" : level}
-        n={n}
         title={title}
       />
     );
@@ -115,7 +104,7 @@ export function ActionBadge({
   }
   return (
     <>
-      <LevelBadge level={level} n={n} title={title} />
+      <LevelBadge level={level} title={title} />
       <span className="l2 whitespace-nowrap">First scan running</span>
     </>
   );

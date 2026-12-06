@@ -201,9 +201,14 @@ test("a fix only in a prerelease says no fix yet, counted on its own", () => {
   const r = within(tr);
   const badge = r.getByText("No fix yet");
   expect(badge).toHaveClass("do", "do-nofix");
-  expect(badge.querySelector(".do-n")).toHaveTextContent(/^1$/);
+  expect(badge).toHaveTextContent(/^No fix yet$/);
   expect(badge).toHaveAttribute("title", actionHint.nofix);
-  expect(tr.querySelector(".rest")).toHaveTextContent(/^2 to watch$/);
+  expect(tr.querySelector(".rest")).toHaveTextContent(
+    /^1 finding · 2 to watch$/,
+  );
+  // Its own count keeps the no fix colour, like a no fix count beside another
+  // action.
+  expect(r.getByText("1 finding")).toHaveClass("rest-nofix");
   expect(r.queryByText("Patch now")).toBeNull();
   expect(r.queryByText("up to date")).toBeNull();
   expect(r.queryByText("update available")).toBeNull();
@@ -251,17 +256,18 @@ test("only a baselined clear product row is idle", () => {
   expect(cellOf(tr("Fresh"), "Action")).not.toHaveClass("cell-sr");
   expect(row("Fresh").queryByText("Nothing to do")).toBeNull();
   // Its zeros are not known yet: no count, no rest line.
-  expect(tr("Fresh").querySelector(".do-n")).toBeNull();
   expect(tr("Fresh").querySelector(".rest")).toBeNull();
-  // Findings in the first scan: badge with its count, the note, the rest so
-  // far.
+  // Findings in the first scan: badge, the note, the counts so far.
   expect(tr("Nginx")).not.toHaveClass("idle");
   expect(row("Nginx").getByText("Patch soon")).toHaveClass("do-soon");
   expect(row("Nginx").getAllByText("First scan running")).toHaveLength(1);
   expect(row("Nginx").getByText("First scan running")).toHaveClass("l2");
+  expect(tr("Nginx").querySelector(".rest")).toHaveTextContent(
+    /^2 findings · 1 now$/,
+  );
 });
 
-test("the action badge carries its count, the rest follow in a line", () => {
+test("the line under the action badge names its count, then the rest", () => {
   const o = overview({
     products: [
       product({
@@ -282,12 +288,14 @@ test("the action badge carries its count, the rest follow in a line", () => {
   const tr = screen.getAllByRole("link", { name: "PHP" })[0].closest("tr")!;
   const badge = within(tr).getByText("Patch now");
   expect(badge).toHaveClass("do", "do-now");
-  expect(badge).toHaveTextContent(/^Patch now 3$/);
+  expect(badge).toHaveTextContent(/^Patch now$/);
   expect(badge).toHaveAttribute("title", actionHint.now);
-  expect(badge.querySelector(".do-n")).toHaveTextContent(/^3$/);
   const rest = tr.querySelector(".rest")!;
   expect(rest).toHaveClass("l2");
-  expect(rest).toHaveTextContent(/^5 soon · 43 to watch$/);
+  expect(rest).toHaveTextContent(/^3 findings · 5 soon · 43 to watch$/);
+  const own = within(rest as HTMLElement).getByText("3 findings");
+  expect(own).toHaveClass("whitespace-nowrap");
+  expect(own).not.toHaveClass("text-faint");
   // Each count stays on one line; the line wraps only between them.
   const soon = within(rest as HTMLElement).getByText("5 soon");
   expect(soon).toHaveClass("whitespace-nowrap");
@@ -305,7 +313,9 @@ test("the action badge carries its count, the rest follow in a line", () => {
     "title",
     actionHint.soon,
   );
-  expect(nginx.querySelector(".rest")).toHaveTextContent(/^2 no fix$/);
+  expect(nginx.querySelector(".rest")).toHaveTextContent(
+    /^1 finding · 2 no fix$/,
+  );
   expect(within(nginx).getByText("2 no fix")).toHaveClass(
     "whitespace-nowrap",
     "rest-nofix",
