@@ -12,7 +12,7 @@ Vulnerability watchlist dashboard: tracked OSS products, findings against the ru
 ## Rules
 
 - Commit subjects + PR titles: Go style `area: what` (`hub: …`, `agent: …`, `ui: …`, `repo: …`), gated by ship.
-- Fresh clone: `ship hooks` before the first push (check, conform and init install it too); without the pre-push hook a push skips the gate.
+- Fresh clone: `make hooks` before the first push (no Makefile: `go run github.com/trick77/ship@master hooks`; check, conform and init install it too); without the pre-push hook a push skips the gate.
 - Env vars: `BACKEND_*` (hub), `AGENT_*` (agent), never the project name.
 - Agent binary imports only `internal/agent/...` and `internal/agentwire` of this module (shared go.mod: the compiler would link store/yaml in silently); gated by `scripts/agent-imports.sh`.
 - `/api/agent/` authenticates by host token: keep it outside the sign-in gate.
