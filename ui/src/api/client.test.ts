@@ -1,3 +1,5 @@
+import { waitFor } from "@testing-library/react";
+
 import {
   ApiError,
   findingsQuery,
@@ -192,7 +194,7 @@ test("a refused stream probes me once, a reconnecting one does not", async () =>
   es.readyState = FakeEventSource.CLOSED;
   es.emit("error");
   es.emit("error");
-  await vi.waitFor(() => expect(calls).toHaveLength(1));
+  await waitFor(() => expect(calls).toHaveLength(1));
   expect(calls[0].url).toBe("/api/v1/me");
   stop();
 });

@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/trick77/ship/kit/waittest"
+
 	"github.com/trick77/radar/internal/agentwire"
 	"github.com/trick77/radar/internal/store"
 	"github.com/trick77/radar/internal/watch"
@@ -529,16 +531,11 @@ func TestRun_startsResolver(t *testing.T) {
 	rctx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() { done <- e.svc.Run(rctx) }()
-	select {
-	case full := <-kicked:
-		if !full {
-			t.Error("first version of the product kicked a fast pass")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the worker did not resolve after Run's first sweep")
+	if full := waittest.Recv(t, "the worker's kick after Run's first sweep", kicked); !full {
+		t.Error("first version of the product kicked a fast pass")
 	}
 	cancel()
-	if err := <-done; err != nil {
+	if err := waittest.Recv(t, "Run returning", done); err != nil {
 		t.Errorf("Run = %v", err)
 	}
 	if r.count() != 1 {

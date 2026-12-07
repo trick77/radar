@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/trick77/ship/kit/waittest"
 
 	"github.com/trick77/radar/internal/agentwire"
 	"github.com/trick77/radar/internal/enroll"
@@ -608,16 +611,11 @@ func TestRun_sweepDropsSilentHost(t *testing.T) {
 	e.svc.o.Kick = func(full bool) { kicked <- full }
 	done := make(chan error, 1)
 	go func() { done <- e.svc.Run(rctx) }()
-	select {
-	case full := <-kicked:
-		if full {
-			t.Error("sweep kicked a full pass")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Run did not sweep at once")
+	if full := waittest.Recv(t, "the kick of Run's first sweep", kicked); full {
+		t.Error("sweep kicked a full pass")
 	}
 	cancel()
-	if err := <-done; err != nil {
+	if err := waittest.Recv(t, "Run returning", done); err != nil {
 		t.Errorf("Run = %v", err)
 	}
 	rvs := e.running(t, "litellm")
@@ -626,15 +624,31 @@ func TestRun_sweepDropsSilentHost(t *testing.T) {
 	}
 }
 
+// lineWriter sends every write (a slog text handler's is one line) on the channel.
+type lineWriter chan string
+
+func (w lineWriter) Write(p []byte) (int, error) {
+	w <- string(p)
+	return len(p), nil
+}
+
 func TestRun_logsErrors(t *testing.T) {
 	e := newSvcEnv(t, testWatchlist)
+	logged := make(lineWriter, 8)
+	e.svc.o.Log = slog.New(slog.NewTextHandler(logged, nil))
 	_ = e.st.Close()
 	rctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- e.svc.Run(rctx) }()
-	time.Sleep(10 * time.Millisecond)
+	for _, want := range []string{"delete orphan image versions", "recompute agent versions"} {
+		line := waittest.Recv(t, "the log line "+strconv.Quote(want), logged)
+		if !strings.Contains(line, "level=ERROR") || !strings.Contains(line, want) {
+			t.Errorf("logged %q, want the error %q", line, want)
+		}
+	}
 	cancel()
-	if err := <-done; err != nil {
+	if err := waittest.Recv(t, "Run returning", done); err != nil {
 		t.Errorf("Run = %v", err)
 	}
 }

@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 
 import { getHosts } from "../api/client";
 import { host, hoursAgo } from "../test/fixtures";
@@ -49,9 +55,7 @@ test("lists hosts with state, last report, agent, OS and images", async () => {
   });
   render(<HostsPage />);
   expect(screen.getByRole("heading", { name: "Hosts" })).toBeInTheDocument();
-  await vi.waitFor(() =>
-    expect(document.title).toBe(`Radar${ensp}·${ensp}Hosts`),
-  );
+  await waitFor(() => expect(document.title).toBe(`Radar${ensp}·${ensp}Hosts`));
 
   const web1 = await screen.findByRole("link", { name: "web1" });
   expect(web1).toHaveAttribute("href", "/h/web1");

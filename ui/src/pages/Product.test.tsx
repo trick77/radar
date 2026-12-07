@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 
 import { getProduct } from "../api/client";
 import type { ProductDetail } from "../api/types";
@@ -129,7 +135,7 @@ test("header, running, lines, components, findings", async () => {
   ).toBeInTheDocument();
   expect(getProductMock).toHaveBeenCalledWith("spring-boot");
   // The title is set in an effect, which may run after the heading is already there.
-  await vi.waitFor(() =>
+  await waitFor(() =>
     expect(document.title).toBe(`Radar${ensp}·${ensp}Spring Boot`),
   );
   expect(screen.getByText("the API")).toBeInTheDocument();
