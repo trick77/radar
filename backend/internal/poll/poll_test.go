@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/trick77/ship/kit/waittest"
+
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/source/signal"
 	"github.com/trick77/radar/internal/store"
@@ -586,23 +588,21 @@ func TestRun(t *testing.T) {
 	rctx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() { done <- poller.Run(rctx) }()
-	deadline := time.After(5 * time.Second)
-	for {
-		fs, err := st.Findings(ctx, store.FindingQuery{})
-		if err != nil {
+	var fs []store.Finding
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("findings last read: %+v, %d changes", fs, passes.Load())
+		}
+	})
+	waittest.For(t, "one finding and more than 4 changes", func() bool {
+		var err error
+		if fs, err = st.Findings(ctx, store.FindingQuery{}); err != nil {
 			t.Fatal(err)
 		}
-		if len(fs) == 1 && passes.Load() > 4 {
-			break
-		}
-		select {
-		case <-deadline:
-			t.Fatalf("no finding after Run: %+v, %d changes", fs, passes.Load())
-		case <-time.After(5 * time.Millisecond):
-		}
-	}
+		return len(fs) == 1 && passes.Load() > 4
+	})
 	cancel()
-	if err := <-done; err != nil {
+	if err := waittest.Recv(t, "Run returning", done); err != nil {
 		t.Errorf("Run = %v", err)
 	}
 	// An ended context runs no pass.
@@ -1128,6 +1128,8 @@ type counting struct {
 	fast, daily atomic.Int32
 	// delay slows every fast advisory fetch down by that many nanoseconds.
 	delay atomic.Int64
+	// hold, when set, blocks every fast advisory fetch until it is closed.
+	hold chan struct{}
 	// started holds when each fast advisory fetch began.
 	mu      sync.Mutex
 	started []time.Time
@@ -1135,11 +1137,19 @@ type counting struct {
 
 func (c *counting) Advisories(ctx context.Context, p store.Product, t []Target, since time.Time) (map[string][]source.Advisory, error) {
 	if since.IsZero() {
+		// Read before the count goes up: a test that saw the count may change the delay for the next fetch.
+		d := time.Duration(c.delay.Load())
 		c.mu.Lock()
 		c.started = append(c.started, time.Now())
 		c.mu.Unlock()
 		c.fast.Add(1)
-		time.Sleep(time.Duration(c.delay.Load()))
+		time.Sleep(d)
+		if c.hold != nil {
+			select {
+			case <-c.hold:
+			case <-ctx.Done():
+			}
+		}
 	}
 	return c.fake.Advisories(ctx, p, t, since)
 }
@@ -1168,7 +1178,7 @@ func kickEnv(t *testing.T, floor time.Duration) (*Poller, *counting, func()) {
 	waitFor(t, "the first scan", func() bool { return src.daily.Load() == 1 })
 	return p, src, func() {
 		cancel()
-		if err := <-done; err != nil {
+		if err := waittest.Recv(t, "Run returning", done); err != nil {
 			t.Errorf("Run = %v", err)
 		}
 	}
@@ -1176,13 +1186,7 @@ func kickEnv(t *testing.T, floor time.Duration) (*Poller, *counting, func()) {
 
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-		time.Sleep(time.Millisecond)
-	}
+	waittest.For(t, what, cond)
 }
 
 func TestKick_runsFastPass(t *testing.T) {
@@ -1207,24 +1211,23 @@ func TestKick_fullRunsAllPasses(t *testing.T) {
 }
 
 func TestKick_floorDefers(t *testing.T) {
-	const floor = 400 * time.Millisecond
+	const floor = 200 * time.Millisecond
 	p, src, stop := kickEnv(t, floor)
 	defer stop()
-	served := time.Now() // no later than the first kicked pass starts
+	src.hold = make(chan struct{})
 	p.Kick(false)
 	waitFor(t, "the first kicked pass", func() bool { return src.fast.Load() == 2 })
+	// The pass is held, so these are all queued before the floor begins at its end.
 	p.Kick(false)
 	p.Kick(true) // full sticks to the deferred pass
 	p.Kick(false)
-	time.Sleep(20 * time.Millisecond)
-	if f := src.fast.Load(); f != 2 {
-		t.Fatalf("a kick inside the floor ran at once: fast %d", f)
-	}
+	released := time.Now() // no later than the pass ends
+	close(src.hold)
 	waitFor(t, "the deferred pass", func() bool { return src.daily.Load() == 2 })
-	if gap := time.Since(served); gap < floor {
-		t.Errorf("deferred pass ran %v after the first, want at least %v", gap, floor)
+	if gap := src.start(2).Sub(released); gap < floor {
+		t.Errorf("deferred pass began %v after the first was released, want at least %v", gap, floor)
 	}
-	time.Sleep(100 * time.Millisecond)
+	time.Sleep(floor + 100*time.Millisecond) // another deferred pass would run in it
 	if f, d := src.fast.Load(), src.daily.Load(); f != 3 || d != 2 {
 		t.Errorf("fast %d, daily %d, want three kicks inside the floor served by one deferred full scan", f, d)
 	}
@@ -1240,11 +1243,7 @@ func TestKick_beforeRunDoesNotBlock(t *testing.T) {
 		}
 		close(done)
 	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Kick blocked without Run")
-	}
+	waittest.Done(t, "Kick returning without Run", done)
 	if p.o.KickFloor != DefaultKickFloor {
 		t.Errorf("KickFloor = %v", p.o.KickFloor)
 	}

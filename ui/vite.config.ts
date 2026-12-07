@@ -25,6 +25,10 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     setupFiles: ["./src/test/setup.ts"],
+    // Hang guards. testTimeout stays above setup.ts's asyncUtilTimeout, so a
+    // hung wait fails with its own message.
+    testTimeout: 60_000,
+    hookTimeout: 60_000,
     // Tests assert local times; CI runs in UTC.
     env: { TZ: "Europe/Zurich" },
     coverage: {

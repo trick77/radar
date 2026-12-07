@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/trick77/ship/kit/version"
+	"github.com/trick77/ship/kit/waittest"
 
 	"github.com/trick77/radar/internal/alert"
 	"github.com/trick77/radar/internal/source"
@@ -594,7 +595,7 @@ func TestEvents(t *testing.T) {
 		close(lines)
 	}()
 	var got []string
-	timeout := time.After(5 * time.Second)
+	ctx := waittest.Context(t)
 	for len(got) < 2 {
 		select {
 		case l, ok := <-lines:
@@ -604,7 +605,7 @@ func TestEvents(t *testing.T) {
 			if l != "" {
 				got = append(got, l)
 			}
-		case <-timeout:
+		case <-ctx.Done():
 			t.Fatalf("no change event, got %v", got)
 		}
 	}
@@ -613,7 +614,12 @@ func TestEvents(t *testing.T) {
 	}
 	// Closing the hub ends the stream.
 	fx.hub.Close()
-	for range lines {
+	for open := true; open; {
+		select {
+		case _, open = <-lines:
+		case <-ctx.Done():
+			t.Fatal("stream still open after the hub closed")
+		}
 	}
 }
 

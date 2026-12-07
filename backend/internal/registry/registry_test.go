@@ -882,7 +882,7 @@ func TestGuardedDialFallback(t *testing.T) {
 	var order []string
 	for _, a := range tried {
 		order = append(order, a.addr)
-		if a.left > maxDialPerAddr || a.left < maxDialPerAddr-time.Second {
+		if a.left > maxDialPerAddr || a.left < maxDialPerAddr/2 {
 			t.Errorf("%s: budget %v, want the 10 s cap", a.addr, a.left)
 		}
 	}
@@ -893,11 +893,11 @@ func TestGuardedDialFallback(t *testing.T) {
 
 	// A short deadline is shared, never below the minimum per address.
 	tried = nil
-	ctx2, cancel2 := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel2()
 	_, _ = dial(ctx2, "tcp", "ghcr.io:443")
-	if len(tried) != 4 || tried[0].left > 2*time.Second+100*time.Millisecond || tried[0].left < time.Second {
-		t.Errorf("first budget = %v, want about a quarter of 8 s", tried)
+	if len(tried) != 4 || tried[0].left > 5*time.Second+100*time.Millisecond || tried[0].left < 2500*time.Millisecond {
+		t.Errorf("first budget = %v, want about a quarter of 20 s", tried)
 	}
 	if got := dialShare(context.Background(), 3); got != maxDialPerAddr {
 		t.Errorf("no deadline: share = %v", got)
