@@ -51,7 +51,6 @@ services:
       traefik.http.routers.radar.entrypoints: websecure
       # No certresolver: the server's Traefik picks the certificate and redirects `web` to `websecure` for every host.
       traefik.http.routers.radar.tls: "true"
-      com.centurylinklabs.watchtower.enable: "false"
       ship.deploy: "true"
 
 networks:
