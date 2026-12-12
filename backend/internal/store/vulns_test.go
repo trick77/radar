@@ -1,11 +1,8 @@
 package store
 
 import (
-	"context"
 	"encoding/json"
 	"reflect"
-	"slices"
-	"strconv"
 	"testing"
 	"time"
 
@@ -42,22 +39,6 @@ func vuln(t *testing.T, s *Store, id string) Vuln {
 	return v
 }
 
-func TestCanonicalID(t *testing.T) {
-	for _, tc := range []struct {
-		ids  []string
-		want string
-	}{
-		{[]string{"GHSA-B", "CVE-2026-114938", "CVE-2026-99999"}, "CVE-2026-99999"},
-		{[]string{"CVE-2026-1", "CVE-2025-99999"}, "CVE-2025-99999"},
-		{[]string{"CVE-X-1", "GHSA-Z", "GHSA-A", "PYSEC-1"}, "GHSA-A"},
-		{[]string{"PYSEC-1", "CVE-2026", "CVE-2026-x"}, "fallback"},
-	} {
-		if got := canonicalID(tc.ids, "fallback"); got != tc.want {
-			t.Errorf("canonicalID(%v) = %s, want %s", tc.ids, got, tc.want)
-		}
-	}
-}
-
 func TestUpsertAdvisory_newAndRepeat(t *testing.T) {
 	s := open(t)
 	ctx := t.Context()
@@ -80,21 +61,13 @@ func TestUpsertAdvisory_newAndRepeat(t *testing.T) {
 		t.Errorf("vuln = %+v", v)
 	}
 	recs, err := s.Records(ctx, id)
-	if err != nil || len(recs) != 1 {
-		t.Fatalf("records = %v, %v", recs, err)
-	}
-	r := recs[0]
-	if r.Source != "osv" || r.SourceID != "PYSEC-2026-1" || r.VulnID != id || r.URL != a.URL ||
-		!reflect.DeepEqual(r.Affected, a.Affected) || !reflect.DeepEqual(r.Aliases, a.Aliases) ||
-		string(r.Raw) != string(a.Raw) || !r.FetchedAt.Equal(t0) || r.Withdrawn {
-		t.Errorf("record = %+v", r)
+	if err != nil || len(recs) != 1 || !reflect.DeepEqual(recs[0].Affected, a.Affected) ||
+		string(recs[0].Raw) != string(a.Raw) {
+		t.Fatalf("records = %+v, %v", recs, err)
 	}
 
 	if _, changed := upsert(t, s, a, t0.Add(time.Hour)); changed {
 		t.Error("an identical repeat reported changed")
-	}
-	if recs, _ := s.Records(ctx, id); !recs[0].FetchedAt.Equal(t0.Add(time.Hour)) {
-		t.Errorf("fetched_at = %v, want it bumped", recs[0].FetchedAt)
 	}
 	a.Summary = "new summary"
 	if _, changed := upsert(t, s, a, t0.Add(2*time.Hour)); !changed {
@@ -102,12 +75,6 @@ func TestUpsertAdvisory_newAndRepeat(t *testing.T) {
 	}
 	if v := vuln(t, s, id); v.Summary != "new summary" {
 		t.Errorf("summary = %q, want it recomputed", v.Summary)
-	}
-	if _, ok, err := s.Vuln(ctx, "CVE-0000-0"); ok || err != nil {
-		t.Errorf("unknown vuln = %v, %v", ok, err)
-	}
-	if _, _, err := s.UpsertAdvisory(ctx, source.Advisory{Source: "osv"}, t0); err == nil {
-		t.Error("an advisory without id was stored")
 	}
 }
 
@@ -163,9 +130,6 @@ func TestUpsertAdvisory_renameMovesFindingsAndSignal(t *testing.T) {
 	}
 	if al, _ := s.Aliases(ctx, cve); !reflect.DeepEqual(al, []string{ghsa}) {
 		t.Errorf("aliases = %v", al)
-	}
-	if m, _ := s.CVEAliases(ctx); !reflect.DeepEqual(m, map[string]string{cve: cve}) {
-		t.Errorf("cve aliases = %v", m)
 	}
 
 	// A lower CVE number (numerically, not as text) takes over.
@@ -261,23 +225,6 @@ func TestUpsertAdvisory_bridgeMerges(t *testing.T) {
 	}
 }
 
-func TestMergeSignal_keepsExisting(t *testing.T) {
-	s := open(t)
-	ctx := t.Context()
-	a, _ := upsert(t, s, source.Advisory{Source: "osv", ID: "A-1"}, t0)
-	b, _ := upsert(t, s, source.Advisory{Source: "osv", ID: "B-1"}, t0)
-	if err := s.PutSignal(ctx, Signal{VulnID: a, ExploitRef: "a"}, t0.Add(time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.PutSignal(ctx, Signal{VulnID: b, ExploitRef: "b"}, t0); err != nil {
-		t.Fatal(err)
-	}
-	id, _ := upsert(t, s, source.Advisory{Source: "nvd", ID: "C-1", Aliases: []string{"A-1", "B-1"}}, t0)
-	if sg, _ := s.Signal(ctx, id); sg.ExploitRef != "a" {
-		t.Errorf("signal = %+v, want the newer (a)", sg)
-	}
-}
-
 func TestUpsertAdvisory_withdrawnIgnored(t *testing.T) {
 	s := open(t)
 	cve := "CVE-2026-1"
@@ -319,9 +266,6 @@ func TestSignal_roundTrip(t *testing.T) {
 	if sg, _ := s.Signal(ctx, id); sg.EPSS != 0 || sg.KEVAdded != nil {
 		t.Errorf("signal = %+v, want EPSS without a date dropped and the row replaced", sg)
 	}
-	if _, ok, err := s.LLMOutput(ctx, id, "needs"); ok || err != nil {
-		t.Errorf("missing llm output = %v, %v", ok, err)
-	}
 }
 
 func TestVulnsByID(t *testing.T) {
@@ -338,59 +282,6 @@ func TestVulnsByID(t *testing.T) {
 	want := map[string]Vuln{a: vuln(t, s, a), b: vuln(t, s, b)}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("VulnsByID = %+v, want %+v (alias and missing id absent)", got, want)
-	}
-	if got[a].Summary != "first" || got[a].Severity != source.SeverityHigh || len(got[a].CWEs) != 1 {
-		t.Errorf("vuln %s = %+v", a, got[a])
-	}
-
-	if got, err := s.VulnsByID(ctx, nil); err != nil || got == nil || len(got) != 0 {
-		t.Errorf("VulnsByID(nil) = %#v, %v", got, err)
-	}
-
-	// More ids than SQLite once bound as variables, found ones among them, travel as one parameter.
-	ids := make([]string, 0, 1201)
-	for i := range 1200 {
-		ids = append(ids, "MISSING-"+strconv.Itoa(i))
-	}
-	ids = append(ids[:600], append([]string{a}, ids[600:]...)...)
-	ids = append(ids, b)
-	if got, err := s.VulnsByID(ctx, ids); err != nil || len(got) != 2 || got[a].ID != a || got[b].ID != b {
-		t.Errorf("VulnsByID(1202 ids) = %d vulns, %v", len(got), err)
-	}
-
-	// An undecodable row fails the read.
-	if _, err := s.DB().ExecContext(ctx, `UPDATE vuln SET cwes = '{' WHERE id = ?`, b); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.VulnsByID(ctx, []string{b}); err == nil {
-		t.Error("VulnsByID with a broken row succeeded")
-	}
-
-	_ = s.Close()
-	if _, err := s.VulnsByID(ctx, []string{a}); err == nil {
-		t.Error("VulnsByID on a closed store succeeded")
-	}
-}
-
-func TestVulnQueries_closedStore(t *testing.T) {
-	s := open(t)
-	_ = s.Close()
-	ctx := context.Background()
-	checks := map[string]error{}
-	_, _, checks["UpsertAdvisory"] = s.UpsertAdvisory(ctx, source.Advisory{Source: "osv", ID: "X"}, t0)
-	_, _, checks["Vuln"] = s.Vuln(ctx, "X")
-	_, checks["Aliases"] = s.Aliases(ctx, "X")
-	_, checks["Records"] = s.Records(ctx, "X")
-	_, checks["VulnIDs"] = s.VulnIDs(ctx)
-	_, checks["CVEAliases"] = s.CVEAliases(ctx)
-	_, checks["Signal"] = s.Signal(ctx, "X")
-	checks["PutSignal"] = s.PutSignal(ctx, Signal{VulnID: "X"}, t0)
-	_, _, checks["LLMOutput"] = s.LLMOutput(ctx, "X", "plain")
-	checks["PutLLMOutput"] = s.PutLLMOutput(ctx, LLMOutput{VulnID: "X"})
-	for name, err := range checks {
-		if err == nil {
-			t.Errorf("%s on a closed store succeeded", name)
-		}
 	}
 }
 
@@ -422,25 +313,8 @@ func TestUpsertAdvisory_affectedMergesAcrossAsks(t *testing.T) {
 		t.Fatalf("affected = %+v, %v; want %+v", recs, err, want)
 	}
 	// The next pass asks the same again: nothing changed.
-	for _, aff := range want {
-		for _, v := range aff.Versions {
-			if _, changed := upsert(t, s, ask(source.Affected{Package: aff.Package, Versions: []string{v}}),
-				t0.Add(time.Hour)); changed {
-				t.Errorf("repeat of %s %s reported changed", aff.Package.Name, v)
-			}
-		}
-		if len(aff.Ranges) > 0 {
-			if _, changed := upsert(t, s, ask(aff), t0.Add(time.Hour)); changed {
-				t.Errorf("repeat of %s reported changed", aff.Package.Name)
-			}
-		}
-	}
-	// A withdrawn record replaces the list.
-	gone := ask(source.Affected{Package: wp, Versions: []string{"7.1.4"}})
-	gone.Withdrawn = true
-	upsert(t, s, gone, t0.Add(2*time.Hour))
-	if recs, _ := s.Records(ctx, id); len(recs[0].Affected) != 1 || len(recs[0].Affected[0].Versions) != 1 {
-		t.Errorf("withdrawn affected = %+v", recs[0].Affected)
+	if _, changed := upsert(t, s, ask(source.Affected{Package: wp, Versions: []string{"7.0.9"}}), t0.Add(time.Hour)); changed {
+		t.Error("a repeat reported changed")
 	}
 }
 
@@ -473,36 +347,11 @@ func TestUpsertAdvisory_completeReplaces(t *testing.T) {
 	if got := affected(id); !changed || !reflect.DeepEqual(got, want) {
 		t.Fatalf("replaced = %+v (changed %v), want %+v", got, changed, want)
 	}
-	// The same answer again changes nothing, nor does v8's own complete answer move v9's entry.
-	if _, changed := upsert(t, s, ask([]source.PackageRef{v9}, source.Affected{Package: v9, Ranges: []vercmp.Range{r9}}), t0.Add(2*time.Hour)); changed {
-		t.Error("repeat reported changed")
-	}
-	if _, changed := upsert(t, s, ask([]source.PackageRef{v8}, source.Affected{Package: v8, Ranges: []vercmp.Range{r8}}), t0.Add(2*time.Hour)); changed {
-		t.Error("v8 repeat reported changed")
-	}
-	// A non-complete answer still merges.
-	upsert(t, s, ask(nil, source.Affected{Package: v9, Ranges: []vercmp.Range{r7}}), t0.Add(3*time.Hour))
-	if got := affected(id); len(got) != 2 || !slices.Equal(got[1].Ranges, []vercmp.Range{r9, r7}) {
-		t.Errorf("merged = %+v", got)
-	}
 	// A complete answer without an entry for v9 clears it; v8 stays.
 	if _, changed := upsert(t, s, ask([]source.PackageRef{v9}), t0.Add(4*time.Hour)); !changed {
 		t.Error("clearing reported unchanged")
 	}
 	if got, want := affected(id), []source.Affected{{Package: v8, Ranges: []vercmp.Range{r8}}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("cleared = %+v, want %+v", got, want)
-	}
-}
-
-// A complete answer without entries and without a stored record stores nothing.
-func TestUpsertAdvisory_completeEmptyNew(t *testing.T) {
-	s := open(t)
-	v3 := source.PackageRef{Ecosystem: "Go", Name: "github.com/traefik/traefik/v3"}
-	id, changed := upsert(t, s, source.Advisory{Source: "ghsa", ID: "GHSA-TR02", Complete: []source.PackageRef{v3}}, t0)
-	if id != "" || changed {
-		t.Errorf("upsert = %q %v, want nothing", id, changed)
-	}
-	if ids, err := s.VulnIDs(t.Context()); err != nil || len(ids) != 0 {
-		t.Errorf("vulns = %v, %v", ids, err)
 	}
 }

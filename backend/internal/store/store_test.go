@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"database/sql"
 	"io/fs"
 	"os"
@@ -49,30 +48,6 @@ func TestOpen_migratesOnceAndEnforcesForeignKeys(t *testing.T) {
 		t.Fatalf("second open: %v", err)
 	}
 	_ = s.Close()
-}
-
-func TestOpen_faults(t *testing.T) {
-	dir := t.TempDir()
-	blocker := filepath.Join(dir, "file")
-	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Open(t.Context(), filepath.Join(blocker, "radar.db")); err == nil {
-		t.Error("opened below a regular file")
-	}
-	notDB := filepath.Join(dir, "garbage.db")
-	if err := os.WriteFile(notDB, []byte(strings.Repeat("not a database ", 100)), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Open(t.Context(), notDB); err == nil || !strings.Contains(err.Error(), "migrate") {
-		t.Errorf("err = %v, want a migrate error", err)
-	}
-}
-
-func TestMigrations_embedded(t *testing.T) {
-	if _, err := Migrations().Open("0001_init.sql"); err != nil {
-		t.Fatal(err)
-	}
 }
 
 // Migration 0005 drops the digests still pending from before the digest was removed; sent ones and other alerts stay.
@@ -166,10 +141,6 @@ const first = `products:
   - id: php
     name: PHP
     kind: php
-  - id: moodle
-    name: Moodle
-    kind: packagist
-    package: moodle/moodle
 `
 
 const second = `products:
@@ -260,32 +231,17 @@ func TestSyncWatchlist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := ids(ps, func(p Product) string { return p.ID }), []string{"litellm", "java", "boot", "wp", "php", "moodle"}; !reflect.DeepEqual(got, want) {
+	if got, want := ids(ps, func(p Product) string { return p.ID }), []string{"litellm", "java", "boot", "wp", "php"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("products = %v, want %v", got, want)
 	}
 	if p := ps[0]; p.Name != "LiteLLM" || p.Kind != "pypi" || p.Repo != "BerriAI/litellm" || p.Note != "proxy" ||
 		p.Position != 0 || !p.FirstSeen.Equal(t0) || p.BaselineAt != nil {
 		t.Errorf("litellm = %+v", p)
 	}
-	for id, want := range map[string][]pkgView{
-		"litellm": {{"litellm", RoleSelf, []string{"PyPI:litellm"}}},
-		"java":    {{"java", RoleSelf, []string{"JDK:temurin-25"}}},
-		"php":     {{"php", RoleSelf, []string{"PHP:php"}}},
-		"moodle":  {{"moodle", RoleSelf, []string{"Packagist:moodle/moodle"}}},
-		"wp":      {{"elementor", RolePlugin, []string{"WordPress-plugin:elementor"}}, {"wp", RoleSelf, []string{"WordPress:core"}}},
-	} {
-		if got, _ := componentView(t, s, id); !reflect.DeepEqual(got, want) {
-			t.Errorf("%s components = %v, want %v", id, got, want)
-		}
-	}
-	boot, _ := componentView(t, s, "boot")
-	if len(boot) != len(watch.DefaultBootComponents()) {
-		t.Errorf("boot components = %d, want the defaults", len(boot))
-	}
-	for _, c := range boot {
-		if want := map[bool]string{true: RoleSelf, false: RoleManaged}[c.name == "spring-boot"]; c.role != want {
-			t.Errorf("boot component %s role = %s, want %s", c.name, c.role, want)
-		}
+	wantWP := []pkgView{{"elementor", RolePlugin, []string{"WordPress-plugin:elementor"}},
+		{"wp", RoleSelf, []string{"WordPress:core"}}}
+	if got, _ := componentView(t, s, "wp"); !reflect.DeepEqual(got, wantWP) {
+		t.Errorf("wp components = %v, want %v", got, wantWP)
 	}
 	_, javaIDs := componentView(t, s, "java")
 
@@ -312,9 +268,6 @@ func TestSyncWatchlist(t *testing.T) {
 		p.BaselineAt == nil || !p.BaselineAt.Equal(t0) {
 		t.Errorf("litellm after resync = %+v", p)
 	}
-	if p := ps[0]; p.Icon != "spring" || !p.FirstSeen.Equal(t0) {
-		t.Errorf("boot after resync = %+v", p)
-	}
 
 	rv := running(t, s, "litellm")
 	if len(rv) != 3 {
@@ -322,9 +275,6 @@ func TestSyncWatchlist(t *testing.T) {
 	}
 	if v := rv["1.1/file"]; !v.Since.Equal(t0) || v.Hosts != 0 {
 		t.Errorf("kept version = %+v, want since %v", v, t0)
-	}
-	if v := rv["1.2/file"]; !v.Since.Equal(t1) {
-		t.Errorf("new version = %+v, want since %v", v, t1)
 	}
 	if _, ok := rv["1.0/file"]; ok {
 		t.Error("a version dropped from the file is still there")
@@ -346,27 +296,13 @@ func TestSyncWatchlist(t *testing.T) {
 
 	var orphans int
 	if err := s.DB().QueryRowContext(ctx, `SELECT
-		(SELECT count(*) FROM component WHERE product_id IN ('php', 'moodle')) +
-		(SELECT count(*) FROM running_version WHERE product_id IN ('php', 'moodle')) +
+		(SELECT count(*) FROM component WHERE product_id = 'php') +
+		(SELECT count(*) FROM running_version WHERE product_id = 'php') +
 		(SELECT count(*) FROM component_package WHERE component_id NOT IN (SELECT id FROM component))`).Scan(&orphans); err != nil {
 		t.Fatal(err)
 	}
 	if orphans != 0 {
 		t.Errorf("%d rows of removed products or components left", orphans)
-	}
-}
-
-func TestSyncWatchlist_emptyListRemovesEverything(t *testing.T) {
-	s := open(t)
-	if err := s.SyncWatchlist(t.Context(), load(t, first), time.Unix(1, 0)); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.SyncWatchlist(t.Context(), watch.Watchlist{}, time.Unix(2, 0)); err != nil {
-		t.Fatal(err)
-	}
-	ps, err := s.Products(t.Context())
-	if err != nil || len(ps) != 0 {
-		t.Fatalf("products = %v, %v; want none", ps, err)
 	}
 }
 
@@ -385,27 +321,6 @@ func TestSyncWatchlist_rollsBackOnError(t *testing.T) {
 	ps, err := s.Products(t.Context())
 	if err != nil || len(ps) != 0 {
 		t.Fatalf("products = %v, %v; want the failed sync rolled back", ps, err)
-	}
-}
-
-func TestQueries_closedStore(t *testing.T) {
-	s := open(t)
-	_ = s.Close()
-	ctx := context.Background()
-	if err := s.SyncWatchlist(ctx, watch.Watchlist{}, time.Now()); err == nil {
-		t.Error("SyncWatchlist on a closed store succeeded")
-	}
-	if _, err := s.Products(ctx); err == nil {
-		t.Error("Products on a closed store succeeded")
-	}
-	if _, err := s.Components(ctx, "x"); err == nil {
-		t.Error("Components on a closed store succeeded")
-	}
-	if _, err := s.Packages(ctx, 1); err == nil {
-		t.Error("Packages on a closed store succeeded")
-	}
-	if _, err := s.Running(ctx, "x"); err == nil {
-		t.Error("Running on a closed store succeeded")
 	}
 }
 

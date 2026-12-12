@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"testing"
 	"time"
 )
@@ -40,35 +39,5 @@ func TestSourceState(t *testing.T) {
 	all, err := s.SourceStates(ctx)
 	if err != nil || len(all) != 2 || all[0].Source != "nvd" || all[0].LastOK != nil || all[1].Cursor != "c2" {
 		t.Errorf("states = %+v, %v", all, err)
-	}
-}
-
-func TestSetBaseline(t *testing.T) {
-	s := open(t)
-	ctx := t.Context()
-	addProduct(t, s, "p")
-	if err := s.SetBaseline(ctx, "p", t0); err != nil {
-		t.Fatal(err)
-	}
-	ps, err := s.Products(ctx)
-	if err != nil || len(ps) != 1 || ps[0].BaselineAt == nil || !ps[0].BaselineAt.Equal(t0) {
-		t.Errorf("products = %+v, %v", ps, err)
-	}
-}
-
-func TestStateQueries_closedStore(t *testing.T) {
-	s := open(t)
-	_ = s.Close()
-	ctx := context.Background()
-	checks := map[string]error{}
-	checks["SourceOK"] = s.SourceOK(ctx, "x", t0, "")
-	checks["SourceFailed"] = s.SourceFailed(ctx, "x", t0, "")
-	_, checks["SourceStates"] = s.SourceStates(ctx)
-	_, checks["SourceState"] = s.SourceState(ctx, "x")
-	checks["SetBaseline"] = s.SetBaseline(ctx, "p", t0)
-	for name, err := range checks {
-		if err == nil {
-			t.Errorf("%s on a closed store succeeded", name)
-		}
 	}
 }

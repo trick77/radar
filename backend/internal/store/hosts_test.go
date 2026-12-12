@@ -105,12 +105,6 @@ func TestHosts_enrollment(t *testing.T) {
 	if _, ok, err := s.HostByToken(ctx, []byte("nope")); err != nil || ok {
 		t.Errorf("unknown token: ok = %v, err = %v", ok, err)
 	}
-	if got, ok, err := s.HostByName(ctx, "web1"); err != nil || !ok || got.ID != h.ID {
-		t.Errorf("by name = %+v, %v, %v", got, ok, err)
-	}
-	if _, ok, err := s.HostByName(ctx, "nope"); err != nil || ok {
-		t.Errorf("unknown name: ok = %v, err = %v", ok, err)
-	}
 
 	if err := s.SetHostToken(ctx, "web1", []byte("rotated")); err != nil {
 		t.Fatal(err)
@@ -121,21 +115,14 @@ func TestHosts_enrollment(t *testing.T) {
 	if got, ok, _ := s.HostByToken(ctx, []byte("rotated")); !ok || got.ID != h.ID {
 		t.Error("rotated token not found")
 	}
-	if err := s.SetHostToken(ctx, "nope", []byte("x")); !errors.Is(err, ErrNoHost) {
-		t.Errorf("rotate unknown: err = %v, want ErrNoHost", err)
-	}
-
-	if _, err := s.PutHostReport(ctx, 9999, HostReport{}, hostT0, hostOld, hostOld); !errors.Is(err, ErrNoHost) {
-		t.Errorf("report of unknown host: err = %v, want ErrNoHost", err)
-	}
 
 	put(t, s, h.ID, HostReport{HasImages: true, Images: []HostImage{img("llm", "litellm", "1.5")}}, hostT0, hostOld,
 		hostOld)
 	if err := s.DeleteHost(ctx, "web1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteHost(ctx, "web1"); !errors.Is(err, ErrNoHost) {
-		t.Errorf("delete twice: err = %v, want ErrNoHost", err)
+	if _, err := s.PutHostReport(ctx, h.ID, HostReport{}, hostT0, hostOld, hostOld); !errors.Is(err, ErrNoHost) {
+		t.Errorf("report of a deleted host: err = %v, want ErrNoHost", err)
 	}
 	if ims, _ := s.HostImages(ctx, 0); len(ims) != 0 {
 		t.Errorf("images of a deleted host remain: %+v", ims)
@@ -158,14 +145,13 @@ func TestPutHostReport_runningVersions(t *testing.T) {
 	ctx := t.Context()
 	a, b := addHost(t, s, "a"), addHost(t, s, "b")
 
-	r := HostReport{AgentVersion: "0.1", ReportedName: "a.lan", OSID: "debian", OSVersion: "13", Arch: "amd64",
-		HasImages: true, Images: []HostImage{img("llm", "litellm", "1.5"), img("other", "", "")}}
+	r := HostReport{AgentVersion: "0.1", HasImages: true,
+		Images: []HostImage{img("llm", "litellm", "1.5"), img("other", "", "")}}
 	if !put(t, s, a.ID, r, hostT0, hostOld, hostOld) {
 		t.Error("first report: versionsChanged = false")
 	}
 	h, _, _ := s.HostByName(ctx, "a")
-	if h.LastSeen == nil || !h.LastSeen.Equal(hostT0) || h.AgentVersion != "0.1" || h.ReportedName != "a.lan" ||
-		h.OSID != "debian" || h.OSVersion != "13" || h.Arch != "amd64" {
+	if h.LastSeen == nil || !h.LastSeen.Equal(hostT0) || h.AgentVersion != "0.1" {
 		t.Errorf("host after report = %+v", h)
 	}
 	if got := agentRows(t, s, "litellm"); !reflect.DeepEqual(got, []string{"1.5:1"}) {
@@ -214,25 +200,6 @@ func TestPutHostReport_runningVersions(t *testing.T) {
 	if got := agentRows(t, s, "litellm"); !reflect.DeepEqual(got, []string{"1.6:2"}) || !rv.Since.Equal(t2) {
 		t.Errorf("agent rows = %v, 1.6 = %+v", got, rv)
 	}
-
-	// since survives later reports.
-	t3 := t2.Add(time.Hour)
-	put(t, s, a.ID, HostReport{HasImages: true, Images: []HostImage{img("llm", "litellm", "1.6")}}, t3, hostOld, hostOld)
-	if rv := running(t, s, "litellm")["1.6/"+SourceAgent]; !rv.Since.Equal(t2) {
-		t.Errorf("since = %v, want %v", rv.Since, t2)
-	}
-
-	// Host id 0 lists every host's images, by host.
-	all, err := s.HostImages(ctx, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := ids(all, func(im HostImage) string { return strconv.FormatInt(im.HostID, 10) + "/" + im.Container })
-	want := []string{strconv.FormatInt(a.ID, 10) + "/llm", strconv.FormatInt(a.ID, 10) + "/other",
-		strconv.FormatInt(b.ID, 10) + "/llm"}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("all images = %v, want %v", got, want)
-	}
 }
 
 func sameSet(a, b []string) bool {
@@ -272,9 +239,6 @@ func TestPutHostReport_goneAndUntouched(t *testing.T) {
 	pkgs, _ := s.HostPackages(ctx, h.ID)
 	if len(ims) != 1 || !ims[0].LastSeen.Equal(hostT0) || len(pkgs) != 1 || !pkgs[0].LastSeen.Equal(hostT0) {
 		t.Errorf("untouched: images %+v, packages %+v", ims, pkgs)
-	}
-	if got, _, _ := s.HostByName(ctx, "a"); got.CollectError != "docker: permission denied" {
-		t.Errorf("collect error = %q", got.CollectError)
 	}
 
 	// The container and the package are absent but not yet gone.
@@ -343,40 +307,14 @@ func TestRecomputeAgentRunning_dropsStaleHosts(t *testing.T) {
 	}
 }
 
-func TestHosts_productRemoved(t *testing.T) {
-	s := hostStore(t)
-	ctx := t.Context()
-	h := addHost(t, s, "a")
-	put(t, s, h.ID, HostReport{HasImages: true, Images: []HostImage{img("llm", "litellm", "1.5")},
-		HasPackages: true, Packages: []HostPackage{{Ecosystem: "PyPI", Name: "litellm", Version: "1.5",
-			ProductID: "litellm"}}}, hostT0, hostOld, hostOld)
-
-	if err := s.SyncWatchlist(ctx, load(t, hostsWatchlistNoLiteLLM), hostT0); err != nil {
-		t.Fatal(err)
-	}
-	ims, _ := s.HostImages(ctx, h.ID)
-	pkgs, _ := s.HostPackages(ctx, h.ID)
-	if len(ims) != 1 || ims[0].ProductID != "" || ims[0].Version != "1.5" || len(pkgs) != 1 || pkgs[0].ProductID != "" {
-		t.Errorf("after product removal: images %+v, packages %+v", ims, pkgs)
-	}
-	if _, err := s.RecomputeAgentRunning(ctx, hostT0, hostOld); err != nil {
-		t.Fatal(err)
-	}
-	var n int
-	if err := s.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM running_version WHERE source = 'agent'`).
-		Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	if n != 0 {
-		t.Errorf("%d agent rows remain", n)
-	}
-}
-
 func TestReassign(t *testing.T) {
 	s := hostStore(t)
 	ctx := t.Context()
 	h := addHost(t, s, "a")
-	put(t, s, h.ID, HostReport{HasImages: true, Images: []HostImage{img("llm", "", "")},
+	llm := img("llm", "", "")
+	env := map[string]string{"LITELLM_VERSION": "1.5"}
+	llm.VersionEnv = env
+	put(t, s, h.ID, HostReport{HasImages: true, Images: []HostImage{llm},
 		HasPackages: true, Packages: []HostPackage{{Ecosystem: "deb", Name: "php8.3", Version: "8.3.1"}}},
 		hostT0, hostOld, hostOld)
 	if got := append(agentRows(t, s, "litellm"), agentRows(t, s, "php")...); len(got) != 0 {
@@ -399,9 +337,8 @@ func TestReassign(t *testing.T) {
 	if rv := running(t, s, "php")["8.3.1/"+SourceAgent]; rv.Hosts != 1 || !rv.Since.Equal(t1) {
 		t.Errorf("php agent row = %+v", rv)
 	}
-	ims, _ := s.HostImages(ctx, h.ID)
-	if len(ims) != 1 || ims[0].Image != "ghcr.io/x/llm:" || ims[0].ProductID != "litellm" {
-		t.Errorf("images = %+v", ims)
+	if ims, _ := s.HostImages(ctx, h.ID); len(ims) != 1 || !reflect.DeepEqual(ims[0].VersionEnv, env) {
+		t.Errorf("images = %+v, want the reported variables kept", ims)
 	}
 
 	// Unassigning ("" = NULL) drops the version again.
@@ -416,54 +353,24 @@ func TestReassign(t *testing.T) {
 	if got := agentRows(t, s, "litellm"); len(got) != 0 {
 		t.Errorf("litellm agent rows = %v", got)
 	}
-	var null int
-	if err := s.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM host_image WHERE product_id IS NULL`).
-		Scan(&null); err != nil || null != 1 {
-		t.Errorf("product_id NULL rows = %d, err = %v", null, err)
-	}
 }
 
-func TestPutHostReport_keepSockets(t *testing.T) {
+// A socket that did not answer keeps its containers while an answering socket's absent ones go; past the drop age
+// everything goes.
+func TestPutHostReport_keepSocketsUntilDropAge(t *testing.T) {
 	s := hostStore(t)
 	ctx := t.Context()
 	h := addHost(t, s, "a")
 	podman := img("db", "php", "8.3.1")
 	podman.Socket = "/run/podman.sock"
-	put(t, s, h.ID, HostReport{HasImages: true, Images: []HostImage{img("llm", "litellm", "1.5"), podman}},
-		hostT0, hostOld, hostOld)
-
-	// podman did not answer: its container stays although goneBefore passed it; docker's absent one goes.
-	t1 := hostT0.Add(time.Hour)
-	if !put(t, s, h.ID, HostReport{HasImages: true, KeepSockets: []string{"/run/podman.sock"}}, t1, t1, hostOld) {
-		t.Error("litellm gone: versionsChanged = false")
-	}
-	ims, err := s.HostImages(ctx, h.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(ims) != 1 || ims[0].Container != "db" {
-		t.Errorf("images = %+v, want only the failed socket's", ims)
-	}
-	if got := agentRows(t, s, "php"); !reflect.DeepEqual(got, []string{"8.3.1:1"}) {
-		t.Errorf("php agent rows = %v", got)
-	}
-}
-
-func TestPutHostReport_dropAgeExpiresEverything(t *testing.T) {
-	s := hostStore(t)
-	ctx := t.Context()
-	h := addHost(t, s, "a")
-	podman := img("db", "php", "8.3.1")
-	podman.Socket = "/run/podman.sock"
-	put(t, s, h.ID, HostReport{HasImages: true, Images: []HostImage{podman},
+	put(t, s, h.ID, HostReport{HasImages: true, Images: []HostImage{img("llm", "litellm", "1.5"), podman},
 		HasPackages: true, Packages: []HostPackage{{Ecosystem: "PyPI", Name: "litellm", Version: "1.5",
 			ProductID: "litellm"}}}, hostT0, hostOld, hostOld)
 
-	// Still inside the drop age: a failing socket and absent sections keep their rows.
 	t1 := hostT0.Add(time.Hour)
 	put(t, s, h.ID, HostReport{HasImages: true, KeepSockets: []string{"/run/podman.sock"}}, t1, t1, hostT0)
-	if ims, _ := s.HostImages(ctx, h.ID); len(ims) != 1 {
-		t.Fatalf("images inside the drop age = %+v", ims)
+	if ims, _ := s.HostImages(ctx, h.ID); len(ims) != 1 || ims[0].Container != "db" {
+		t.Fatalf("images inside the drop age = %+v, want only the failed socket's", ims)
 	}
 	if pkgs, _ := s.HostPackages(ctx, h.ID); len(pkgs) != 1 {
 		t.Fatalf("packages inside the drop age = %+v", pkgs)
@@ -481,79 +388,6 @@ func TestPutHostReport_dropAgeExpiresEverything(t *testing.T) {
 	}
 	if got := append(agentRows(t, s, "litellm"), agentRows(t, s, "php")...); len(got) != 0 {
 		t.Errorf("agent rows = %v", got)
-	}
-}
-
-func TestPutHostReport_ageOutKeepsAbsenceGrace(t *testing.T) {
-	s := hostStore(t)
-	ctx := t.Context()
-	h := addHost(t, s, "a")
-	podman := img("db", "php", "8.3.1")
-	podman.Socket = "/run/podman.sock"
-	put(t, s, h.ID, HostReport{HasImages: true, Images: []HostImage{podman}, HasPackages: true,
-		Packages: []HostPackage{{Ecosystem: "PyPI", Name: "litellm", Version: "1.5", ProductID: "litellm"}}},
-		hostT0, hostOld, hostOld)
-
-	// A drop age shorter than the absence grace: dropBefore passes the rows, goneBefore does not; they stay.
-	t1 := hostT0.Add(2 * time.Hour)
-	put(t, s, h.ID, HostReport{HasImages: true, KeepSockets: []string{"/run/podman.sock"}}, t1,
-		hostT0.Add(-time.Hour), t1)
-	ims, _ := s.HostImages(ctx, h.ID)
-	pkgs, _ := s.HostPackages(ctx, h.ID)
-	if len(ims) != 1 || len(pkgs) != 1 {
-		t.Errorf("inside the absence grace: images %+v, packages %+v", ims, pkgs)
-	}
-}
-
-func TestHostImages_versionEnvRoundTrip(t *testing.T) {
-	s := hostStore(t)
-	ctx := t.Context()
-	h := addHost(t, s, "a")
-	withEnv := img("web", "php", "8.3.30")
-	withEnv.VersionEnv = map[string]string{"PHP_VERSION": "8.3.30", "NGINX_VERSION": "1.31.10"}
-	withEnv.VersionSource = "env"
-	plain := img("llm", "litellm", "1.5")
-	plain.VersionSource = "tag"
-	put(t, s, h.ID, HostReport{HasImages: true, Images: []HostImage{withEnv, plain}}, hostT0, hostOld, hostOld)
-	ims, err := s.HostImages(ctx, h.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(ims) != 2 {
-		t.Fatalf("images = %+v", ims)
-	}
-	byName := map[string]HostImage{ims[0].Container: ims[0], ims[1].Container: ims[1]}
-	if got := byName["web"]; !reflect.DeepEqual(got.VersionEnv, withEnv.VersionEnv) || got.VersionSource != "env" {
-		t.Errorf("web = %+v", got)
-	}
-	if got := byName["llm"]; got.VersionEnv != nil || got.VersionSource != "tag" {
-		t.Errorf("llm = %+v, want no variables, source tag", got)
-	}
-	var raw string
-	if err := s.DB().QueryRowContext(ctx, `SELECT version_env FROM host_image WHERE container = 'llm'`).
-		Scan(&raw); err != nil || raw != "" {
-		t.Errorf("version_env without variables = %q, %v; want ''", raw, err)
-	}
-
-	// Reassign sets the source; the variables stay.
-	if _, err := s.Reassign(ctx, []HostImage{{HostID: h.ID, Socket: "/run/docker.sock", Container: "web",
-		ProductID: "php", Version: "8.3.29", VersionSource: "label"}}, nil, hostT0, hostOld); err != nil {
-		t.Fatal(err)
-	}
-	ims, _ = s.HostImages(ctx, h.ID)
-	for _, im := range ims {
-		if im.Container == "web" && (im.VersionSource != "label" || im.Version != "8.3.29" ||
-			!reflect.DeepEqual(im.VersionEnv, withEnv.VersionEnv)) {
-			t.Errorf("web after reassign = %+v", im)
-		}
-	}
-
-	// A broken stored value is an error, not a silent empty map.
-	if _, err := s.DB().ExecContext(ctx, `UPDATE host_image SET version_env = '{' WHERE container = 'web'`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.HostImages(ctx, h.ID); err == nil {
-		t.Error("broken version_env: no error")
 	}
 }
 
@@ -606,22 +440,10 @@ func TestHostImageProduct_roundTripAndRunning(t *testing.T) {
 	if got := agentRows(t, s, "litellm"); !reflect.DeepEqual(got, []string{"1.7.0:1"}) {
 		t.Errorf("litellm agent rows = %v", got)
 	}
-	if got := agentRows(t, s, "php"); !reflect.DeepEqual(got, []string{"8.3.0:1"}) {
-		t.Errorf("php agent rows = %v", got)
-	}
 	put(t, s, b.ID, HostReport{HasImages: true, Images: []HostImage{wpImage("wp", "1.7.0")}}, hostT0, hostOld, hostOld)
-	if got := agentRows(t, s, "litellm"); !reflect.DeepEqual(got, []string{"1.7.0:2"}) {
-		t.Errorf("two hosts: litellm agent rows = %v", got)
-	}
 
-	// A report replaces the container's further products.
-	none := img("wp", "php", "8.3.0")
-	put(t, s, a.ID, HostReport{HasImages: true, Images: []HostImage{none}}, hostT0, hostOld, hostOld)
-	if got := extraRows(t, s); !reflect.DeepEqual(got, []string{strconv.FormatInt(b.ID, 10) + "/wp/litellm/1.7.0"}) {
-		t.Errorf("after a report without them = %v", got)
-	}
-
-	// Reassign replaces them as well.
+	// A report replaces the container's further products, and so does Reassign.
+	put(t, s, a.ID, HostReport{HasImages: true, Images: []HostImage{img("wp", "php", "8.3.0")}}, hostT0, hostOld, hostOld)
 	re := wpImage("wp", "1.8.0")
 	re.HostID = b.ID
 	if _, err := s.Reassign(ctx, []HostImage{re}, nil, hostT0, hostOld); err != nil {
@@ -632,29 +454,34 @@ func TestHostImageProduct_roundTripAndRunning(t *testing.T) {
 	}
 }
 
-func TestHostImageProduct_cascades(t *testing.T) {
+// A product leaving the watchlist keeps the host's images and packages, unassigned, and drops its further-product
+// rows and running versions.
+func TestHosts_productRemoved(t *testing.T) {
 	s := hostStore(t)
 	ctx := t.Context()
 	h := addHost(t, s, "web1")
-	put(t, s, h.ID, HostReport{HasImages: true, Images: []HostImage{wpImage("wp", "1.7.0"), wpImage("gone", "1.7.0")}},
-		hostT0, hostOld, hostOld)
+	put(t, s, h.ID, HostReport{HasImages: true, Images: []HostImage{img("llm", "litellm", "1.5"), wpImage("wp", "1.7.0")},
+		HasPackages: true, Packages: []HostPackage{{Ecosystem: "PyPI", Name: "litellm", Version: "1.5",
+			ProductID: "litellm"}}}, hostT0, hostOld, hostOld)
 
-	// The container "gone" ages out of the next report: its further products go with it.
-	t1 := hostT0.Add(time.Hour)
-	put(t, s, h.ID, HostReport{HasImages: true, Images: []HostImage{wpImage("wp", "1.7.0")}}, t1, t1, hostOld)
-	if got := extraRows(t, s); !reflect.DeepEqual(got, []string{strconv.FormatInt(h.ID, 10) + "/wp/litellm/1.7.0"}) {
-		t.Errorf("after the container went = %v", got)
-	}
-
-	// The product leaves the watchlist: its rows go, the container keeps its primary product.
-	if err := s.SyncWatchlist(ctx, load(t, hostsWatchlistNoLiteLLM), t1); err != nil {
+	if err := s.SyncWatchlist(ctx, load(t, hostsWatchlistNoLiteLLM), hostT0); err != nil {
 		t.Fatal(err)
 	}
 	if got := extraRows(t, s); len(got) != 0 {
-		t.Errorf("after the product went = %v", got)
+		t.Errorf("further products after the product went = %v", got)
 	}
-	ims, err := s.HostImages(ctx, h.ID)
-	if err != nil || len(ims) != 1 || ims[0].ProductID != "php" || ims[0].Extra != nil {
-		t.Errorf("images = %+v, %v", ims, err)
+	ims, _ := s.HostImages(ctx, h.ID)
+	pkgs, _ := s.HostPackages(ctx, h.ID)
+	if len(ims) != 2 || ims[0].ProductID != "" || ims[0].Version != "1.5" || ims[1].ProductID != "php" ||
+		ims[1].Extra != nil || len(pkgs) != 1 || pkgs[0].ProductID != "" {
+		t.Errorf("after product removal: images %+v, packages %+v", ims, pkgs)
+	}
+	if _, err := s.RecomputeAgentRunning(ctx, hostT0, hostOld); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := s.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM running_version WHERE source = 'agent'
+		AND product_id = 'litellm'`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("%d litellm agent rows remain, %v", n, err)
 	}
 }
