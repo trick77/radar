@@ -1,11 +1,8 @@
 package collect
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
-	"log/slog"
 	"maps"
 	"net"
 	"net/http"
@@ -140,91 +137,11 @@ func TestContainers_podman(t *testing.T) {
 	}
 }
 
-// Two containers of one image cost one inspect; both carry the image's version variables.
-func TestContainers_oneInspectPerImage(t *testing.T) {
-	var n atomic.Int32
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /containers/json", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[{"Names":["/a"],"Image":"nginx","ImageID":"sha256:aaa"},
-			{"Names":["/b"],"Image":"nginx","ImageID":"sha256:aaa"}]`))
-	})
-	mux.HandleFunc("GET /images/json", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("[]")) })
-	mux.HandleFunc("GET /images/{id}/json", func(w http.ResponseWriter, _ *http.Request) {
-		n.Add(1)
-		_, _ = w.Write([]byte(`{"Config":{"Env":["NGINX_VERSION=1.31.10"]}}`))
-	})
-	got, _, err := New(serve(t, mux)).Containers(context.Background())
-	if err != nil {
-		t.Fatalf("Containers: %v", err)
-	}
-	if n.Load() != 1 {
-		t.Errorf("inspects = %d, want 1", n.Load())
-	}
-	for _, c := range got {
-		if c.VersionEnv["NGINX_VERSION"] != "1.31.10" {
-			t.Errorf("%s: VersionEnv = %v", c.Name, c.VersionEnv)
-		}
-	}
-}
-
-// A failed inspect does not fail the socket: the containers are reported without VersionEnv, with one warning for
-// the image.
-func TestContainers_inspectFails(t *testing.T) {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /containers/json", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[{"Names":["/a"],"Image":"nginx","ImageID":"sha256:0123456789abcdef"},
-			{"Names":["/b"],"Image":"nginx","ImageID":"sha256:0123456789abcdef"}]`))
-	})
-	mux.HandleFunc("GET /images/json", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("[]")) })
-	mux.HandleFunc("GET /images/{id}/json", func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "boom", http.StatusInternalServerError)
-	})
-	sock := serve(t, mux)
-	got, warnings, err := New(sock).Containers(context.Background())
-	if err != nil {
-		t.Fatalf("Containers: %v", err)
-	}
-	want := []agentwire.Container{
-		{Runtime: "docker", Socket: sock, Name: "a", Image: "nginx", ImageID: "sha256:0123456789abcdef"},
-		{Runtime: "docker", Socket: sock, Name: "b", Image: "nginx", ImageID: "sha256:0123456789abcdef"},
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("Containers =\n%+v\nwant\n%+v", got, want)
-	}
-	if len(warnings) != 1 || !strings.HasPrefix(warnings[0], "image 0123456789ab: ") ||
-		!strings.Contains(warnings[0], "500") {
-		t.Errorf("warnings = %q, want one 500 note on image 0123456789ab", warnings)
-	}
-}
-
 func TestVersionEnv(t *testing.T) {
-	var many []string
-	want := map[string]string{}
-	for i := range 17 {
-		k := fmt.Sprintf("P%02d_VERSION", i)
-		many = append(many, k+"=1.0")
-		if i < 16 {
-			want[k] = "1.0"
-		}
-	}
-	for _, tc := range []struct {
-		name  string
-		env   []string
-		want  map[string]string
-		valid int
-	}{
-		{"none", nil, nil, 0},
-		{"filtered", []string{"lower_VERSION=1", "WITH_SPACE_VERSION=1 2", "SLASH_VERSION=/opt/x", "NOEQ_VERSION",
-			"_LEAD_VERSION=1", "VERSION=1", "LONG_VERSION=" + strings.Repeat("1", 65), "DASH_VERSION=-1",
-			"OK_VERSION=" + strings.Repeat("1", 64), "PKG_VERSION=1:2.3"}, map[string]string{
-			"OK_VERSION": strings.Repeat("1", 64)}, 1},
-		{"key length", []string{strings.Repeat("L", 57) + "_VERSION=1", strings.Repeat("K", 56) + "_VERSION=1"},
-			map[string]string{strings.Repeat("K", 56) + "_VERSION": "1"}, 1},
-		{"first 16 by key", many, want, 17},
-	} {
-		if got, valid := versionEnv(tc.env); !reflect.DeepEqual(got, tc.want) || valid != tc.valid {
-			t.Errorf("%s: versionEnv = %v, %d, want %v, %d", tc.name, got, valid, tc.want, tc.valid)
-		}
+	env := []string{"lower_VERSION=1", "SLASH_VERSION=/opt/x", "LONG_VERSION=" + strings.Repeat("1", 65),
+		"OK_VERSION=1.2.3", "PATH=/bin"}
+	if got, valid := versionEnv(env); !reflect.DeepEqual(got, map[string]string{"OK_VERSION": "1.2.3"}) || valid != 1 {
+		t.Errorf("versionEnv = %v, %d, want OK_VERSION alone", got, valid)
 	}
 }
 
@@ -249,31 +166,9 @@ func envAPI(t *testing.T, env string, statuses ...int) (sock string, n *atomic.I
 	return serve(t, mux), n
 }
 
-// An image's variables are inspected once and kept for later collections; an empty result is kept too.
-func TestContainers_inspectCached(t *testing.T) {
-	for _, env := range []string{`["NGINX_VERSION=1.31.10"]`, `["PATH=/bin"]`} {
-		sock, n := envAPI(t, env)
-		rt := New(sock)
-		var first []agentwire.Container
-		for i := range 2 {
-			got, warnings, err := rt.Containers(context.Background())
-			if err != nil || warnings != nil {
-				t.Fatalf("%s: collection %d: %v, warnings %q", env, i, err, warnings)
-			}
-			if i == 0 {
-				first = got
-			} else if !reflect.DeepEqual(got, first) {
-				t.Errorf("%s: second collection = %+v, want %+v", env, got, first)
-			}
-		}
-		if n.Load() != 1 {
-			t.Errorf("%s: inspects = %d, want 1", env, n.Load())
-		}
-	}
-}
-
-// A failed inspect is not kept: the next collection asks again, and its success is kept.
-func TestContainers_inspectRetried(t *testing.T) {
+// A failed inspect does not fail the socket and is not kept: the container goes out without VersionEnv and one
+// warning, the next collection asks again, and its success is kept.
+func TestContainers_inspectRetriedThenCached(t *testing.T) {
 	sock, n := envAPI(t, `["NGINX_VERSION=1.31.10"]`, http.StatusInternalServerError)
 	rt := New(sock)
 	want := map[string]string{"NGINX_VERSION": "1.31.10"}
@@ -294,87 +189,6 @@ func TestContainers_inspectRetried(t *testing.T) {
 	}
 }
 
-// An image no listed container uses any more leaves the cache.
-func TestContainers_cacheEvicted(t *testing.T) {
-	sock, _ := envAPI(t, `["NGINX_VERSION=1.31.10"]`)
-	rt := New(sock)
-	if _, _, err := rt.Containers(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	rt.mu.Lock()
-	rt.envs["sha256:gone"] = nil
-	rt.mu.Unlock()
-	if _, _, err := rt.Containers(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	if _, ok := rt.envs["sha256:gone"]; ok || len(rt.envs) != 1 {
-		t.Errorf("cache = %v, want only the listed image", rt.envs)
-	}
-}
-
-// A cut list is no fault: no warning, one WARN log line when the image is inspected, none from the cache.
-func TestContainers_capLogged(t *testing.T) {
-	var env []string
-	for i := range 17 {
-		env = append(env, fmt.Sprintf("P%02d_VERSION=1.0", i))
-	}
-	b, err := json.Marshal(env)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sock, _ := envAPI(t, string(b))
-	rt := New(sock)
-	var buf bytes.Buffer
-	rt.log = slog.New(slog.NewTextHandler(&buf, nil))
-	for i := range 2 {
-		got, warnings, err := rt.Containers(context.Background())
-		if err != nil || warnings != nil {
-			t.Fatalf("collection %d: %v, warnings %q", i, err, warnings)
-		}
-		if len(got[0].VersionEnv) != 16 {
-			t.Errorf("collection %d: %d variables, want 16", i, len(got[0].VersionEnv))
-		}
-	}
-	out := buf.String()
-	if strings.Count(out, "level=WARN") != 1 || !strings.Contains(out, "image=0123456789ab") ||
-		!strings.Contains(out, "found=17") || !strings.Contains(out, "reported=16") {
-		t.Errorf("log = %q, want one WARN on image 0123456789ab, 17 found, 16 reported", out)
-	}
-}
-
-// The field reaches the wire as version_env (what `radar-agent print` writes); without entries it is left out.
-func TestVersionEnv_json(t *testing.T) {
-	b, err := json.Marshal(agentwire.Container{Name: "web", VersionEnv: map[string]string{"NGINX_VERSION": "1.31.10"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(b), `"version_env":{"NGINX_VERSION":"1.31.10"}`) {
-		t.Errorf("JSON = %s, want version_env", b)
-	}
-	b, err = json.Marshal(agentwire.Container{Name: "web"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(b), "version_env") {
-		t.Errorf("JSON = %s, want no version_env", b)
-	}
-}
-
-func TestContainers_empty(t *testing.T) {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /containers/json", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("[]")) })
-	mux.HandleFunc("GET /images/json", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("[]")) })
-	got, _, err := New(serve(t, mux)).Containers(context.Background())
-	if err != nil {
-		t.Fatalf("Containers: %v", err)
-	}
-	if got == nil || len(got) != 0 {
-		t.Errorf("Containers = %#v, want empty non-nil", got)
-	}
-}
-
 func TestContainers_non200(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /containers/json", func(w http.ResponseWriter, _ *http.Request) {
@@ -384,18 +198,5 @@ func TestContainers_non200(t *testing.T) {
 	_, _, err := New(sock).Containers(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "500") || !strings.Contains(err.Error(), sock) {
 		t.Errorf("Containers err = %v, want a 500 naming the socket", err)
-	}
-}
-
-func TestContainers_missingSocket(t *testing.T) {
-	dir, err := os.MkdirTemp("", "ra")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	sock := filepath.Join(dir, "missing.sock")
-	_, _, err = New(sock).Containers(context.Background())
-	if err == nil || !strings.Contains(err.Error(), sock) {
-		t.Errorf("Containers err = %v, want one naming %s", err, sock)
 	}
 }

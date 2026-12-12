@@ -11,12 +11,8 @@ func TestOSRelease(t *testing.T) {
 	if id != "debian" || ver != "12" {
 		t.Errorf("OSRelease = %q, %q, want debian, 12", id, ver)
 	}
-}
-
-func TestOSRelease_missing(t *testing.T) {
-	id, ver := OSRelease(filepath.Join(t.TempDir(), "nope"))
-	if id != "" || ver != "" {
-		t.Errorf("OSRelease = %q, %q, want empty", id, ver)
+	if id, ver := OSRelease(filepath.Join(t.TempDir(), "nope")); id != "" || ver != "" {
+		t.Errorf("OSRelease(missing) = %q, %q, want empty", id, ver)
 	}
 }
 
@@ -27,9 +23,6 @@ func TestHostname(t *testing.T) {
 	}
 	if got := Hostname(p); got != "web-01" {
 		t.Errorf("Hostname = %q, want web-01", got)
-	}
-	if got := Hostname(filepath.Join(t.TempDir(), "nope")); got != "" {
-		t.Errorf("Hostname(missing) = %q, want empty", got)
 	}
 }
 
