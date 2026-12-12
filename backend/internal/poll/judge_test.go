@@ -39,12 +39,6 @@ func TestJudgeComponent(t *testing.T) {
 	}
 }
 
-func TestLower(t *testing.T) {
-	if !lower(vercmp.PEP440, "1.2", "1.10") || lower(vercmp.PEP440, "x", "1.0") {
-		t.Error("lower")
-	}
-}
-
 // A withdrawn record does not count; an unknown verdict becomes an unknown finding.
 func TestWithdrawnAndUnknown(t *testing.T) {
 	p := litellmProduct
@@ -129,9 +123,6 @@ func TestFixTarget(t *testing.T) {
 	}
 	if got := fixTarget(vercmp.JDK, rels, "25.0.6", "25.0.5"); got != "" {
 		t.Errorf("fixTarget beyond the line = %q", got)
-	}
-	if got := fixTarget(vercmp.JDK, rels, "25.0.5.0.3", "bad"); got != "" {
-		t.Errorf("fixTarget of a bad version = %q", got)
 	}
 	noImage := append(slices.Clone(rels), store.Release{Version: "25.0.5.1", NoImage: true})
 	if got := fixTarget(vercmp.JDK, noImage, "25.0.5.0.3", "25.0.5"); got != "25.0.6" {

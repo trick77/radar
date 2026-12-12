@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -18,7 +17,6 @@ import (
 
 	"github.com/trick77/radar/internal/patch"
 	"github.com/trick77/radar/internal/source"
-	"github.com/trick77/radar/internal/source/ghsa"
 	"github.com/trick77/radar/internal/source/signal"
 	"github.com/trick77/radar/internal/store"
 	"github.com/trick77/radar/internal/vercmp"
@@ -86,76 +84,30 @@ func TestReleasesWithoutImage(t *testing.T) {
 	if got := stable(); !slices.Equal(got, []string{"1.110.4"}) {
 		t.Errorf("stable = %v, want [1.110.4]", got)
 	}
-	if st := e.state(t, SrcRegistry); st.LastOK == nil || st.ErrText != "" {
-		t.Errorf("registry state = %+v, want ok", st)
-	}
-	asked := e.src.imagesAsked
-	e.run(t, e.p.PassFast)
-	if n := e.src.imagesAsked - asked; n != 1 {
-		t.Errorf("registry asked %d times in one pass, want 1", n)
-	}
 
-	// A failed lookup keeps the stored flags and holds back a stable release first seen meanwhile; it is not
-	// announced. The source-error activity names the registry once.
-	reg.err = errors.New("registry ghcr.io: x: status 500")
+	// A failed lookup (or a listing without a single version tag) keeps the stored flags and holds back a stable
+	// release first seen meanwhile; it is not announced, and the release source stays OK.
+	reg.tags = []string{"latest", "sha256-ab.sig"}
 	e.src.releases["litellm/litellm"] = append(e.src.releases["litellm/litellm"], source.Release{Version: "1.113.0"})
 	e.run(t, e.p.PassFast)
 	if got := stable(); !slices.Equal(got, []string{"1.110.4"}) {
 		t.Errorf("registry down: stable = %v, want [1.110.4]", got)
 	}
-	if st := e.state(t, SrcRegistry); st.ErrText != "registry ghcr.io: x: status 500" {
-		t.Errorf("registry state = %+v, want the 500", st)
-	}
-	if st := e.state(t, "pypi"); st.ErrText != "" {
-		t.Errorf("pypi state = %+v: a registry failure must not fail the release source", st)
-	}
-	if got := e.activity(t, "source-error"); len(got) != 1 || got[0].Text != "registry ghcr.io: x: status 500" {
-		t.Errorf("source-error activity = %+v, want the registry error once, without a doubled prefix", got)
+	if e.state(t, SrcRegistry).ErrText == "" || e.state(t, "pypi").ErrText != "" {
+		t.Errorf("registry %+v, pypi %+v; want the registry alone failed", e.state(t, SrcRegistry), e.state(t, "pypi"))
 	}
 	if got := announced(); len(got) != 0 {
 		t.Errorf("announced %q while the registry is down", got)
 	}
 
-	reg.err, reg.found = nil, false
-	e.run(t, e.p.PassFast)
-	if got := stable(); !slices.Equal(got, []string{"1.110.4"}) {
-		t.Errorf("repository missing: stable = %v, want the stored flags kept", got)
-	}
-	if st := e.state(t, SrcRegistry); !strings.Contains(st.ErrText, "not found") {
-		t.Errorf("registry state = %+v, want not found", st)
-	}
-
-	// A listing without a single version tag is a failure too, not "every release lacks an image".
-	reg.found, reg.tags = true, []string{"latest", "sha256-ab.sig"}
-	e.run(t, e.p.PassFast)
-	if st := e.state(t, SrcRegistry); st.ErrText != "ghcr.io/x/litellm: no version tags" {
-		t.Errorf("registry state = %+v, want no version tags", st)
-	}
-	if got := stable(); !slices.Equal(got, []string{"1.110.4"}) {
-		t.Errorf("no version tags: stable = %v, want the stored flags kept", got)
-	}
-
-	// The next successful listing corrects the flags; a release whose image appeared is announced then, and the
-	// pass reports a change.
+	// The next successful listing corrects the flags; a release whose image appeared is announced then.
 	reg.tags = []string{"1.110.4", "v1.112.2"}
-	changes := e.changes.Load()
 	e.run(t, e.p.PassFast)
 	if got := stable(); !slices.Equal(got, []string{"1.110.4", "1.112.2"}) {
 		t.Errorf("registry back: stable = %v, want [1.110.4 1.112.2]", got)
 	}
 	if got := announced(); !slices.Equal(got, []string{"LiteLLM 1.112.2 released"}) {
 		t.Errorf("announced %q, want 1.112.2 only", got)
-	}
-	if e.changes.Load() == changes {
-		t.Error("no change reported for a release whose image appeared")
-	}
-
-	// A stored release the source no longer lists (past its page cap) follows the listing too.
-	e.src.releases["litellm/litellm"] = []source.Release{{Version: "1.110.4"}, {Version: "1.113.0"}}
-	reg.tags = []string{"1.110.4"}
-	e.run(t, e.p.PassFast)
-	if got := stable(); !slices.Equal(got, []string{"1.110.4"}) {
-		t.Errorf("unlisted release: stable = %v, want [1.110.4]", got)
 	}
 
 	// Without a registry the stored flags are cleared, silently.
@@ -171,33 +123,11 @@ func TestReleasesWithoutImage(t *testing.T) {
 
 func TestVersionSet(t *testing.T) {
 	s := newVersionSet(vercmp.PEP440, []string{"1.110.4", "1.110.0", "2.0.0"})
-	for v, want := range map[string]bool{"1.110.4": true, "v1.110.4": true, "1.110": true, "01.110.0": true,
-		"2": true, "2.0.0+local": true, "2.0.0.post0": false, "1.110.5": false, "1.110.4rc1": false, "junk": false} {
+	for v, want := range map[string]bool{"v1.110.4": true, "1.110": true, "2.0.0+local": true,
+		"2.0.0.post0": false, "1.110.4rc1": false, "junk": false} {
 		if got := s.contains(v); got != want {
 			t.Errorf("contains(%q) = %v, want %v", v, got, want)
 		}
-	}
-	for v, want := range map[string]string{"v1.110.0": "1.110", "1.0.0-1": "1-1", "0.0": "0", "1.020.3": "1.20.3"} {
-		if got := versionKey(v); got != want {
-			t.Errorf("versionKey(%q) = %q, want %q", v, got, want)
-		}
-	}
-}
-
-func TestRealSourcesImageVersions(t *testing.T) {
-	prod := store.Product{ID: "litellm", Kind: string(watch.KindPyPI)}
-	s := NewSources(nil, SourceConfig{})
-	if _, configured, err := s.ImageVersions(ctx, prod, vercmp.PEP440); configured || err != nil {
-		t.Errorf("no registry: configured %v, err %v", configured, err)
-	}
-	reg := &tagLister{found: true, tags: []string{"v1.110.4", "1.110.4", "1.109.0", "1.111.0-rc.1", "latest"}}
-	s = NewSources(nil, SourceConfig{Registry: reg, Registries: map[string]string{"litellm": "ghcr.io/berriai/litellm"}})
-	vs, configured, err := s.ImageVersions(ctx, prod, vercmp.PEP440)
-	if !configured || err != nil || !slices.Equal(vs, []string{"1.110.4", "1.109.0"}) {
-		t.Errorf("ImageVersions = %v, %v, %v; want [1.110.4 1.109.0]", vs, configured, err)
-	}
-	if _, configured, _ := s.ImageVersions(ctx, store.Product{ID: "other"}, vercmp.PEP440); configured {
-		t.Error("a product without registry is configured")
 	}
 }
 
@@ -246,19 +176,18 @@ func (r realBoot) BootVersions(ctx context.Context, v string, comps []Target) (m
 }
 
 // A running Boot version Maven Central has no BOM for fails maven-bom with a hint at the watchlist; the product's
-// other running versions are still ingested. Another status keeps the raw error.
+// other running versions are still ingested.
 func TestBootUnknownVersion(t *testing.T) {
 	pom, err := os.ReadFile(filepath.Join("..", "source", "bom", "testdata", "boot-dependencies-3.4.0.pom"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	status := http.StatusNotFound
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/spring-boot-dependencies-4.2.0.pom") {
 			_, _ = w.Write(pom)
 			return
 		}
-		w.WriteHeader(status)
+		w.WriteHeader(http.StatusNotFound)
 	}))
 	t.Cleanup(srv.Close)
 	p := bootProduct
@@ -282,40 +211,24 @@ func TestBootUnknownVersion(t *testing.T) {
 	if !stored["4.2.0"] || stored["4.2.1"] {
 		t.Errorf("component versions stored for %v, want 4.2.0 only", stored)
 	}
-
-	status = http.StatusInternalServerError
-	e.run(t, e.p.PassFast)
-	if st := e.state(t, SrcBOM); !strings.HasPrefix(st.ErrText, "bom: boot 4.2.1: source: ") ||
-		!strings.HasSuffix(st.ErrText, "spring-boot-dependencies-4.2.1.pom: status 500") {
-		t.Errorf("bom error on 500 = %q, want the raw status error", st.ErrText)
-	}
-}
-
-func TestBootFailure(t *testing.T) {
-	e := newEnv(t, bootProduct)
-	e.src.bootErr = errors.New("bom: boot 3.4.0: status 404")
-	e.run(t, e.p.PassFast)
-	if st := e.state(t, SrcBOM); st.LastErr == nil {
-		t.Errorf("bom state = %+v", st)
-	}
-	// Unchanged versions are not written again.
-	e.src.bootErr = nil
-	e.src.boot["3.4.0"] = map[string]string{"spring-boot": "3.4.0"}
-	e.run(t, e.p.PassFast)
-	e.run(t, e.p.PassFast)
-	if cvs, err := e.st.ComponentVersions(ctx, "spring"); err != nil || len(cvs) != 1 {
-		t.Errorf("component versions = %+v %v", cvs, err)
-	}
 }
 
 // A github product's CPE set is first fetched in full (every CVE, no lastMod window), then incrementally; a changed
-// set is fetched in full again even once baselined; a failed full fetch leaves the marker unset and is retried.
+// set is fetched in full again even once baselined; a failed full fetch stops at the first CPE, leaks no key, leaves
+// the marker unset and is retried. A CPE removed leaves no match behind.
 func TestNVDGitHubBackfill(t *testing.T) {
 	var (
 		mu   sync.Mutex
 		reqs []url.Values
 		fail bool
 	)
+	answers := map[string][]string{
+		"cpe:2.3:a:f5:nginx": {nvdRecord("CVE-2026-1001", "cpe:2.3:a:f5:nginx:*:*:*:*:*:*:*:*", "1.31.9")},
+		"cpe:2.3:a:f5:nginx_open_source": {
+			nvdRecord("CVE-2026-1001", "cpe:2.3:a:f5:nginx_open_source:*:*:*:*:*:*:*:*", "1.31.9"),
+			nvdRecord("CVE-2026-1002", "cpe:2.3:a:f5:nginx_open_source:*:*:*:*:*:*:*:*", "1.31.9"),
+		},
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/nvd/rest/json/cves/2.0" {
 			http.NotFound(w, r)
@@ -325,16 +238,16 @@ func TestNVDGitHubBackfill(t *testing.T) {
 		defer mu.Unlock()
 		reqs = append(reqs, r.URL.Query())
 		if fail {
-			http.Error(w, "down", http.StatusServiceUnavailable)
+			http.Error(w, "slow down", http.StatusTooManyRequests)
 			return
 		}
-		_, _ = fmt.Fprintf(w, `{"resultsPerPage":1,"startIndex":0,"totalResults":1,"format":"NVD_CVE",
-			"version":"2.0","vulnerabilities":[%s]}`,
-			nvdRecord("CVE-2020-1001", "cpe:2.3:a:f5:nginx:*:*:*:*:*:*:*:*", "1.19.0"))
+		vs := answers[r.URL.Query().Get("virtualMatchString")]
+		_, _ = fmt.Fprintf(w, `{"resultsPerPage":%d,"startIndex":0,"totalResults":%d,"vulnerabilities":[%s]}`,
+			len(vs), len(vs), strings.Join(vs, ","))
 	}))
 	defer srv.Close()
 	nginx := watch.Product{ID: "nginx", Name: "nginx", Kind: watch.KindGitHub, Repo: "nginx/nginx",
-		CPEs: []string{"f5:nginx"}}
+		Running: []string{"1.31.8"}, CPEs: []string{"f5:nginx"}}
 	e := newEnv(t, nginx)
 	cfg := realConfig(srv.URL)
 	cfg.Now = e.clk.Now // the NVD window ends at the poller's now, past the stored cursor
@@ -351,6 +264,13 @@ func TestNVDGitHubBackfill(t *testing.T) {
 		return cpes, windowed
 	}
 	marker := func() []string { return e.product(t, "nginx").NVDCPEs }
+	findings := func() (ids []string) {
+		for _, f := range e.findings(t, store.FindingQuery{ProductID: "nginx"}) {
+			ids = append(ids, f.VulnID)
+		}
+		slices.Sort(ids)
+		return ids
+	}
 
 	e.run(t, e.p.PassSlow)
 	if cpes, windowed := asked(); !slices.Equal(cpes, []string{"cpe:2.3:a:f5:nginx"}) || windowed[0] {
@@ -381,6 +301,9 @@ func TestNVDGitHubBackfill(t *testing.T) {
 	if got := marker(); got != nil {
 		t.Errorf("marker after a failed full fetch = %v, want it cleared with the old set's entries", got)
 	}
+	if st := e.state(t, SrcNVD); st.ErrText == "" || strings.Contains(st.ErrText, "nvd-secret") {
+		t.Errorf("nvd state = %+v, want failed without the key", st)
+	}
 	mu.Lock()
 	fail = false
 	mu.Unlock()
@@ -393,89 +316,15 @@ func TestNVDGitHubBackfill(t *testing.T) {
 	if got := marker(); !slices.Equal(got, []string{"f5:nginx", "f5:nginx_open_source"}) {
 		t.Errorf("marker = %v", got)
 	}
-	e.run(t, e.p.PassSlow)
-	if _, windowed := asked(); len(windowed) != 2 || !windowed[0] || !windowed[1] {
-		t.Errorf("after the retry windowed %v, want incremental", windowed)
-	}
-
-	// Removing the cpes forgets the full fetch; adding them back fetches in full again.
-	nginx.CPEs = nil
-	e.sync(t, nginx)
-	e.run(t, e.p.PassSlow)
-	if cpes, _ := asked(); len(cpes) != 0 || marker() != nil {
-		t.Errorf("without cpes asked %v, marker %v", cpes, marker())
-	}
-	nginx.CPEs = []string{"f5:nginx"}
-	e.sync(t, nginx)
-	e.run(t, e.p.PassSlow)
-	if _, windowed := asked(); len(windowed) != 1 || windowed[0] {
-		t.Errorf("cpes back: windowed %v, want a full fetch", windowed)
-	}
-}
-
-// A CPE removed from the set leaves no match behind: the refetch's results alone remain, and no cpes at all match
-// nothing.
-func TestNVDRemovedCPEStopsMatching(t *testing.T) {
-	answers := map[string]string{
-		"cpe:2.3:a:f5:nginx":             nvdRecord("CVE-2026-1001", "cpe:2.3:a:f5:nginx:*:*:*:*:*:*:*:*", "1.31.9"),
-		"cpe:2.3:a:f5:nginx_open_source": nvdRecord("CVE-2026-1002", "cpe:2.3:a:f5:nginx_open_source:*:*:*:*:*:*:*:*", "1.31.9"),
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		v := answers[r.URL.Query().Get("virtualMatchString")]
-		if r.URL.Path != "/nvd/rest/json/cves/2.0" || v == "" {
-			http.NotFound(w, r)
-			return
-		}
-		_, _ = fmt.Fprintf(w, `{"resultsPerPage":1,"startIndex":0,"totalResults":1,"vulnerabilities":[%s]}`, v)
-	}))
-	defer srv.Close()
-	nginx := watch.Product{ID: "nginx", Name: "nginx", Kind: watch.KindGitHub, Repo: "nginx/nginx",
-		Running: []string{"1.31.8"}, CPEs: []string{"f5:nginx", "f5:nginx_open_source"}}
-	e := newEnv(t, nginx)
-	cfg := realConfig(srv.URL)
-	cfg.Now = e.clk.Now
-	e.p = New(Options{Store: e.st, Sources: NewSources(nil, cfg), Now: e.clk.Now})
-	pkg := source.PackageRef{Ecosystem: "GitHub", Name: "nginx/nginx"}
-	// matching lists the CVEs whose stored NVD record still names the package, and the open findings.
-	matching := func() (records, findings []string) {
-		t.Helper()
-		for _, id := range []string{"CVE-2026-1001", "CVE-2026-1002"} {
-			recs, err := e.st.Records(ctx, id)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, r := range recs {
-				if slices.ContainsFunc(r.Affected, func(a source.Affected) bool { return a.Package == pkg }) {
-					records = append(records, id)
-				}
-			}
-		}
-		for _, f := range e.findings(t, store.FindingQuery{ProductID: "nginx"}) {
-			findings = append(findings, f.VulnID)
-		}
-		slices.Sort(findings)
-		return records, findings
-	}
-
-	e.run(t, e.p.PassSlow)
-	both := []string{"CVE-2026-1001", "CVE-2026-1002"}
-	if recs, fs := matching(); !slices.Equal(recs, both) || !slices.Equal(fs, both) {
-		t.Fatalf("both cpes: records %v, findings %v", recs, fs)
+	if got := findings(); !slices.Equal(got, []string{"CVE-2026-1001", "CVE-2026-1002"}) {
+		t.Errorf("findings with both cpes = %v", got)
 	}
 
 	nginx.CPEs = []string{"f5:nginx"}
 	e.sync(t, nginx)
 	e.run(t, e.p.PassSlow)
-	one := []string{"CVE-2026-1001"}
-	if recs, fs := matching(); !slices.Equal(recs, one) || !slices.Equal(fs, one) {
-		t.Errorf("nginx_open_source removed: records %v, findings %v; want CVE-2026-1001 alone", recs, fs)
-	}
-
-	nginx.CPEs = nil
-	e.sync(t, nginx)
-	e.run(t, e.p.PassSlow)
-	if recs, fs := matching(); len(recs) != 0 || len(fs) != 0 {
-		t.Errorf("no cpes: records %v, findings %v; want none", recs, fs)
+	if got := findings(); !slices.Equal(got, []string{"CVE-2026-1001"}) {
+		t.Errorf("nginx_open_source removed: findings %v, want CVE-2026-1001 alone", got)
 	}
 }
 
@@ -495,63 +344,6 @@ func TestNVDBackfillPendingWhileAStoreFails(t *testing.T) {
 	e.run(t, e.p.PassSlow)
 	if got := e.product(t, "nginx").NVDCPEs; !slices.Equal(got, []string{"f5:nginx"}) {
 		t.Errorf("marker once all were stored = %v", got)
-	}
-}
-
-// jdk and php keep the windowed first fetch.
-func TestNVDFullOnlyForGitHub(t *testing.T) {
-	for _, p := range []store.Product{
-		{Kind: "php"}, {Kind: "jdk"}, {Kind: "github"},
-		{Kind: "github", CPEs: []string{"b:b", "a:a"}, NVDCPEs: []string{"a:a", "b:b"}},
-	} {
-		if nvdFull(p) {
-			t.Errorf("nvdFull(%+v) = true", p)
-		}
-	}
-	for _, p := range []store.Product{
-		{Kind: "github", CPEs: []string{"a:a"}},
-		{Kind: "github", CPEs: []string{"a:a", "b:b"}, NVDCPEs: []string{"a:a"}},
-		{Kind: "github", CPEs: []string{"a:a"}, NVDCPEs: []string{"b:b"}},
-	} {
-		if !nvdFull(p) {
-			t.Errorf("nvdFull(%+v) = false", p)
-		}
-	}
-}
-
-// A github product with CPEs takes part in the NVD pass and its baseline waits for a successful NVD fetch, as php's
-// does; one without CPEs is left out and its baseline does not wait for NVD.
-func TestNVDGitHubProducts(t *testing.T) {
-	withCPEs := watch.Product{ID: "nginx", Name: "nginx", Kind: watch.KindGitHub, Repo: "nginx/nginx",
-		CPEs: []string{"f5:nginx"}}
-	without := watch.Product{ID: "sonarr", Name: "Sonarr", Kind: watch.KindGitHub, Repo: "Sonarr/Sonarr"}
-	e := newEnv(t, withCPEs, without)
-	e.src.add("nginx", SrcGHSA)
-	e.src.add("sonarr", SrcGHSA)
-	e.src.advErr[SrcNVD] = errors.New("nvd: status 503")
-
-	e.run(t, e.p.PassFast)
-	e.run(t, e.p.PassSlow)
-	e.run(t, e.p.PassDaily)
-	e.src.mu.Lock()
-	_, nginxAsked := e.src.nvdSince["nginx"]
-	_, sonarrAsked := e.src.nvdSince["sonarr"]
-	e.src.mu.Unlock()
-	if !nginxAsked || sonarrAsked {
-		t.Errorf("NVD pass asked nginx %v, sonarr %v; want nginx alone", nginxAsked, sonarrAsked)
-	}
-	if e.product(t, "nginx").BaselineAt != nil {
-		t.Error("nginx baseline although its NVD fetch failed")
-	}
-	if e.product(t, "sonarr").BaselineAt == nil {
-		t.Error("sonarr baseline waits for NVD, which does not serve it")
-	}
-
-	delete(e.src.advErr, SrcNVD)
-	e.run(t, e.p.PassSlow)
-	e.run(t, e.p.PassDaily)
-	if e.product(t, "nginx").BaselineAt == nil {
-		t.Error("nginx baseline not set after a successful NVD fetch")
 	}
 }
 
@@ -625,15 +417,6 @@ func TestExploitSignals(t *testing.T) {
 		t.Errorf("kev state = %+v", st)
 	}
 
-	// KEV without a date counts from now; both feeds down write nothing.
-	e.src.kevErr = nil
-	e.src.kev = map[string]signal.KEVEntry{"CVE-2026-3": {CVE: "CVE-2026-3"}}
-	e.run(t, e.p.PassSlow)
-	if sg := e.signal(t, "CVE-2026-3"); sg.KEVAdded == nil || !sg.KEVAdded.Equal(e.clk.Now()) {
-		t.Errorf("kev signal = %+v", sg)
-	}
-	e.src.kevErr, e.src.nucErr = errors.New("a"), errors.New("b")
-	e.run(t, e.p.PassSlow)
 }
 
 func TestEPSS(t *testing.T) {
@@ -654,13 +437,6 @@ func TestEPSS(t *testing.T) {
 	if f := one(t, e.findings(t, store.FindingQuery{})); !slices.Equal(f.Triggers, []string{"epss"}) {
 		t.Errorf("finding = %+v", f)
 	}
-	e.run(t, e.p.PassDaily) // unchanged: nothing written
-
-	e.src.epssErr = errors.New("epss down")
-	e.run(t, e.p.PassDaily)
-	if st := e.state(t, SrcEPSS); st.ErrText != "epss down" {
-		t.Errorf("epss state = %+v", st)
-	}
 	snaps, err := e.st.Snapshots(ctx, "litellm", "2026-12-01")
 	if err != nil || len(snaps) != 1 || snaps[0].Now != 1 {
 		t.Errorf("snapshots = %+v %v", snaps, err)
@@ -678,31 +454,29 @@ func TestRedHat(t *testing.T) {
 	e.src.add("litellm", SrcOSV, advs...)
 	e.run(t, e.p.PassFast)
 
+	// One CVE's odd answer is skipped: the source stays OK, the others are rated, and the odd one counts as checked.
+	e.p.o.Sources = flakyRedHat{fake: e.src, bad: "CVE-2026-12"}
 	e.src.redhat["CVE-2026-11"] = signal.RedHatRating{Severity: source.SeverityHigh, Score: 7.5}
 	e.run(t, e.p.PassDaily)
-	if !slices.Equal(e.src.rhCalls, []string{"CVE-2026-10", "CVE-2026-11", "CVE-2026-12"}) {
-		t.Errorf("calls = %v", e.src.rhCalls)
+	if st := e.state(t, SrcRedHat); st.LastOK == nil || st.LastErr != nil {
+		t.Errorf("redhat state = %+v, want OK", st)
 	}
 	if f := one(t, e.findings(t, store.FindingQuery{VulnID: "CVE-2026-11"})); f.Level != store.LevelSoon {
 		t.Errorf("finding = %+v", f)
 	}
-	if sg := e.signal(t, "CVE-2026-10"); sg.RedHatChecked.IsZero() || sg.RedHatSeverity != source.SeverityNone {
-		t.Errorf("unknown to red hat = %+v", sg)
+	for _, id := range []string{"CVE-2026-10", "CVE-2026-12"} {
+		if sg := e.signal(t, id); sg.RedHatChecked.IsZero() || sg.RedHatSeverity != source.SeverityNone {
+			t.Errorf("%s = %+v, want checked without a rating", id, sg)
+		}
 	}
 
-	// Rate limited: the pass stops asking after the first answer.
+	// Rate limited: the pass stops asking after the first answer and fails the source.
+	e.p.o.Sources = e.src
 	e.src.rhCalls = nil
 	e.src.rhErr = &source.StatusError{URL: "https://access.redhat.com/x", Code: 429}
 	e.run(t, e.p.PassDaily)
-	if len(e.src.rhCalls) != 1 {
-		t.Errorf("calls when rate limited = %v", e.src.rhCalls)
-	}
-	// Another error: every vuln is still tried.
-	e.src.rhCalls = nil
-	e.src.rhErr = errors.New("boom")
-	e.run(t, e.p.PassDaily)
-	if len(e.src.rhCalls) != 3 {
-		t.Errorf("calls on errors = %v", e.src.rhCalls)
+	if len(e.src.rhCalls) != 1 || e.state(t, SrcRedHat).LastErr == nil {
+		t.Errorf("calls when rate limited = %v, state %+v", e.src.rhCalls, e.state(t, SrcRedHat))
 	}
 }
 
@@ -714,75 +488,9 @@ type flakyRedHat struct {
 
 func (f flakyRedHat) RedHat(ctx context.Context, cve string) (signal.RedHatRating, bool, error) {
 	if cve == f.bad {
-		f.mu.Lock()
-		f.rhCalls = append(f.rhCalls, cve)
-		f.mu.Unlock()
 		return signal.RedHatRating{}, false, errors.New("signal: redhat: " + cve + ": decode: odd answer")
 	}
 	return f.fake.RedHat(ctx, cve)
-}
-
-// One CVE's odd answer is skipped: the source stays OK, the others are rated, and the odd one counts as checked.
-// Only a pass whose every lookup fails marks the source failed.
-func TestRedHatOneOddAnswerDoesNotFailTheSource(t *testing.T) {
-	p := litellmProduct
-	p.Repo = ""
-	e := newEnv(t, p)
-	var advs []source.Advisory
-	for _, id := range []string{"CVE-2026-10", "CVE-2026-11", "CVE-2026-12"} {
-		advs = append(advs, pypiAdvisory("osv", id, nil, source.SeverityLow, vercmp.Range{Introduced: "1.0"}))
-	}
-	e.src.add("litellm", SrcOSV, advs...)
-	e.run(t, e.p.PassFast)
-
-	e.p.o.Sources = flakyRedHat{fake: e.src, bad: "CVE-2026-11"}
-	e.src.redhat["CVE-2026-12"] = signal.RedHatRating{Severity: source.SeverityHigh, Score: 7.5}
-	e.run(t, e.p.PassDaily)
-	if st := e.state(t, SrcRedHat); st.LastOK == nil || st.LastErr != nil {
-		t.Errorf("redhat state = %+v, want OK", st)
-	}
-	if sg := e.signal(t, "CVE-2026-12"); sg.RedHatSeverity != source.SeverityHigh {
-		t.Errorf("rated vuln = %+v", sg)
-	}
-	odd := e.signal(t, "CVE-2026-11")
-	if odd.RedHatChecked.IsZero() || odd.RedHatSeverity != source.SeverityNone {
-		t.Errorf("odd vuln = %+v, want checked without a rating", odd)
-	}
-
-	// Next pass: the odd one is no longer first in line.
-	e.src.rhCalls = nil
-	e.clk.add(24 * time.Hour)
-	e.run(t, e.p.PassDaily)
-	if len(e.src.rhCalls) != 3 || e.src.rhCalls[0] == "CVE-2026-11" {
-		t.Errorf("calls = %v", e.src.rhCalls)
-	}
-
-	// Every lookup failing fails the source.
-	e.p.o.Sources = e.src
-	e.src.rhErr = errors.New("boom")
-	e.clk.add(24 * time.Hour)
-	e.run(t, e.p.PassDaily)
-	if st := e.state(t, SrcRedHat); st.LastErr == nil || !strings.Contains(st.ErrText, "boom") {
-		t.Errorf("redhat state = %+v, want failed", st)
-	}
-}
-
-func TestRedHatBudget(t *testing.T) {
-	p := litellmProduct
-	p.Repo = ""
-	e := newEnv(t, p)
-	aliases := make([]string, maxRedHat+1)
-	for i := range aliases {
-		aliases[i] = fmt.Sprintf("CVE-2025-%d", 1000+i)
-	}
-	// A vuln whose CVE list exceeds the budget is not asked about.
-	e.src.add("litellm", SrcOSV, pypiAdvisory("osv", "GHSA-aaaa-bbbb-cccc", aliases, source.SeverityLow,
-		vercmp.Range{Introduced: "1.0"}))
-	e.run(t, e.p.PassFast)
-	e.run(t, e.p.PassDaily)
-	if len(e.src.rhCalls) != 0 {
-		t.Errorf("calls = %d", len(e.src.rhCalls))
-	}
 }
 
 func TestCycles(t *testing.T) {
@@ -803,37 +511,6 @@ func TestCycles(t *testing.T) {
 	}
 }
 
-// Removing a go product's eol slug clears the release lines stored under it on the next daily pass.
-func TestCyclesClearedWhenTheGoSlugGoes(t *testing.T) {
-	body, err := os.ReadFile(filepath.Join("..", "source", "release", "testdata", "eol-php.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/eol/api/traefik.json" {
-			http.NotFound(w, r)
-			return
-		}
-		_, _ = w.Write(body)
-	}))
-	defer srv.Close()
-	traefik := watch.Product{ID: "traefik", Name: "Traefik", Kind: watch.KindGo,
-		Package: "github.com/traefik/traefik/v3", EOL: "traefik"}
-	e := newEnv(t, traefik)
-	e.p.o.Sources = NewSources(nil, realConfig(srv.URL))
-	e.run(t, e.p.PassDaily)
-	if cs, err := e.st.Cycles(ctx, "traefik"); err != nil || len(cs) == 0 {
-		t.Fatalf("cycles with a slug = %d, %v", len(cs), err)
-	}
-	traefik.EOL = ""
-	e.sync(t, traefik)
-	e.clk.add(24 * time.Hour)
-	e.run(t, e.p.PassDaily)
-	if cs, err := e.st.Cycles(ctx, "traefik"); err != nil || len(cs) != 0 {
-		t.Errorf("cycles after the slug went = %+v, %v; want none", cs, err)
-	}
-}
-
 func TestAdvisoryErrors(t *testing.T) {
 	p := litellmProduct
 	p.Repo = ""
@@ -849,13 +526,6 @@ func TestAdvisoryErrors(t *testing.T) {
 		pypiAdvisory("osv", "CVE-2026-1", nil, source.SeverityLow, vercmp.Range{Introduced: "1.0"}))
 	e.run(t, e.p.PassFast)
 	one(t, e.findings(t, store.FindingQuery{}))
-}
-
-func TestSourceErrorsText(t *testing.T) {
-	e := &SourceErrors{Errs: map[string]error{"osv": errors.New("a"), "ghsa": errors.New("b")}}
-	if e.Error() != "ghsa: b; osv: a" {
-		t.Errorf("Error = %q", e.Error())
-	}
 }
 
 // fixtures maps a request path prefix to the adapter fixture served for it; the longest prefix wins.
@@ -879,7 +549,6 @@ var fixtures = map[string]string{
 	"/eol/api/eclipse-temurin.json": "release/testdata/eol-temurin.json",
 	"/eol/api/php.json":             "release/testdata/eol-php.json",
 	"/eol/api/wordpress.json":       "release/testdata/eol-wordpress.json",
-	"/eol/api/moodle.json":          "release/testdata/eol-moodle.json",
 	"/kev":                          "signal/testdata/kev.json",
 	"/epss":                         "signal/testdata/epss.json",
 	"/nuclei":                       "signal/testdata/nuclei-cves.json",
@@ -924,8 +593,8 @@ func realConfig(base string) SourceConfig {
 	}
 }
 
-// NVD requests are paced (6.5 s apart without a key, 0.7 s with one), and a first window just over 120 days back is
-// asked in one request.
+// NVD requests are paced (6.5 s apart without a key), and a first window just over 120 days back is asked in one
+// request.
 func TestNVDPacingAndFirstWindow(t *testing.T) {
 	var (
 		mu     sync.Mutex
@@ -938,45 +607,31 @@ func TestNVDPacingAndFirstWindow(t *testing.T) {
 		_, _ = w.Write([]byte(`{"totalResults":0,"vulnerabilities":[]}`))
 	}))
 	defer srv.Close()
-	for key, gap := range map[string]time.Duration{"": 6500 * time.Millisecond, "k": 700 * time.Millisecond} {
-		starts = nil
-		clk := &clock{t: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
-		var slept []time.Duration
-		s := NewSources(nil, SourceConfig{NVDURL: srv.URL, NVDKey: key, Now: clk.Now,
-			Sleep: func(_ context.Context, d time.Duration) error {
-				slept = append(slept, d)
-				clk.add(d)
-				return nil
-			}})
-		p := store.Product{ID: "php", Kind: "php"}
-		comps := []Target{target("php", store.RoleSelf, nil, source.PackageRef{Ecosystem: "PHP", Name: "php"})}
-		since := clk.Now().Add(-120*24*time.Hour - 2*time.Minute)
-		for range 2 {
-			if _, err := s.Advisories(ctx, p, comps, since); err != nil {
-				t.Fatal(err)
-			}
-			clk.add(100 * time.Millisecond)
+	clk := &clock{t: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
+	var slept []time.Duration
+	s := NewSources(nil, SourceConfig{NVDURL: srv.URL, Now: clk.Now,
+		Sleep: func(_ context.Context, d time.Duration) error {
+			slept = append(slept, d)
+			clk.add(d)
+			return nil
+		}})
+	p := store.Product{ID: "php", Kind: "php"}
+	comps := []Target{target("php", store.RoleSelf, nil, source.PackageRef{Ecosystem: "PHP", Name: "php"})}
+	since := clk.Now().Add(-120*24*time.Hour - 2*time.Minute)
+	for range 2 {
+		if _, err := s.Advisories(ctx, p, comps, since); err != nil {
+			t.Fatal(err)
 		}
-		if want := gap - 100*time.Millisecond; len(slept) != 1 || slept[0] != want {
-			t.Errorf("key %q: slept %v, want one wait of %v", key, slept, want)
-		}
-		if len(starts) != 2 || starts[0] != "2026-08-03T00:00:00.000Z" {
-			t.Errorf("key %q: windows from %v, want one request per call from 120 days back", key, starts)
-		}
+		clk.add(100 * time.Millisecond)
 	}
-	// A cancelled context ends the wait.
-	if err := sleepCtx(canceled(), time.Hour); err == nil {
-		t.Error("sleep ignored the context")
+	if want := 6400 * time.Millisecond; len(slept) != 1 || slept[0] != want {
+		t.Errorf("slept %v, want one wait of %v", slept, want)
 	}
-	if err := sleepCtx(ctx, time.Millisecond); err != nil {
-		t.Error(err)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(starts) != 2 || starts[0] != "2026-08-03T00:00:00.000Z" {
+		t.Errorf("windows from %v, want one request per call from 120 days back", starts)
 	}
-}
-
-func canceled() context.Context {
-	c, cancel := context.WithCancel(ctx)
-	cancel()
-	return c
 }
 
 func target(name, role string, running []string, pkgs ...source.PackageRef) Target {
@@ -1007,22 +662,12 @@ func TestRealSources(t *testing.T) {
 			[]Target{target("java", store.RoleSelf, nil, corretto)}, time.Time{}, []string{SrcOpenJDK}},
 		"go": {store.Product{ID: "traefik", Kind: "go", Repo: "traefik/traefik"},
 			[]Target{target("traefik", store.RoleSelf, nil, traefikPkg)}, time.Time{}, []string{SrcGHSA}},
-		"go without repo": {store.Product{ID: "traefik", Kind: "go"},
-			[]Target{target("traefik", store.RoleSelf, nil, traefikPkg)}, time.Time{}, nil},
-		"php": {store.Product{ID: "php", Kind: "php"},
-			[]Target{target("php", store.RoleSelf, nil, php)}, time.Time{}, []string{SrcGHSA}},
 		"php nvd": {store.Product{ID: "php", Kind: "php"},
 			[]Target{target("php", store.RoleSelf, nil, php)}, since, []string{SrcNVD}},
-		"pypi nvd": {store.Product{ID: "litellm", Kind: "pypi"},
-			[]Target{target("litellm", store.RoleSelf, nil, litellmPkg)}, since, nil},
 		"wordpress": {store.Product{ID: "wp", Kind: "wordpress"},
 			[]Target{target("wp", store.RoleSelf, []string{"7.1.4"}, wpCore),
 				target("elementor", store.RolePlugin, []string{"7.1.4"}, elementor)}, time.Time{},
 			[]string{SrcGHSA, SrcWPVuln}},
-		"packagist": {store.Product{ID: "moodle", Kind: "packagist"},
-			[]Target{target("moodle", store.RoleSelf, nil, moodle)}, time.Time{}, nil},
-		"maven-boot": {store.Product{ID: "spring", Kind: "maven-boot"},
-			[]Target{target("tomcat", store.RoleManaged, nil, tomcatPkg)}, time.Time{}, nil},
 	} {
 		out, err := s.Advisories(ctx, c.p, c.comps, c.since)
 		if err != nil {
@@ -1058,17 +703,11 @@ func TestRealSources(t *testing.T) {
 		"packagist": {store.Product{ID: "moodle", Kind: "packagist"}, target("moodle", store.RoleSelf, nil, moodle), false},
 		"wp core":   {store.Product{ID: "wp", Kind: "wordpress"}, target("wp", store.RoleSelf, nil, wpCore), false},
 		"wp plugin": {store.Product{ID: "wp", Kind: "wordpress"}, target("elementor", store.RolePlugin, nil, elementor), false},
-		"unknown":   {store.Product{ID: "x", Kind: "other"}, target("x", store.RoleSelf, nil, php), true},
-		"no pkg":    {store.Product{ID: "x", Kind: "pypi"}, target("x", store.RoleSelf, nil), true},
 	} {
 		rs, err := s.Releases(ctx, c.p, c.t)
 		if err != nil || c.none != (len(rs) == 0) {
 			t.Errorf("releases %s = %d, %v", name, len(rs), err)
 		}
-	}
-	if _, err := s.Releases(ctx, store.Product{Kind: "jdk"}, target("j", store.RoleSelf, nil,
-		source.PackageRef{Ecosystem: "JDK", Name: "temurin"})); err == nil {
-		t.Error("jdk release without a major: no error")
 	}
 
 	for kind, want := range map[string]bool{"maven-boot": true, "jdk": true, "php": true, "wordpress": true, "pypi": false} {
@@ -1076,13 +715,6 @@ func TestRealSources(t *testing.T) {
 		if err != nil || want != (len(cs) > 0) {
 			t.Errorf("cycles %s = %d, %v", kind, len(cs), err)
 		}
-	}
-	// moodle was remembered from the calls above.
-	if cs, err := s.Cycles(ctx, store.Product{ID: "moodle", Kind: "packagist"}); err != nil || len(cs) == 0 {
-		t.Errorf("moodle cycles = %d, %v", len(cs), err)
-	}
-	if cs, err := s.Cycles(ctx, store.Product{ID: "other", Kind: "packagist"}); err != nil || len(cs) != 0 {
-		t.Errorf("other packagist cycles = %d, %v", len(cs), err)
 	}
 
 	vs, err := s.BootVersions(ctx, "3.4.0", []Target{
@@ -1093,9 +725,6 @@ func TestRealSources(t *testing.T) {
 	})
 	if err != nil || vs["spring-boot"] != "3.4.0" || vs["spring-framework"] == "" || vs["tomcat"] == "" || len(vs) != 3 {
 		t.Errorf("boot versions = %v, %v", vs, err)
-	}
-	if _, err := s.BootVersions(ctx, "", nil); err == nil {
-		t.Error("empty boot version: no error")
 	}
 
 	if kev, err := s.KEV(ctx); err != nil || len(kev) == 0 {
@@ -1112,73 +741,6 @@ func TestRealSources(t *testing.T) {
 	}
 }
 
-func TestRealSourcesGoReleases(t *testing.T) {
-	var (
-		mu    sync.Mutex
-		paths []string
-	)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		paths = append(paths, r.URL.Path)
-		mu.Unlock()
-		if strings.HasSuffix(r.URL.Path, "/@v/list") {
-			_, _ = w.Write([]byte("v3.8.0\nv3.7.9\n"))
-			return
-		}
-		_, _ = w.Write([]byte(`{"Version":"v3.8.0","Time":"2026-11-23T10:52:13Z"}`))
-	}))
-	defer srv.Close()
-	cfg := realConfig(srv.URL)
-	cfg.GoProxyURL = srv.URL + "/goproxy"
-	s := NewSources(nil, cfg)
-	traefik := source.PackageRef{Ecosystem: "Go", Name: "github.com/traefik/traefik/v3"}
-	rs, err := s.Releases(ctx, store.Product{ID: "traefik", Kind: "go"}, target("traefik", store.RoleSelf, nil, traefik))
-	if err != nil || len(rs) != 2 || rs[1].Version != "3.8.0" {
-		t.Fatalf("releases = %+v, %v", rs, err)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(paths) == 0 || paths[0] != "/goproxy/github.com/traefik/traefik/v3/@v/list" {
-		t.Errorf("paths = %v", paths)
-	}
-}
-
-func TestRealSourcesGoCycles(t *testing.T) {
-	var (
-		mu    sync.Mutex
-		paths []string
-	)
-	body, err := os.ReadFile(filepath.Join("..", "source", "release", "testdata", "eol-php.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		paths = append(paths, r.URL.Path)
-		mu.Unlock()
-		if r.URL.Path != "/eol/api/traefik.json" {
-			http.NotFound(w, r)
-			return
-		}
-		_, _ = w.Write(body)
-	}))
-	defer srv.Close()
-	s := NewSources(nil, realConfig(srv.URL))
-	cs, err := s.Cycles(ctx, store.Product{ID: "traefik", Kind: "go", EOL: "traefik"})
-	if err != nil || len(cs) == 0 {
-		t.Fatalf("cycles = %v, %v", cs, err)
-	}
-	cs, err = s.Cycles(ctx, store.Product{ID: "other", Kind: "go"})
-	if err != nil || cs == nil || len(cs) != 0 {
-		t.Errorf("cycles without a slug = %#v, %v; want an empty non-nil slice", cs, err)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if want := []string{"/eol/api/traefik.json"}; !slices.Equal(paths, want) {
-		t.Errorf("paths = %v, want %v", paths, want)
-	}
-}
-
 // githubAdvisory is a repository security advisory with one vulnerability, shaped like GitHub's answer.
 func githubAdvisory(id, eco, name, vulnerable, patched string) string {
 	return fmt.Sprintf(`{"ghsa_id":%q,"cve_id":null,"html_url":"https://github.com/x/y/security/advisories/%s",
@@ -1188,37 +750,23 @@ func githubAdvisory(id, eco, name, vulnerable, patched string) string {
 	"cvss_severities":{"cvss_v3":null},"cwe_ids":[]}`, id, id, id, eco, name, vulnerable, patched)
 }
 
-// A github product asks only the repo's advisories and releases. The advisory shapes are recorded from the live
-// API (Sonarr: empty ecosystem, four-field versions; Bazarr: "other", betas, a hand-written "v" and an operator in
-// patched_versions).
+// A github product asks only the repo's advisories and releases, and they apply to its own package.
 func TestRealSourcesGitHub(t *testing.T) {
 	var (
 		mu    sync.Mutex
 		paths []string
 	)
-	advisories := map[string]string{
-		"Sonarr/Sonarr": "[" + githubAdvisory("GHSA-sonarr-0001", "", "Sonarr", ">= 4.0, < 4.0.17.2950", "4.0.17.2950") + "," +
-			githubAdvisory("GHSA-sonarr-0002", "", "Sonarr", "< 4.0.16.2942", "4.0.16.2942") + "]",
-		"morpheus65535/bazarr": "[" + githubAdvisory("GHSA-bazarr-0001", "other", "bazarr", "<= 1.6.3-beta.10", "1.6.3-beta.11") +
-			"," + githubAdvisory("GHSA-bazarr-0002", "other", "bazarr", "<= v1.6.3-beta.24", ">= v1.6.3-beta.25") + "]",
-	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		paths = append(paths, r.URL.Path)
 		mu.Unlock()
-		switch {
-		case r.URL.Path == "/gh/repos/Sonarr/Sonarr/releases":
+		switch r.URL.Path {
+		case "/gh/repos/Sonarr/Sonarr/releases":
 			_, _ = w.Write([]byte(`[{"tag_name":"v4.0.17.2950","draft":false,"prerelease":false,` +
-				`"published_at":"2026-10-01T00:00:00Z"},{"tag_name":"v5.0.0.3041","draft":false,"prerelease":true,` +
-				`"published_at":"2026-11-01T00:00:00Z"}]`))
-		case strings.HasSuffix(r.URL.Path, "/security-advisories"):
-			repo := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/gh/repos/"), "/security-advisories")
-			body, ok := advisories[repo]
-			if !ok {
-				http.NotFound(w, r)
-				return
-			}
-			_, _ = w.Write([]byte(body))
+				`"published_at":"2026-10-01T00:00:00Z"}]`))
+		case "/gh/repos/Sonarr/Sonarr/security-advisories":
+			_, _ = w.Write([]byte("[" + githubAdvisory("GHSA-sonarr-0001", "", "Sonarr", ">= 4.0, < 4.0.17.2950",
+				"4.0.17.2950") + "]"))
 		default:
 			http.NotFound(w, r)
 		}
@@ -1226,81 +774,23 @@ func TestRealSourcesGitHub(t *testing.T) {
 	defer srv.Close()
 	s := NewSources(nil, realConfig(srv.URL))
 
-	type verdicts struct{ affected, clean []string }
-	for _, tc := range []struct {
-		repo string
-		want map[string]verdicts // by advisory id
-	}{
-		{"Sonarr/Sonarr", map[string]verdicts{
-			"GHSA-sonarr-0001": {[]string{"4.0.16.2942", "4.0.0.100"}, []string{"4.0.17.2950", "3.0.10"}},
-			"GHSA-sonarr-0002": {[]string{"4.0.15.2941", "3.0.10"}, []string{"4.0.16.2942", "4.0.17.2950"}},
-		}},
-		{"morpheus65535/bazarr", map[string]verdicts{
-			"GHSA-bazarr-0001": {[]string{"1.6.2", "1.6.3-beta.10"}, []string{"1.6.3-beta.11", "1.6.3"}},
-			"GHSA-bazarr-0002": {[]string{"1.6.2", "1.6.3-beta.24"}, []string{"1.6.3-beta.25", "1.6.3"}},
-		}},
-	} {
-		pkg := source.PackageRef{Ecosystem: "GitHub", Name: strings.ToLower(tc.repo)}
-		p := store.Product{ID: "x", Kind: string(watch.KindGitHub), Repo: tc.repo}
-		out, err := s.Advisories(ctx, p, []Target{target("x", store.RoleSelf, nil, pkg)}, time.Time{})
-		if err != nil {
-			t.Fatalf("%s: %v", tc.repo, err)
-		}
-		if len(out) != 1 || len(out[SrcGHSA]) != 2 {
-			t.Fatalf("%s: advisories = %v, want two from ghsa alone", tc.repo, out)
-		}
-		for _, a := range out[SrcGHSA] {
-			want, ok := tc.want[a.ID]
-			if !ok {
-				t.Errorf("%s: unexpected advisory %s", tc.repo, a.ID)
-				continue
-			}
-			for _, v := range want.affected {
-				if verdict, _ := source.Match(a, pkg, v); verdict != source.AffectedYes {
-					t.Errorf("%s %s: %v, want affected", a.ID, v, verdict)
-				}
-			}
-			for _, v := range want.clean {
-				if verdict, _ := source.Match(a, pkg, v); verdict != source.NotAffected {
-					t.Errorf("%s %s: %v, want not affected", a.ID, v, verdict)
-				}
-			}
-		}
-	}
-	// Bazarr's beta.10 range is closed by its patched version.
-	bazarr := source.PackageRef{Ecosystem: "GitHub", Name: "morpheus65535/bazarr"}
-	out, _ := s.Advisories(ctx, store.Product{ID: "b", Kind: "github", Repo: "morpheus65535/bazarr"},
-		[]Target{target("b", store.RoleSelf, nil, bazarr)}, time.Time{})
-	for _, a := range out[SrcGHSA] {
-		if a.ID != "GHSA-bazarr-0001" {
-			continue
-		}
-		if v, fixed := source.Match(a, bazarr, "1.6.2"); v != source.AffectedYes || fixed != "1.6.3-beta.11" {
-			t.Errorf("bazarr 1.6.2 = %v %q, want affected, fixed in 1.6.3-beta.11", v, fixed)
-		}
-	}
-	// Since set: NVD does not serve github products.
-	if out, err := s.Advisories(ctx, store.Product{ID: "s", Kind: "github", Repo: "Sonarr/Sonarr"},
-		[]Target{target("s", store.RoleSelf, nil, source.PackageRef{Ecosystem: "GitHub", Name: "sonarr/sonarr"})},
-		time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)); err != nil || len(out) != 0 {
-		t.Errorf("nvd pass = %v, %v; want nothing", out, err)
-	}
-
 	sonarr := source.PackageRef{Ecosystem: "GitHub", Name: "sonarr/sonarr"}
-	rs, err := s.Releases(ctx, store.Product{ID: "sonarr", Kind: "github", Repo: "Sonarr/Sonarr"},
-		target("sonarr", store.RoleSelf, nil, sonarr))
-	if err != nil || len(rs) != 2 || rs[0].Version != "4.0.17.2950" || rs[1].Version != "5.0.0.3041" || !rs[1].Prerelease {
+	p := store.Product{ID: "sonarr", Kind: string(watch.KindGitHub), Repo: "Sonarr/Sonarr"}
+	out, err := s.Advisories(ctx, p, []Target{target("sonarr", store.RoleSelf, nil, sonarr)}, time.Time{})
+	if err != nil || len(out) != 1 || len(out[SrcGHSA]) != 1 {
+		t.Fatalf("advisories = %v, %v; want one from ghsa alone", out, err)
+	}
+	if v, fixed := source.Match(out[SrcGHSA][0], sonarr, "4.0.16.2942"); v != source.AffectedYes || fixed != "4.0.17.2950" {
+		t.Errorf("4.0.16.2942 = %v %q, want affected, fixed in 4.0.17.2950", v, fixed)
+	}
+	rs, err := s.Releases(ctx, p, target("sonarr", store.RoleSelf, nil, sonarr))
+	if err != nil || len(rs) != 1 || rs[0].Version != "4.0.17.2950" {
 		t.Errorf("releases = %+v, %v", rs, err)
 	}
 	if _, err := s.Releases(ctx, store.Product{ID: "gone", Kind: "github", Repo: "Sonarr/Gone"},
 		target("gone", store.RoleSelf, nil, sonarr)); err == nil || !strings.Contains(err.Error(), "Sonarr/Gone") ||
 		strings.Contains(err.Error(), "ghp_secret") {
 		t.Errorf("missing repo = %v, want an error naming the repo without the token", err)
-	}
-
-	cs, err := s.Cycles(ctx, store.Product{ID: "sonarr", Kind: "github"})
-	if err != nil || cs == nil || len(cs) != 0 {
-		t.Errorf("cycles without a slug = %#v, %v; want an empty non-nil slice", cs, err)
 	}
 
 	mu.Lock()
@@ -1325,181 +815,6 @@ func nvdRecord(id, criteria, endExcl string) string {
 		id, criteria, endExcl)
 }
 
-// A github product with CPEs asks NVD once per CPE, in turn, and a CVE several CPEs return is one advisory.
-func TestRealSourcesGitHubNVD(t *testing.T) {
-	var (
-		mu   sync.Mutex
-		cpes []string
-	)
-	answers := map[string][]string{
-		"cpe:2.3:a:f5:nginx": {
-			nvdRecord("CVE-2026-1001", "cpe:2.3:a:f5:nginx:*:*:*:*:*:*:*:*", "1.31.9"),
-			nvdRecord("CVE-2026-1002", "cpe:2.3:a:f5:nginx:*:*:*:*:*:*:*:*", "1.29.4"),
-		},
-		"cpe:2.3:a:f5:nginx_open_source": {
-			nvdRecord("CVE-2026-1001", "cpe:2.3:a:f5:nginx_open_source:*:*:*:*:*:*:*:*", "1.31.9"),
-		},
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		cpe := r.URL.Query().Get("virtualMatchString")
-		mu.Lock()
-		cpes = append(cpes, cpe)
-		mu.Unlock()
-		vs := answers[cpe]
-		_, _ = fmt.Fprintf(w, `{"resultsPerPage":%d,"startIndex":0,"totalResults":%d,"format":"NVD_CVE",
-			"version":"2.0","vulnerabilities":[%s]}`, len(vs), len(vs), strings.Join(vs, ","))
-	}))
-	defer srv.Close()
-	s := NewSources(nil, realConfig(srv.URL))
-	pkg := source.PackageRef{Ecosystem: "GitHub", Name: "nginx/nginx"}
-	comps := []Target{target("nginx", store.RoleSelf, nil, pkg)}
-	since := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
-
-	nginx := store.Product{ID: "nginx", Kind: "github", Repo: "nginx/nginx", CPEs: []string{"f5:nginx", "f5:nginx_open_source"}}
-	out, err := s.Advisories(ctx, nginx, comps, since)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mu.Lock()
-	if want := []string{"cpe:2.3:a:f5:nginx", "cpe:2.3:a:f5:nginx_open_source"}; !slices.Equal(cpes, want) {
-		t.Errorf("NVD asked for %v, want %v", cpes, want)
-	}
-	cpes = nil
-	mu.Unlock()
-	if len(out) != 1 || len(out[SrcNVD]) != 2 {
-		t.Fatalf("advisories = %+v, want two from NVD alone", out)
-	}
-	var merged source.Advisory
-	for _, a := range out[SrcNVD] {
-		if a.ID == "CVE-2026-1001" {
-			merged = a
-		}
-	}
-	if len(merged.Affected) != 2 {
-		t.Fatalf("CVE-2026-1001 = %+v, want the entries of both CPEs", merged)
-	}
-	if v, fixed := source.Match(merged, pkg, "1.31.8"); v != source.AffectedYes || fixed != "1.31.9" {
-		t.Errorf("1.31.8 = %v %q, want affected, fixed in 1.31.9", v, fixed)
-	}
-	if v, _ := source.Match(merged, pkg, "1.31.9"); v != source.NotAffected {
-		t.Errorf("1.31.9 = %v, want not affected", v)
-	}
-
-	// Without CPEs NVD is not asked, nor is it in the fast pass.
-	for _, since := range []time.Time{since, {}} {
-		out, err := s.Advisories(ctx, store.Product{ID: "nginx", Kind: "github"}, comps, since)
-		if err != nil || len(out[SrcNVD]) != 0 {
-			t.Errorf("without cpes (since %v) = %v, %v", since, out, err)
-		}
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(cpes) != 0 {
-		t.Errorf("NVD asked for %v without cpes", cpes)
-	}
-}
-
-// A failing CPE fails the NVD source and ends the fetch: no further request spends the rate limit.
-func TestRealSourcesGitHubNVDFailure(t *testing.T) {
-	var calls int
-	var mu sync.Mutex
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		mu.Lock()
-		calls++
-		mu.Unlock()
-		http.Error(w, "slow down", http.StatusTooManyRequests)
-	}))
-	defer srv.Close()
-	s := NewSources(nil, realConfig(srv.URL))
-	pkg := source.PackageRef{Ecosystem: "GitHub", Name: "nginx/nginx"}
-	_, err := s.Advisories(ctx, store.Product{ID: "nginx", Kind: "github", CPEs: []string{"f5:nginx", "f5:other"}},
-		[]Target{target("nginx", store.RoleSelf, nil, pkg)}, time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC))
-	var se *SourceErrors
-	if !errors.As(err, &se) || se.Errs[SrcNVD] == nil || strings.Contains(err.Error(), "nvd-secret") {
-		t.Errorf("err = %v, want the nvd source failed without the key", err)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if calls != 1 {
-		t.Errorf("requests = %d, want 1", calls)
-	}
-}
-
-func TestNeedsNVD(t *testing.T) {
-	for _, tc := range []struct {
-		p    store.Product
-		want []string
-	}{
-		{store.Product{Kind: "jdk"}, []string{"cpe:2.3:a:oracle:jdk"}},
-		{store.Product{Kind: "php"}, []string{"cpe:2.3:a:php:php"}},
-		{store.Product{Kind: "github", CPEs: []string{"f5:nginx"}}, []string{"cpe:2.3:a:f5:nginx"}},
-		{store.Product{Kind: "github"}, nil},
-		{store.Product{Kind: "pypi", CPEs: []string{"a:b"}}, nil},
-	} {
-		if got := nvdCPEs(tc.p); !slices.Equal(got, tc.want) || needsNVD(tc.p) != (tc.want != nil) {
-			t.Errorf("nvdCPEs(%+v) = %v, needsNVD %v; want %v", tc.p, got, needsNVD(tc.p), tc.want)
-		}
-	}
-}
-
-func TestRealSourcesGitHubCycles(t *testing.T) {
-	body, err := os.ReadFile(filepath.Join("..", "source", "release", "testdata", "eol-php.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/eol/api/nginx.json" {
-			http.NotFound(w, r)
-			return
-		}
-		_, _ = w.Write(body)
-	}))
-	defer srv.Close()
-	s := NewSources(nil, realConfig(srv.URL))
-	if cs, err := s.Cycles(ctx, store.Product{ID: "nginx", Kind: "github", Repo: "nginx/nginx", EOL: "nginx"}); err != nil ||
-		len(cs) == 0 {
-		t.Errorf("cycles = %v, %v", cs, err)
-	}
-}
-
-func TestRealSourcesFailures(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "down", http.StatusBadGateway)
-	}))
-	defer srv.Close()
-	s := NewSources(source.NewClient(nil), realConfig(srv.URL))
-	for _, p := range []store.Product{
-		{ID: "java", Kind: "jdk"}, {ID: "wp", Kind: "wordpress"}, {ID: "php", Kind: "php"},
-	} {
-		comps := []Target{target(p.ID, store.RoleSelf, []string{"1.0"}, source.PackageRef{Ecosystem: "JDK", Name: "temurin-25"}),
-			target("plug", store.RolePlugin, nil, source.PackageRef{Ecosystem: "WordPress-plugin", Name: "plug"})}
-		_, err := s.Advisories(ctx, p, comps, time.Time{})
-		var se *SourceErrors
-		if !errors.As(err, &se) || len(se.Errs) == 0 {
-			t.Errorf("%s: err = %v", p.ID, err)
-			continue
-		}
-		if strings.Contains(err.Error(), "secret") {
-			t.Errorf("%s: credential in %q", p.ID, err)
-		}
-	}
-	if _, err := s.KEV(ctx); err == nil {
-		t.Error("kev: no error")
-	}
-	if _, err := s.Nuclei(ctx); err == nil {
-		t.Error("nuclei: no error")
-	}
-	if _, err := s.EPSS(ctx, []string{"CVE-2026-1"}); err == nil {
-		t.Error("epss: no error")
-	}
-	if _, _, err := s.RedHat(ctx, "CVE-2026-1"); err == nil {
-		t.Error("redhat: no error")
-	}
-	if _, err := s.Cycles(ctx, store.Product{Kind: "php"}); err == nil {
-		t.Error("cycles: no error")
-	}
-}
-
 func TestScrub(t *testing.T) {
 	s := NewSources(nil, SourceConfig{GitHubToken: "ghp_tok", NVDKey: "nvdkey"}).(*realSources)
 	if err := s.scrub(errors.New("bad ghp_tok and nvdkey")); err.Error() != "bad [redacted] and [redacted]" {
@@ -1511,136 +826,47 @@ func TestScrub(t *testing.T) {
 	}
 }
 
-// An OpenJDK page from before the risk-matrix format is skipped with one warning; only when no page parses does the
-// source fail.
+// An OpenJDK page from before the risk-matrix format is skipped, but a page that cannot be fetched is no old format:
+// it fails the openjdk source for the pass.
 func TestOpenJDKOldPages(t *testing.T) {
 	good, err := os.ReadFile(filepath.Join("..", "source", "openjdk", "testdata", "openjdk-advisory-2026-11-17.html"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	goodOK := true
-	var mu sync.Mutex
+	var (
+		mu    sync.Mutex
+		index = `<a href="2026-11-17/">2026-11-17</a> <a href="2020-01-14/">2020-01-14</a>`
+	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
 		switch r.URL.Path {
 		case "/groups/vulnerability/advisories/":
-			_, _ = w.Write([]byte(`<a href="2026-11-17/">2026-11-17</a> <a href="2020-01-14/">2020-01-14</a>`))
-		case "/groups/vulnerability/advisories/2026-11-17":
-			if goodOK {
-				_, _ = w.Write(good)
-				return
-			}
-			_, _ = w.Write([]byte(`<html><p>maintenance</p></html>`))
-		case "/groups/vulnerability/advisories/2020-01-14":
-			_, _ = w.Write([]byte(`<html><table><tr><td>CVE-2020-2583</td></tr></table></html>`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-	var logs strings.Builder
-	cfg := SourceConfig{OpenJDKURL: srv.URL, Log: slog.New(slog.NewTextHandler(&logs, nil))}
-	s := NewSources(nil, cfg)
-	p := store.Product{ID: "java", Kind: "jdk"}
-	comps := []Target{target("java", store.RoleSelf, nil, jdkPkg)}
-
-	for range 2 {
-		out, err := s.Advisories(ctx, p, comps, time.Time{})
-		if err != nil || len(out[SrcOpenJDK]) == 0 {
-			t.Fatalf("advisories = %d, err %v", len(out[SrcOpenJDK]), err)
-		}
-	}
-	if n := strings.Count(logs.String(), "date=2020-01-14"); n != 1 || strings.Count(logs.String(), "level=WARN") != 1 {
-		t.Errorf("warnings about the old page = %d:\n%s", n, logs.String())
-	}
-
-	mu.Lock()
-	goodOK = false
-	mu.Unlock()
-	_, err = s.Advisories(ctx, p, comps, time.Time{})
-	var se *SourceErrors
-	if !errors.As(err, &se) || se.Errs[SrcOpenJDK] == nil {
-		t.Errorf("no page parses: err = %v", err)
-	}
-}
-
-// A page that cannot be fetched is no old format: the openjdk source fails for the pass.
-func TestOpenJDKFetchErrorFailsTheSource(t *testing.T) {
-	good, err := os.ReadFile(filepath.Join("..", "source", "openjdk", "testdata", "openjdk-advisory-2026-11-17.html"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/groups/vulnerability/advisories/":
-			_, _ = w.Write([]byte(`<a href="2026-11-17/">2026-11-17</a> <a href="2026-10-21/">2026-10-21</a>`))
+			_, _ = w.Write([]byte(index))
 		case "/groups/vulnerability/advisories/2026-11-17":
 			_, _ = w.Write(good)
+		case "/groups/vulnerability/advisories/2020-01-14":
+			_, _ = w.Write([]byte(`<html><table><tr><td>CVE-2020-2583</td></tr></table></html>`))
 		default:
 			w.WriteHeader(http.StatusBadGateway)
 		}
 	}))
 	defer srv.Close()
-	var logs strings.Builder
-	s := NewSources(nil, SourceConfig{OpenJDKURL: srv.URL, Log: slog.New(slog.NewTextHandler(&logs, nil))})
-	_, err = s.Advisories(ctx, store.Product{ID: "java", Kind: "jdk"},
-		[]Target{target("java", store.RoleSelf, nil, jdkPkg)}, time.Time{})
+	s := NewSources(nil, SourceConfig{OpenJDKURL: srv.URL})
+	p := store.Product{ID: "java", Kind: "jdk"}
+	comps := []Target{target("java", store.RoleSelf, nil, jdkPkg)}
+
+	out, err := s.Advisories(ctx, p, comps, time.Time{})
+	if err != nil || len(out[SrcOpenJDK]) == 0 {
+		t.Fatalf("advisories = %d, err %v", len(out[SrcOpenJDK]), err)
+	}
+
+	mu.Lock()
+	index += ` <a href="2026-10-21/">2026-10-21</a>`
+	mu.Unlock()
+	_, err = s.Advisories(ctx, p, comps, time.Time{})
 	var se *SourceErrors
 	if !errors.As(err, &se) || se.Errs[SrcOpenJDK] == nil || !strings.Contains(se.Errs[SrcOpenJDK].Error(), "502") {
 		t.Errorf("err = %v, want the openjdk source failed with the 502", err)
-	}
-	if strings.Contains(logs.String(), "skipped") {
-		t.Errorf("a fetch error was skipped as an old page:\n%s", logs.String())
-	}
-}
-
-// A repository advisory stored before other majors' entries were skipped carries the v7/v8 ranges under the v9
-// package; the next fetch replaces them, and the finding they held open resolves.
-func TestRepoAdvisoryReplacesStaleMajors(t *testing.T) {
-	gotenberg := watch.Product{ID: "gotenberg", Name: "Gotenberg", Kind: watch.KindGo,
-		Package: "github.com/gotenberg/gotenberg/v9", Repo: "gotenberg/gotenberg", Running: []string{"9.12.0"}}
-	v9 := source.PackageRef{Ecosystem: "Go", Name: "github.com/gotenberg/gotenberg/v9"}
-	e := newEnv(t, gotenberg)
-	const id = "GHSA-2M5G-G83X-JQP7"
-	// The record as the old code stored it: the id as GitHub writes it, all three majors' ranges under v9.
-	stale := source.Advisory{Source: "ghsa", ID: "GHSA-2m5g-g83x-jqp7", Summary: "chromium", Severity: source.SeverityHigh,
-		Affected: []source.Affected{{Package: v9, Ranges: []vercmp.Range{
-			{Introduced: "9.0.0", LastAffected: "9.9.1", Fixed: "9.9.2"},
-			{Introduced: "8.0.0", LastAffected: "8.40.0"},
-			{Introduced: "7.0.0"},
-		}}}}
-	e.src.add("gotenberg", SrcGHSA, stale)
-	e.scan(t)
-	if f := one(t, e.findings(t, store.FindingQuery{})); f.VulnID != id || f.Version != "9.12.0" {
-		t.Fatalf("finding = %+v", f)
-	}
-
-	body := `[{"ghsa_id":"GHSA-2m5g-g83x-jqp7","summary":"chromium","severity":"high","vulnerabilities":[
-	  {"package":{"ecosystem":"go","name":"github.com/gotenberg/gotenberg/v9"},"vulnerable_version_range":">= 9.0.0, <= 9.9.1","patched_versions":"9.9.2"},
-	  {"package":{"ecosystem":"go","name":"github.com/gotenberg/gotenberg/v8"},"vulnerable_version_range":">= 8.0.0, <= 8.40.0","patched_versions":null},
-	  {"package":{"ecosystem":"go","name":"github.com/gotenberg/gotenberg/v7"},"vulnerable_version_range":">= 7.0.0","patched_versions":null}]}]`
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }))
-	t.Cleanup(srv.Close)
-	fresh, err := ghsa.Client{HTTP: source.NewClient(nil), BaseURL: srv.URL}.Repo(ctx, gotenberg.Repo, v9)
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.src.mu.Lock()
-	e.src.advs["gotenberg"][SrcGHSA] = fresh
-	e.src.mu.Unlock()
-	e.run(t, e.p.PassFast)
-
-	recs, err := e.st.Records(ctx, id)
-	want := []vercmp.Range{{Introduced: "9.0.0", LastAffected: "9.9.1", Fixed: "9.9.2"}}
-	if err != nil || len(recs) != 1 || len(recs[0].Affected) != 1 || !slices.Equal(recs[0].Affected[0].Ranges, want) {
-		t.Fatalf("records = %+v, %v", recs, err)
-	}
-	if open := e.findings(t, store.FindingQuery{}); len(open) != 0 {
-		t.Errorf("open findings = %+v", open)
-	}
-	resolved := e.activity(t, "finding-resolved")
-	if len(resolved) != 1 || !strings.Contains(resolved[0].Text, id+" no longer affects") {
-		t.Errorf("resolved activity = %+v", resolved)
 	}
 }

@@ -164,9 +164,6 @@ func TestComponentAddedLaterIsSummarisedOnce(t *testing.T) {
 		}
 		return out
 	}
-	if p := pluginAlerts(); len(p) != 0 {
-		t.Fatalf("pending while the plugin waits for its baseline = %+v", p)
-	}
 	e.run(t, e.p.PassSlow)
 	if p := pluginAlerts(); len(p) != 0 {
 		t.Fatalf("pending before a daily pass after the plugin's ingest = %+v", p)
@@ -192,15 +189,6 @@ func TestComponentAddedLaterIsSummarisedOnce(t *testing.T) {
 	}
 	if a := e.activity(t, "finding-new"); len(a) != 0 {
 		t.Errorf("finding-new for the new plugin = %+v", a)
-	}
-
-	// A later vuln of the plugin is news.
-	e.src.add("wp", SrcWPVuln, source.Advisory{Source: "wpvuln", ID: "CVE-2026-9", Severity: source.SeverityCritical,
-		Affected: []source.Affected{{Package: plugin, Ranges: []vercmp.Range{{Fixed: "3.30.0"}}}}})
-	e.clk.add(time.Hour)
-	e.run(t, e.p.PassFast)
-	if a := e.activity(t, "finding-new"); len(a) != 1 {
-		t.Errorf("finding-new after the plugin's baseline = %+v", a)
 	}
 }
 

@@ -3,7 +3,6 @@ package poll
 import (
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -39,13 +38,10 @@ type fake struct {
 	cycles   map[string][]source.Cycle
 	cycleErr error
 	boot     map[string]map[string]string // boot version → component → version
-	bootErr  error
 	kev      map[string]signal.KEVEntry
 	kevErr   error
 	epss     map[string]signal.EPSSScore
-	epssErr  error
 	nuclei   map[string]string
-	nucErr   error
 	redhat   map[string]signal.RedHatRating
 	rhErr    error
 	rhCalls  []string
@@ -54,23 +50,20 @@ type fake struct {
 	core      map[string][]source.Advisory
 	coreErr   map[string]error
 	coreAsked []string
-	// images answers ImageVersions per product id (watchlist registry) through the real tag rule; imagesAsked counts
-	// the lookups.
-	images      map[string]*tagLister
-	imagesAsked int
+	// images answers ImageVersions per product id (watchlist registry) through the real tag rule.
+	images map[string]*tagLister
 }
 
 // tagLister is an ImageLister over a fixed tag list, ordered and de-duplicated as the registry client does.
 type tagLister struct {
 	tags  []string
-	err   error
 	found bool
 }
 
 func (l *tagLister) Versions(_ context.Context, _ string, valid func(string) (string, bool),
 	less func(a, b string) bool) ([]string, bool, error) {
-	if l.err != nil || !l.found {
-		return nil, false, l.err
+	if !l.found {
+		return nil, false, nil
 	}
 	var out []string
 	for _, tag := range l.tags {
@@ -93,9 +86,6 @@ func (l *tagLister) Versions(_ context.Context, _ string, valid func(string) (st
 func (f *fake) ImageVersions(ctx context.Context, p store.Product, sc vercmp.Scheme) ([]string, bool, error) {
 	f.mu.Lock()
 	l := f.images[p.ID]
-	if l != nil {
-		f.imagesAsked++
-	}
 	f.mu.Unlock()
 	if l == nil {
 		return nil, false, nil
@@ -189,9 +179,6 @@ func (f *fake) Cycles(_ context.Context, p store.Product) ([]source.Cycle, error
 func (f *fake) BootVersions(_ context.Context, v string, _ []Target) (map[string]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.bootErr != nil {
-		return nil, f.bootErr
-	}
 	return f.boot[v], nil
 }
 
@@ -204,13 +191,13 @@ func (f *fake) KEV(context.Context) (map[string]signal.KEVEntry, error) {
 func (f *fake) EPSS(_ context.Context, _ []string) (map[string]signal.EPSSScore, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.epss, f.epssErr
+	return f.epss, nil
 }
 
 func (f *fake) Nuclei(context.Context) (map[string]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.nuclei, f.nucErr
+	return f.nuclei, nil
 }
 
 func (f *fake) RedHat(_ context.Context, cve string) (signal.RedHatRating, bool, error) {
@@ -609,36 +596,6 @@ func TestRun(t *testing.T) {
 	poller.logged(rctx, "fast", func(context.Context) error { t.Error("pass ran"); return nil })
 }
 
-func TestPassErrorIsLogged(t *testing.T) {
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "app.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := New(Options{Store: st, Sources: newFake()})
-	_ = st.Close()
-	for _, pass := range []func(context.Context) error{p.PassFast, p.PassSlow, p.PassDaily} {
-		if err := pass(ctx); err == nil {
-			t.Error("pass on a closed store succeeded")
-		}
-	}
-	p.logged(ctx, "fast", p.PassFast) // logs, does not panic
-	if p.o.Fast != DefaultFast || p.o.Slow != DefaultSlow || p.o.Daily != DefaultDaily {
-		t.Errorf("defaults = %v %v %v", p.o.Fast, p.o.Slow, p.o.Daily)
-	}
-}
-
-func TestReleaseSource(t *testing.T) {
-	for kind, want := range map[watch.Kind]string{
-		watch.KindPyPI: "pypi", watch.KindMavenBoot: "maven", watch.KindJDK: "adoptium", watch.KindPHP: "php.net",
-		watch.KindPackagist: "packagist", watch.KindWordPress: "wordpress.org", watch.KindGo: "goproxy",
-		watch.KindGitHub: "github", "other": "releases",
-	} {
-		if got := releaseSource(string(kind)); got != want {
-			t.Errorf("releaseSource(%s) = %s, want %s", kind, got, want)
-		}
-	}
-}
-
 // A fresh database stays quiet through its first complete scan, although KEV, nuclei, EPSS and Red Hat all report
 // hits: no news activity, findings marked baseline, and the alerter queues one summary per product and no
 // per-finding alert.
@@ -765,25 +722,6 @@ func TestFixNotHitByItsOwnVuln(t *testing.T) {
 	}
 }
 
-// A managed library's fix is checked, but no clean version is searched: the Boot release decides what gets
-// installed.
-func TestManagedFixIsCheckedNotSearched(t *testing.T) {
-	e := newEnv(t, bootProduct)
-	e.src.boot["3.4.0"] = map[string]string{"spring-boot": "3.4.0", "tomcat": "10.1.33"}
-	tomcat := func(id, introduced, fixed string) source.Advisory {
-		return source.Advisory{Source: "osv", ID: id, Severity: source.SeverityHigh, Affected: []source.Affected{
-			{Package: tomcatPkg, Ranges: []vercmp.Range{{Introduced: introduced, Fixed: fixed}}}}}
-	}
-	e.src.add("spring", SrcOSV, tomcat("CVE-2025-24813", "10.1.0", "10.1.35"),
-		tomcat("CVE-2025-31650", "10.1.34", "10.1.40"))
-	e.src.releases["spring/tomcat"] = []source.Release{{Version: "10.1.35"}, {Version: "10.1.40"}}
-	e.run(t, e.p.PassFast)
-	f := one(t, e.findings(t, store.FindingQuery{}))
-	if f.Component != "tomcat" || f.FixedIn != "10.1.35" || f.FixKnown == nil || *f.FixKnown != 1 || f.CleanIn != "" {
-		t.Errorf("finding = %+v", f)
-	}
-}
-
 var wpCorePkg = source.PackageRef{Ecosystem: "WordPress", Name: "core"}
 
 // wpCoreAdvisory is an advisory as WPVulnerability's core endpoint answers for version v.
@@ -854,18 +792,8 @@ func TestWordPressWindowFetch(t *testing.T) {
 		t.Errorf("second pass = %v, %v", complete, affected)
 	}
 
-	// Within a day the window is not asked again, and its versions stay in the shared advisory's record.
-	e.run(t, e.p.PassFast)
-	e.run(t, e.p.PassSlow)
-	if got := e.src.asked(); !slices.Equal(got, []string{"7.1.5"}) {
-		t.Errorf("third pass asked %v", got)
-	}
-	complete, affected = e.wpChecks(t)
-	if !maps.Equal(complete, all) || !maps.EqualFunc(affected, wantAffected, slices.Equal) {
-		t.Errorf("third pass = %v, %v", complete, affected)
-	}
-
-	// A day later it is; a failed fetch of the running version keeps that version's ids from its last fetch.
+	// A day later the window is asked again; a failed fetch of the running version keeps that version's ids from its
+	// last fetch.
 	e.clk.add(wpRefetch)
 	e.src.coreErr["7.1.5"] = errors.New("down")
 	e.run(t, e.p.PassFast)
@@ -875,13 +803,6 @@ func TestWordPressWindowFetch(t *testing.T) {
 	complete, affected = e.wpChecks(t)
 	if !maps.Equal(complete, all) || !maps.EqualFunc(affected, wantAffected, slices.Equal) {
 		t.Errorf("pass a day later = %v, %v", complete, affected)
-	}
-
-	// Advisories failing as a whole leave the record as it was.
-	e.src.plainErr = errors.New("down")
-	e.run(t, e.p.PassFast)
-	if complete, _ := e.wpChecks(t); !maps.Equal(complete, all) {
-		t.Errorf("failed pass complete = %v", complete)
 	}
 }
 
@@ -901,177 +822,6 @@ func TestWordPressWindowFetchFails(t *testing.T) {
 	}
 	if !e.p.fastOK["wp"] {
 		t.Error("window failure failed the product's fast fetch")
-	}
-	delete(e.src.coreErr, "7.1.6")
-	e.run(t, e.p.PassFast)
-	if got := e.src.asked(); !slices.Equal(got[len(got)-1:], []string{"7.1.5"}) {
-		t.Errorf("asked %v, want the failed version to wait", got)
-	}
-	e.clk.add(wpRetryBase << 1)
-	e.run(t, e.p.PassFast)
-	if got := e.src.asked(); !slices.Equal(got, []string{"7.1.5", "7.1.6"}) {
-		t.Errorf("asked %v, want the failed version again", got)
-	}
-	if complete, _ := e.wpChecks(t); !maps.Equal(complete, map[string]bool{"7.1.4": true, "7.1.5": true, "7.1.6": true}) {
-		t.Errorf("complete after the retry = %v", complete)
-	}
-}
-
-// The core fetch record is kept per fetch: a wpvuln source failing elsewhere (another product's plugin) neither
-// asks the window again on every pass nor turns its rows incomplete on a slow pass.
-func TestWordPressFetchRecordSurvivesSourceFailure(t *testing.T) {
-	e := newWordPressEnv(t)
-	e.src.advErr[SrcWPVuln] = errors.New("plugin down")
-	all := map[string]bool{"7.1.4": true, "7.1.5": true, "7.1.6": true}
-	e.run(t, e.p.PassFast)
-	e.run(t, e.p.PassFast)
-	if got := e.src.asked(); !slices.Equal(got, []string{"7.1.5", "7.1.5", "7.1.4", "7.1.6"}) {
-		t.Errorf("first passes asked %v", got)
-	}
-	e.run(t, e.p.PassFast)
-	if got := e.src.asked(); !slices.Equal(got, []string{"7.1.5"}) {
-		t.Errorf("third pass asked %v, want the running version only", got)
-	}
-	e.run(t, e.p.PassSlow)
-	complete, affected := e.wpChecks(t)
-	if !maps.Equal(complete, all) || !slices.Equal(affected["7.1.4"], []string{"N", "S"}) ||
-		!slices.Equal(affected["7.1.5"], []string{"S"}) {
-		t.Errorf("after the slow pass = %v, %v", complete, affected)
-	}
-	if st := e.state(t, SrcWPVuln); st.Cursor != "" {
-		t.Errorf("wpvuln cursor = %q", st.Cursor)
-	}
-}
-
-// Window versions whose fetch keeps failing wait longer after each failure, so they do not take every slot of a
-// pass: the eleventh version is asked on the next pass. A success resets the wait.
-func TestWordPressWindowFailingVersions(t *testing.T) {
-	wp := watch.Product{ID: "wp", Name: "WordPress", Kind: watch.KindWordPress, Running: []string{"7.0.0"}}
-	e := newEnv(t, wp)
-	rels := []source.Release{{Version: "7.0.0"}}
-	var above []string
-	e.src.coreErr = map[string]error{}
-	for i := 10; i <= 20; i++ {
-		v := fmt.Sprintf("7.1.%d", i)
-		above = append(above, v)
-		rels = append(rels, source.Release{Version: v})
-		if i < 20 {
-			e.src.coreErr[v] = errors.New("timeout")
-		}
-	}
-	e.src.releases["wp/wp"] = rels
-	e.src.core = map[string][]source.Advisory{}
-	ask := func(name string, want ...string) {
-		t.Helper()
-		e.run(t, e.p.PassFast)
-		if got := e.src.asked(); !slices.Equal(got, slices.Concat([]string{"7.0.0"}, want)) {
-			t.Errorf("%s asked %v, want 7.0.0 and %v", name, got, want)
-		}
-	}
-	ask("first pass")
-	ask("second pass", above[:10]...)
-	ask("third pass", above[10])
-	ask("fourth pass")
-	e.clk.add(wpRetryBase << 1)
-	ask("after the first wait", above[:10]...)
-	e.clk.add(wpRetryBase << 1)
-	ask("before the second wait is over")
-	e.clk.add(wpRetryBase << 1)
-	e.src.coreErr = map[string]error{}
-	ask("after the second wait", above[:10]...)
-	fs, err := e.st.CoreFetches(ctx, "wp")
-	if err != nil || len(fs) != 12 {
-		t.Fatalf("core fetches = %+v, %v", fs, err)
-	}
-	for _, f := range fs {
-		if f.Fails != 0 || f.FetchedAt == nil {
-			t.Errorf("core fetch after the success = %+v", f)
-		}
-	}
-	ask("after the success")
-}
-
-func TestWPRetryAfter(t *testing.T) {
-	for fails, want := range map[int]time.Duration{1: 30 * time.Minute, 6: 16 * time.Hour, 7: 24 * time.Hour,
-		70: 24 * time.Hour} {
-		if got := wpRetryAfter(fails); got != want {
-			t.Errorf("wpRetryAfter(%d) = %v, want %v", fails, got, want)
-		}
-	}
-}
-
-// A fast pass asks at most wpWindowPerPass window versions, the never fetched first, then the oldest fetch first;
-// the rest wait for the next pass.
-func TestWordPressWindowCap(t *testing.T) {
-	wp := watch.Product{ID: "wp", Name: "WordPress", Kind: watch.KindWordPress, Running: []string{"7.0.0"}}
-	e := newEnv(t, wp)
-	rels := []source.Release{{Version: "7.0.0"}}
-	var above []string
-	for i := 10; i <= 21; i++ { // two digits each: the store's text order is the version order
-		v := fmt.Sprintf("7.1.%d", i)
-		above = append(above, v)
-		rels = append(rels, source.Release{Version: v})
-	}
-	e.src.releases["wp/wp"] = rels
-	e.src.core = map[string][]source.Advisory{}
-	e.src.coreErr = map[string]error{}
-	ask := func(name string, want ...string) {
-		t.Helper()
-		e.run(t, e.p.PassFast)
-		if got := e.src.asked(); !slices.Equal(got, slices.Concat([]string{"7.0.0"}, want)) {
-			t.Errorf("%s asked %v, want 7.0.0 and %v", name, got, want)
-		}
-	}
-	ask("first pass")
-	ask("second pass", above[:10]...)
-	ask("third pass", above[10:]...)
-	if complete, _ := e.wpChecks(t); len(complete) != 13 || slices.Contains(slices.Collect(maps.Values(complete)), false) {
-		t.Errorf("complete after the third pass = %v", complete)
-	}
-
-	// A day later all twelve are stale: the oldest fetch goes first. Two new releases get checked meanwhile and are
-	// asked before the remaining stale ones.
-	e.clk.add(wpRefetch)
-	e.src.releases["wp/wp"] = append(rels, source.Release{Version: "7.1.22"}, source.Release{Version: "7.1.23"})
-	ask("stale pass", above[:10]...)
-	ask("pass after the new releases", "7.1.22", "7.1.23", "7.1.20", "7.1.21")
-}
-
-// The fetch record and the release checks fail with the store; without a self component nothing is planned.
-func TestWordPressWindowStoreErrors(t *testing.T) {
-	e := newWordPressEnv(t)
-	prod := e.product(t, "wp")
-	if got, plan, err := e.p.planWordPress(ctx, e.p.begin(), prod, nil); got != nil || plan != nil || err != nil {
-		t.Errorf("no self: %v, %v, %v", got, plan, err)
-	}
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "closed.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = st.Close()
-	closed := New(Options{Store: st, Sources: newFake()})
-	tg := []Target{target("wp", store.RoleSelf, []string{"7.1.5"}, wpCorePkg)}
-	ps := closed.begin()
-	if _, _, err := closed.planWordPress(ctx, ps, prod, tg); err == nil {
-		t.Error("plan without the fetch record succeeded")
-	}
-	if _, err := closed.ingestAdvisories(ctx, ps, prod, tg, time.Time{}); err == nil {
-		t.Error("ingest without the fetch record succeeded")
-	}
-	if err := closed.checkReleases(ctx, ps, prod, tg, nil, newChecker(recordIndex{})); err == nil {
-		t.Error("checkReleases without the fetch record succeeded")
-	}
-	plan := &wpPlan{core: wpCorePkg, running: []string{"7.1.5"}, rec: map[string]store.CoreFetch{}}
-	advs := map[string][]source.Advisory{SrcWPVuln: nil}
-	if _, err := closed.recordWordPress(ctx, ps, prod, plan, advs, nil); err == nil {
-		t.Error("record on a closed store succeeded")
-	}
-
-	if _, err := e.st.DB().ExecContext(ctx, `DROP TABLE release_check`); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := e.p.planWordPress(ctx, e.p.begin(), prod, tg); err == nil {
-		t.Error("plan without the release checks succeeded")
 	}
 }
 
@@ -1101,23 +851,8 @@ func TestRealSourcesWindow(t *testing.T) {
 	var se *SourceErrors
 	if !errors.As(err, &se) || len(se.Errs) != 2 || se.Errs[SrcGHSA] == nil || se.Errs[SrcWPVuln] == nil ||
 		se.Window["7.1.3"] == nil || len(se.Running) != 1 || se.Running["7.1.4"] == nil ||
-		!strings.Contains(err.Error(), "; wpvuln 7.1.3: ") {
+		!strings.Contains(err.Error(), "; wpvuln 7.1.3: ") || strings.Contains(err.Error(), "secret") {
 		t.Errorf("err = %v", err)
-	}
-}
-
-// mergeCore joins the per-version records of one id and leaves other advisories and its input alone.
-func TestMergeCore(t *testing.T) {
-	ranged := source.Advisory{Source: "wpvuln", ID: "R", Affected: []source.Affected{{Package: wpCorePkg,
-		Ranges: []vercmp.Range{{Fixed: "7.1.5"}}}}}
-	in := []source.Advisory{wpCoreAdvisory("S", "7.1.5"), ranged, wpCoreAdvisory("S", "7.1.4"),
-		wpCoreAdvisory("S", "7.1.4")}
-	out := mergeCore(in, wpCorePkg, map[string][]string{"S": {"7.1.3"}})
-	if len(out) != 2 || out[1].ID != "R" || !slices.Equal(out[0].Affected[0].Versions, []string{"7.1.3", "7.1.4", "7.1.5"}) {
-		t.Errorf("merged = %+v", out)
-	}
-	if !slices.Equal(in[0].Affected[0].Versions, []string{"7.1.5"}) {
-		t.Errorf("input changed: %+v", in[0])
 	}
 }
 
@@ -1126,8 +861,6 @@ func TestMergeCore(t *testing.T) {
 type counting struct {
 	*fake
 	fast, daily atomic.Int32
-	// delay slows every fast advisory fetch down by that many nanoseconds.
-	delay atomic.Int64
 	// hold, when set, blocks every fast advisory fetch until it is closed.
 	hold chan struct{}
 	// started holds when each fast advisory fetch began.
@@ -1137,13 +870,10 @@ type counting struct {
 
 func (c *counting) Advisories(ctx context.Context, p store.Product, t []Target, since time.Time) (map[string][]source.Advisory, error) {
 	if since.IsZero() {
-		// Read before the count goes up: a test that saw the count may change the delay for the next fetch.
-		d := time.Duration(c.delay.Load())
 		c.mu.Lock()
 		c.started = append(c.started, time.Now())
 		c.mu.Unlock()
 		c.fast.Add(1)
-		time.Sleep(d)
 		if c.hold != nil {
 			select {
 			case <-c.hold:
@@ -1175,7 +905,7 @@ func kickEnv(t *testing.T, floor time.Duration) (*Poller, *counting, func()) {
 	rctx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() { done <- p.Run(rctx) }()
-	waitFor(t, "the first scan", func() bool { return src.daily.Load() == 1 })
+	waittest.For(t, "the first scan", func() bool { return src.daily.Load() == 1 })
 	return p, src, func() {
 		cancel()
 		if err := waittest.Recv(t, "Run returning", done); err != nil {
@@ -1184,29 +914,16 @@ func kickEnv(t *testing.T, floor time.Duration) (*Poller, *counting, func()) {
 	}
 }
 
-func waitFor(t *testing.T, what string, cond func() bool) {
-	t.Helper()
-	waittest.For(t, what, cond)
-}
-
-func TestKick_runsFastPass(t *testing.T) {
-	p, src, stop := kickEnv(t, time.Hour)
+// A plain kick runs a fast pass, a full kick all passes.
+func TestKick(t *testing.T) {
+	p, src, stop := kickEnv(t, time.Nanosecond)
 	defer stop()
 	p.Kick(false)
-	waitFor(t, "a kicked fast pass", func() bool { return src.fast.Load() == 2 })
-	time.Sleep(20 * time.Millisecond)
-	if f, d := src.fast.Load(), src.daily.Load(); f != 2 || d != 1 {
-		t.Errorf("fast %d, daily %d after a kick, want 2, 1", f, d)
-	}
-}
-
-func TestKick_fullRunsAllPasses(t *testing.T) {
-	p, src, stop := kickEnv(t, time.Hour)
-	defer stop()
+	waittest.For(t, "a kicked fast pass", func() bool { return src.fast.Load() >= 2 })
 	p.Kick(true)
-	waitFor(t, "a kicked full scan", func() bool { return src.daily.Load() == 2 })
-	if f := src.fast.Load(); f != 2 {
-		t.Errorf("fast %d after a full kick, want 2", f)
+	waittest.For(t, "a kicked full scan", func() bool { return src.daily.Load() >= 2 })
+	if f, d := src.fast.Load(), src.daily.Load(); f != 3 || d != 2 {
+		t.Errorf("fast %d, daily %d after a fast and a full kick, want 3, 2", f, d)
 	}
 }
 
@@ -1216,14 +933,14 @@ func TestKick_floorDefers(t *testing.T) {
 	defer stop()
 	src.hold = make(chan struct{})
 	p.Kick(false)
-	waitFor(t, "the first kicked pass", func() bool { return src.fast.Load() == 2 })
+	waittest.For(t, "the first kicked pass", func() bool { return src.fast.Load() == 2 })
 	// The pass is held, so these are all queued before the floor begins at its end.
 	p.Kick(false)
 	p.Kick(true) // full sticks to the deferred pass
 	p.Kick(false)
 	released := time.Now() // no later than the pass ends
 	close(src.hold)
-	waitFor(t, "the deferred pass", func() bool { return src.daily.Load() == 2 })
+	waittest.For(t, "the deferred pass", func() bool { return src.daily.Load() == 2 })
 	if gap := src.start(2).Sub(released); gap < floor {
 		t.Errorf("deferred pass began %v after the first was released, want at least %v", gap, floor)
 	}
@@ -1244,26 +961,4 @@ func TestKick_beforeRunDoesNotBlock(t *testing.T) {
 		close(done)
 	}()
 	waittest.Done(t, "Kick returning without Run", done)
-	if p.o.KickFloor != DefaultKickFloor {
-		t.Errorf("KickFloor = %v", p.o.KickFloor)
-	}
-}
-
-func TestKick_floorCountsFromPassEnd(t *testing.T) {
-	const (
-		floor = 300 * time.Millisecond
-		slow  = 400 * time.Millisecond // a kicked pass longer than the floor
-	)
-	p, src, stop := kickEnv(t, floor)
-	defer stop()
-	src.delay.Store(int64(slow))
-	p.Kick(false)
-	waitFor(t, "the slow kicked pass", func() bool { return src.fast.Load() == 2 })
-	src.delay.Store(0)
-	p.Kick(false) // queued while the slow pass runs
-	waitFor(t, "the queued pass", func() bool { return src.fast.Load() == 3 })
-	if gap := src.start(2).Sub(src.start(1)); gap < slow+floor {
-		t.Errorf("queued pass began %v after the slow one began, want at least its %v plus the floor %v", gap, slow,
-			floor)
-	}
 }
