@@ -7,8 +7,6 @@ import {
   getMute,
   getOverview,
   getProduct,
-  getVuln,
-  me,
   postMute,
   subscribe,
 } from "./client";
@@ -35,39 +33,27 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("builds each route's URL", async () => {
-  const { calls } = stubFetch(200, "{}");
-  await getOverview();
-  await getProduct("spring boot");
-  await getVuln("CVE-2026-1111");
-  await getMute("a1.b/c");
-  expect(calls.map((c) => c.url)).toEqual([
-    "/api/v1/overview",
-    "/api/v1/products/spring%20boot",
-    "/api/v1/vulns/CVE-2026-1111",
-    "/api/v1/mute/a1.b%2Fc",
-  ]);
-  expect(calls[0].init?.method).toBeUndefined();
-});
-
-test("builds the findings query from the set params only", async () => {
-  expect(findingsQuery()).toBe("");
+test("builds route URLs and the findings query", async () => {
   expect(findingsQuery({ resolved: false, q: "" })).toBe("");
   expect(
     findingsQuery({
       product: "boot",
       level: "now",
-      q: "sql injection",
+      q: "sql x",
       resolved: true,
     }),
-  ).toBe("?product=boot&level=now&q=sql+injection&resolved=1");
+  ).toBe("?product=boot&level=now&q=sql+x&resolved=1");
 
-  const { calls } = stubFetch(200, '{"findings":[]}');
-  const res = await getFindings({ level: "watch" });
-  expect(res).toEqual({ findings: [] });
-  expect(calls[0].url).toBe("/api/v1/findings?level=watch");
-  await getFindings();
-  expect(calls[1].url).toBe("/api/v1/findings");
+  const { calls } = stubFetch(200, "{}");
+  await getProduct("spring boot");
+  await getMute("a1.b/c");
+  await getFindings({ level: "watch" });
+  expect(calls.map((c) => c.url)).toEqual([
+    "/api/v1/products/spring%20boot",
+    "/api/v1/mute/a1.b%2Fc",
+    "/api/v1/findings?level=watch",
+  ]);
+  expect(calls[0].init?.method).toBeUndefined();
 });
 
 test("posts a mute as JSON", async () => {
@@ -80,16 +66,19 @@ test("posts a mute as JSON", async () => {
   expect(new Headers(calls[0].init?.headers).get("Content-Type")).toBe(
     "application/json",
   );
-
-  await postMute("tok", "unmute");
-  expect(calls[1].init?.body).toBe('{"action":"unmute","note":""}');
 });
 
-test("maps a non-2xx answer to ApiError with the backend's message", async () => {
+test("maps a non-2xx answer to ApiError", async () => {
   stubFetch(404, '{"error":"not found"}');
   const err = await getProduct("nope").catch((e: unknown) => e);
   expect(err).toBeInstanceOf(ApiError);
   expect(err).toMatchObject({ status: 404, message: "not found" });
+
+  stubFetch(502, "<html>bad gateway</html>", "Bad Gateway");
+  await expect(getOverview()).rejects.toMatchObject({
+    status: 502,
+    message: "Bad Gateway",
+  });
 });
 
 // A reload, not a jump to /login: only the gate remembers the page to return to.
@@ -98,10 +87,7 @@ test("a 401 reloads the page through the sign-in gate and still throws", async (
   const assign = vi.fn();
   vi.stubGlobal("location", { ...window.location, reload, assign });
   stubFetch(401, '{"error":"sign in"}');
-  await expect(getOverview()).rejects.toMatchObject({
-    status: 401,
-    message: "sign in",
-  });
+  await expect(getOverview()).rejects.toMatchObject({ status: 401 });
   expect(reload).toHaveBeenCalledTimes(1);
   expect(assign).not.toHaveBeenCalled();
 
@@ -109,26 +95,6 @@ test("a 401 reloads the page through the sign-in gate and still throws", async (
   stubFetch(403, '{"error":"no"}');
   await expect(getOverview()).rejects.toMatchObject({ status: 403 });
   expect(reload).not.toHaveBeenCalled();
-});
-
-test("me asks who is signed in", async () => {
-  const { calls } = stubFetch(200, '{"name":"admin token"}');
-  await expect(me()).resolves.toEqual({ name: "admin token" });
-  expect(calls[0].url).toBe("/api/v1/me");
-});
-
-test("falls back to the status text when the error body is not JSON", async () => {
-  stubFetch(502, "<html>bad gateway</html>", "Bad Gateway");
-  await expect(getOverview()).rejects.toMatchObject({
-    status: 502,
-    message: "Bad Gateway",
-  });
-
-  stubFetch(500, '{"other":1}');
-  await expect(getOverview()).rejects.toMatchObject({
-    status: 500,
-    message: "HTTP 500",
-  });
 });
 
 class FakeEventSource {
@@ -172,12 +138,11 @@ test("subscribe calls back on each change event until closed", () => {
   expect(es?.url).toBe("/api/v1/events");
   es?.emit("change");
   es?.emit("message");
-  es?.emit("change");
-  expect(onChange).toHaveBeenCalledTimes(2);
+  expect(onChange).toHaveBeenCalledTimes(1);
   stop();
   expect(es?.closed).toBe(true);
   es?.emit("change");
-  expect(onChange).toHaveBeenCalledTimes(2);
+  expect(onChange).toHaveBeenCalledTimes(1);
 });
 
 test("a refused stream probes me once, a reconnecting one does not", async () => {

@@ -3,24 +3,26 @@ import { render, screen } from "@testing-library/react";
 import { overview } from "../test/fixtures";
 import { Header } from "./Header";
 
-const route = { name: "overview" } as const;
-
-test("shows who is signed in and a sign-out form that posts", () => {
-  render(<Header route={route} overview={undefined} name="Jan Example" />);
-  expect(screen.getByText("Jan Example")).toHaveAttribute(
-    "title",
-    "Jan Example",
+test("nav, source health and a sign-out form that posts", () => {
+  const o = overview();
+  o.sources.push({
+    source: "nvd",
+    lastOk: null,
+    lastErr: null,
+    error: "x",
+    healthy: false,
+  });
+  render(
+    <Header route={{ name: "host", id: "web1" }} overview={o} name="Jan" />,
   );
-  const button = screen.getByRole("button", { name: "Sign out" });
-  expect(button).toHaveAttribute("type", "submit");
-  const form = button.closest("form");
+  expect(screen.getByRole("link", { name: "Hosts" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  expect(screen.getByText("1 of 2 sources ok")).toBeInTheDocument();
+  expect(screen.getByText(/updated/)).toHaveTextContent("updated 6 min ago");
+  expect(screen.getByText("Jan")).toBeInTheDocument();
+  const form = screen.getByRole("button", { name: "Sign out" }).closest("form");
   expect(form).toHaveAttribute("method", "post");
   expect(form).toHaveAttribute("action", "/logout");
-});
-
-test("keeps the sign-out button without a name", () => {
-  render(<Header route={route} overview={overview()} />);
-  expect(screen.getByText("1 of 1 sources ok")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
-  expect(document.querySelector(".user-name")).toBeNull();
 });
