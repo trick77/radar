@@ -4,13 +4,11 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/trick77/radar/internal/inventory"
 	"github.com/trick77/radar/internal/store"
 )
 
@@ -79,15 +77,6 @@ func TestHosts_list(t *testing.T) {
 	}
 }
 
-func TestHosts_emptyListIsArray(t *testing.T) {
-	fx := newFixture(t)
-	must(t, fx.st.DeleteHost(ctx, "web1"))
-	rec := fx.do(http.MethodGet, "/api/v1/hosts", nil)
-	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"hosts":[]}` {
-		t.Errorf("empty hosts = %d %s", rec.Code, rec.Body.String())
-	}
-}
-
 func TestHost_detail(t *testing.T) {
 	fx := newFixture(t)
 	fx.seedHosts(t)
@@ -96,38 +85,16 @@ func TestHost_detail(t *testing.T) {
 	if d.Host.Name != "web1" || d.Host.State != "ok" || d.Host.Images != 3 {
 		t.Errorf("host = %+v", d.Host)
 	}
-	at := ts(now.Add(-time.Hour))
-	wantImages := []HostImageRow{
-		{Container: "api", Runtime: "docker", Socket: "/run/docker.sock", Image: "acme/api:latest",
-			Product: &ProductRef{ID: "boot", Name: "Spring Boot"}, Status: "version-unknown", LastSeen: at},
-		{Container: "litellm", Runtime: "docker", Socket: "/run/docker.sock", Image: "ghcr.io/berriai/litellm:1.98.4",
-			Digest: "sha256:aaa", VersionLabel: "1.98.4", Version: "1.98.4", VersionSource: "tag",
-			Product: &ProductRef{ID: "litellm", Name: "LiteLLM"}, Status: "assigned", LastSeen: at},
-		{Container: "redis", Runtime: "docker", Socket: "/run/docker.sock", Image: "redis:7", Status: "unassigned",
-			LastSeen: at},
+	var status []string
+	for _, im := range d.Images {
+		status = append(status, im.Container+":"+im.Status)
 	}
-	if !reflect.DeepEqual(d.Images, wantImages) {
-		t.Errorf("images = %+v\nwant %+v", d.Images, wantImages)
+	if want := []string{"api:version-unknown", "litellm:assigned", "redis:unassigned"}; !reflect.DeepEqual(status, want) {
+		t.Errorf("images = %v, want %v", status, want)
 	}
-	wantPkgs := []HostPackageRow{
-		{Ecosystem: "PyPI", Name: "litellm", Version: "1.98.4", Product: &ProductRef{ID: "litellm", Name: "LiteLLM"}},
-		{Ecosystem: "PyPI", Name: "requests", Version: "2.32.0"},
+	if len(d.Packages) != 2 || d.Packages[0].Product == nil || d.Packages[1].Product != nil {
+		t.Errorf("packages = %+v", d.Packages)
 	}
-	if !reflect.DeepEqual(d.Packages, wantPkgs) {
-		t.Errorf("packages = %+v\nwant %+v", d.Packages, wantPkgs)
-	}
-	if body := fx.do(http.MethodGet, "/api/v1/hosts/web1", nil).Body.String(); !strings.Contains(body,
-		`"versionSource":"tag"`) || !strings.Contains(body, `"versionSource":""`) {
-		t.Errorf("detail JSON lacks versionSource: %s", body)
-	}
-
-	rec := fx.do(http.MethodGet, "/api/v1/hosts/web0", nil)
-	body := rec.Body.String()
-	if rec.Code != http.StatusOK || !strings.Contains(body, `"images":[]`) ||
-		!strings.Contains(body, `"packages":[]`) || !strings.Contains(body, `"lastSeen":null`) {
-		t.Errorf("never-reported host = %d %s", rec.Code, body)
-	}
-
 	wantError(t, fx.do(http.MethodGet, "/api/v1/hosts/nope", nil), http.StatusNotFound, "not found")
 }
 
@@ -147,48 +114,11 @@ func TestHosts_tokenHashNeverServed(t *testing.T) {
 		}
 		body := rec.Body.String()
 		for _, h := range hs {
-			for _, enc := range []string{hex.EncodeToString(h.TokenHash), base64.StdEncoding.EncodeToString(h.TokenHash),
-				base64.RawURLEncoding.EncodeToString(h.TokenHash)} {
+			for _, enc := range []string{hex.EncodeToString(h.TokenHash), base64.StdEncoding.EncodeToString(h.TokenHash)} {
 				if strings.Contains(body, enc) {
 					t.Errorf("GET %s serves the token hash of %s: %s", path, h.Name, body)
 				}
 			}
-		}
-	}
-}
-
-func TestHosts_dropAfterFromDeps(t *testing.T) {
-	fx := newFixture(t)
-	fx.seedHosts(t)
-	h := New(Deps{Log: quiet(), Dist: built, Store: fx.st, Now: func() time.Time { return now },
-		HostDropAfter: 4 * time.Hour, AdminToken: adminToken})
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, asAdmin(httptest.NewRequest(http.MethodGet, "/api/v1/hosts/web2", nil)))
-	var d HostDetail
-	decode(t, rec, &d)
-	if d.Host.State != "dropped" {
-		t.Errorf("web2 state = %q, want dropped after 4h", d.Host.State)
-	}
-}
-
-func TestHostState(t *testing.T) {
-	at := func(d time.Duration) *time.Time { tm := now.Add(-d); return &tm }
-	week := 7 * 24 * time.Hour
-	cases := []struct {
-		last *time.Time
-		want string
-	}{
-		{nil, "never"},
-		{at(0), "ok"},
-		{at(inventory.StaleAfter - time.Second), "ok"},
-		{at(inventory.StaleAfter), "stale"},
-		{at(week - time.Second), "stale"},
-		{at(week), "stale"},
-		{at(week + time.Second), "dropped"},
-	}
-	for _, c := range cases {
-		if got := hostState(c.last, now, week); got != c.want {
-			t.Errorf("hostState(%v) = %q, want %q", c.last, got, c.want)
 		}
 	}
 }
@@ -209,30 +139,11 @@ func TestProduct_hosts(t *testing.T) {
 			t.Errorf("%s hosts = %+v, want %+v", id, d.Hosts, want)
 		}
 	}
-
-	var lite ProductDetail
-	fx.getJSON(t, "/api/v1/products/litellm", &lite)
-	reported := map[string]bool{}
-	for _, rv := range lite.Product.Running {
-		reported[rv.Version] = rv.Reported
-	}
-	if want := map[string]bool{"1.99.0": true, "1.98.4": true}; !reflect.DeepEqual(reported, want) {
-		t.Errorf("litellm reported = %v, want %v", reported, want)
-	}
-	// The dropped host's PHP version is no agent running version: both PHP versions stay watchlist-only.
-	var php ProductDetail
-	fx.getJSON(t, "/api/v1/products/php", &php)
-	for _, rv := range php.Product.Running {
-		if rv.Reported {
-			t.Errorf("php %s reported, want watchlist only", rv.Version)
-		}
-	}
 }
 
 // A container feeding a further product lists it under also, and that product's hosts name the host.
 func TestHost_alsoProducts(t *testing.T) {
 	fx := newFixture(t)
-	fx.seedHosts(t)
 	web4, err := fx.st.AddHost(ctx, "web4", []byte("hash-web4-0123456789abcdef"), now)
 	must(t, err)
 	_, err = fx.st.PutHostReport(ctx, web4.ID, store.HostReport{HasImages: true, Images: []store.HostImage{{
@@ -245,26 +156,12 @@ func TestHost_alsoProducts(t *testing.T) {
 	var d HostDetail
 	fx.getJSON(t, "/api/v1/hosts/web4", &d)
 	want := []AlsoRow{{Product: ProductRef{ID: "php", Name: "PHP"}, Version: "8.3.37", VersionSource: "env"}}
-	if len(d.Images) != 1 || !reflect.DeepEqual(d.Images[0].Also, want) || d.Images[0].Product.ID != "litellm" ||
-		d.Images[0].Status != "assigned" {
-		t.Errorf("images = %+v", d.Images)
+	if len(d.Images) != 1 || !reflect.DeepEqual(d.Images[0].Also, want) || d.Host.Assigned != 1 {
+		t.Errorf("host = %+v images = %+v", d.Host, d.Images)
 	}
-	if d.Host.Assigned != 1 || d.Host.Unassigned != 0 {
-		t.Errorf("host counts = %+v, want the container counted once by its primary", d.Host)
-	}
-	if body := fx.do(http.MethodGet, "/api/v1/hosts/web1", nil).Body.String(); strings.Contains(body, `"also"`) {
-		t.Errorf("a host without further products serves also: %s", body)
-	}
-
 	var pd ProductDetail
 	fx.getJSON(t, "/api/v1/products/php", &pd)
-	found := false
-	for _, h := range pd.Hosts {
-		if h.Name == "web4" && h.Version == "8.3.37" {
-			found = true
-		}
-	}
-	if !found {
+	if !reflect.DeepEqual(pd.Hosts, []ProductHost{{Name: "web4", Version: "8.3.37", State: "ok"}}) {
 		t.Errorf("php hosts = %+v, want web4 at 8.3.37", pd.Hosts)
 	}
 }

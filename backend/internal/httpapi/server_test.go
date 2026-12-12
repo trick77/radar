@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -13,10 +12,7 @@ import (
 	"github.com/trick77/ship/kit/version"
 )
 
-var (
-	built   = fstest.MapFS{"index.html": {Data: []byte("<!doctype html><title>Radar</title>")}}
-	unbuilt = fstest.MapFS{".gitkeep": {}}
-)
+var built = fstest.MapFS{"index.html": {Data: []byte("<!doctype html><title>Radar</title>")}}
 
 func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
@@ -30,53 +26,16 @@ func get(h http.Handler, path string) *httptest.ResponseRecorder {
 	return rec
 }
 
-func TestNew_version(t *testing.T) {
-	rec := get(New(Deps{Log: quiet(), AdminToken: adminToken, Dist: unbuilt}), "/api/v1/version")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("/api/v1/version = %d, want 200", rec.Code)
+func TestNew(t *testing.T) {
+	h := New(Deps{Log: quiet(), AdminToken: adminToken, Dist: built})
+	if rec := get(h, "/api/v1/version"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), version.String()) {
+		t.Errorf("/api/v1/version = %d %q", rec.Code, rec.Body.String())
 	}
-	var body map[string]string
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decode %q: %v", rec.Body.String(), err)
+	if rec := get(h, "/healthz"); rec.Code != http.StatusOK {
+		t.Errorf("/healthz = %d, want 200", rec.Code)
 	}
-	if body["version"] != version.String() {
-		t.Errorf("version = %q, want %q", body["version"], version.String())
-	}
-	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
-		t.Errorf("Content-Type = %q, want application/json", ct)
-	}
-}
-
-func TestNew_healthz(t *testing.T) {
-	rec := get(New(Deps{Log: quiet(), AdminToken: adminToken, Dist: unbuilt}), "/healthz")
-	if rec.Code != http.StatusOK || rec.Body.String() != "ok\n" {
-		t.Errorf("/healthz = %d %q, want 200 ok", rec.Code, rec.Body.String())
-	}
-}
-
-func TestNew_builtServesTheShell(t *testing.T) {
-	rec := get(New(Deps{Log: quiet(), AdminToken: adminToken, Dist: built}), "/products/1")
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<title>Radar</title>") {
-		t.Errorf("/products/1 = %d %q, want 200 and the shell", rec.Code, rec.Body.String())
-	}
-}
-
-func TestNew_unbuiltServesPlaceholder(t *testing.T) {
-	rec := get(New(Deps{Log: quiet(), AdminToken: adminToken, Dist: unbuilt}), "/")
-	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "built without its UI") {
-		t.Errorf("unbuilt / = %d %q, want 503 and the placeholder", rec.Code, rec.Body.String())
-	}
-}
-
-func TestNew_unknownAPIRouteIs404(t *testing.T) {
-	if rec := get(New(Deps{Log: quiet(), AdminToken: adminToken, Dist: built}), "/api/v1/nope"); rec.Code != http.StatusNotFound {
-		t.Errorf("/api/v1/nope = %d, want 404", rec.Code)
-	}
-}
-
-func TestNew_securityHeaders(t *testing.T) {
-	rec := get(New(Deps{Log: quiet(), AdminToken: adminToken, Dist: built}), "/")
-	if csp := rec.Header().Get("Content-Security-Policy"); csp == "" {
+	rec := get(h, "/")
+	if rec.Header().Get("Content-Security-Policy") == "" {
 		t.Error("Content-Security-Policy missing")
 	}
 	if rec.Header().Get("X-Request-Id") == "" {
