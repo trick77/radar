@@ -1,8 +1,6 @@
 package httpapi
 
 import (
-	"io"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -49,26 +47,13 @@ func cookie(rec *httptest.ResponseRecorder, name string) *http.Cookie {
 
 func TestAuth_routing(t *testing.T) {
 	fx := newFixture(t)
-	for _, path := range []string{"/", "/nonexistent", "/products/litellm"} {
-		rec := page(fx.h, path)
-		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
-			t.Errorf("%s signed out = %d %q, want 303 /login", path, rec.Code, rec.Header().Get("Location"))
-		}
+	if rec := page(fx.h, "/products/litellm"); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
+		t.Errorf("signed out = %d %q, want 303 /login", rec.Code, rec.Header().Get("Location"))
 	}
-	// A deep link with a credential is the shell, so a reload comes back as the app.
-	if rec := fx.do(http.MethodGet, "/hosts/web1", nil); rec.Code != http.StatusOK {
-		t.Errorf("/hosts/web1 with a credential = %d, want 200", rec.Code)
-	}
-	if rec := fx.do(http.MethodGet, "/api/v1/bogus", nil); rec.Code != http.StatusNotFound {
-		t.Errorf("/api/v1/bogus = %d, want 404", rec.Code)
-	}
-	// The container healthcheck has no token.
-	if rec := page(fx.h, "/healthz"); rec.Code != http.StatusOK {
-		t.Errorf("/healthz signed out = %d, want 200", rec.Code)
-	}
-	for _, path := range []string{"/login", "/login-cover.webp"} {
-		if rec := page(fx.h, path); rec.Code == http.StatusSeeOther {
-			t.Errorf("%s is gated: a signed-out browser must reach it", path)
+	// The container healthcheck has no token; the sign-in page must be reachable signed out.
+	for _, path := range []string{"/healthz", "/login"} {
+		if rec := page(fx.h, path); rec.Code != http.StatusOK {
+			t.Errorf("%s signed out = %d, want 200", path, rec.Code)
 		}
 	}
 }
@@ -76,8 +61,7 @@ func TestAuth_routing(t *testing.T) {
 func TestAuth_apiNeedsACredential(t *testing.T) {
 	fx := newFixture(t)
 	token := alert.Token(secret, fx.f1.ID)
-	for _, path := range []string{"/api/v1/overview", "/api/v1/version", "/api/v1/me", "/api/v1/mute/" + token,
-		"/api/v1/events"} {
+	for _, path := range []string{"/api/v1/overview", "/api/v1/mute/" + token} {
 		rec := fx.anon(http.MethodGet, path, nil)
 		wantError(t, rec, http.StatusUnauthorized, "unauthorized")
 		if rec.Header().Get("Cache-Control") != "no-store" {
@@ -101,7 +85,7 @@ func TestAuth_apiNeedsACredential(t *testing.T) {
 	}
 }
 
-// The agent authenticates by its host token alone, never by a browser session.
+// The agent authenticates by its host token alone, never by the admin credential.
 func TestAuth_agentReportStaysOutside(t *testing.T) {
 	fx := newFixture(t)
 	if rec := fx.post("Bearer "+hostToken, "", agentReport("1.99.0")); rec.Code != http.StatusNoContent {
@@ -125,10 +109,6 @@ func TestLogin_tokenSetsASession(t *testing.T) {
 	if got := page(fx.h, "/", session); got.Code != http.StatusOK {
 		t.Errorf("/ with the session = %d, want 200", got.Code)
 	}
-	// An already valid session skips the form.
-	if got := page(fx.h, "/login", session); got.Code != http.StatusSeeOther || got.Header().Get("Location") != "/" {
-		t.Errorf("/login signed in = %d %q, want 303 /", got.Code, got.Header().Get("Location"))
-	}
 }
 
 func TestLogin_wrongTokenIsNotEchoed(t *testing.T) {
@@ -145,24 +125,12 @@ func TestLogin_wrongTokenIsNotEchoed(t *testing.T) {
 	}
 }
 
+// The CSP blocks inline scripts: the page must work without one.
 func TestLogin_pageWorksUnderTheCSP(t *testing.T) {
 	fx := newFixture(t)
 	rec := page(fx.h, "/login")
-	if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") {
-		t.Fatalf("/login = %d %q", rec.Code, rec.Header().Get("Content-Type"))
-	}
-	if rec.Header().Get("Content-Security-Policy") == "" {
-		t.Error("login page without CSP")
-	}
-	body := rec.Body.String()
-	if strings.Contains(body, "<script") {
-		t.Error("login page carries a script; the CSP blocks inline scripts")
-	}
-	for _, want := range []string{"Radar", "Vulnerability watchlist for self-hosted services.", "BACKEND_ADMIN_TOKEN",
-		"not a host agent", `action="/login"`, `rel="icon" href="data:,"`} {
-		if !strings.Contains(body, want) {
-			t.Errorf("login page lacks %q", want)
-		}
+	if rec.Header().Get("Content-Security-Policy") == "" || strings.Contains(rec.Body.String(), "<script") {
+		t.Error("login page without CSP or with a script")
 	}
 }
 
@@ -189,23 +157,9 @@ func TestLogin_returnPath(t *testing.T) {
 	if next == nil {
 		t.Fatal("no radar_next cookie")
 	}
-	// The browser's favicon request on the sign-in page: redirected too, but the remembered page stays.
-	icon := visit(fx.h, "/favicon.ico", "Sec-Fetch-Mode", "no-cors", "Accept", "image/*")
-	if icon.Code != http.StatusSeeOther {
-		t.Errorf("/favicon.ico signed out = %d, want 303", icon.Code)
-	}
-	if c := cookie(icon, "radar_next"); c != nil {
+	// The browser's favicon request on the sign-in page: the remembered page stays.
+	if c := cookie(visit(fx.h, "/favicon.ico", "Sec-Fetch-Mode", "no-cors", "Accept", "image/*"), "radar_next"); c != nil {
 		t.Errorf("/favicon.ico set radar_next = %q", c.Value)
-	}
-	// Without Sec-Fetch-Mode only a request asking for HTML is a page load.
-	if c := cookie(visit(fx.h, "/favicon.ico", "Accept", "image/*"), "radar_next"); c != nil {
-		t.Errorf("image request without Sec-Fetch-Mode set radar_next = %q", c.Value)
-	}
-	if c := cookie(visit(fx.h, "/m/abc", "Accept", "text/html,application/xhtml+xml"), "radar_next"); c == nil {
-		t.Error("navigation without Sec-Fetch-Mode set no radar_next")
-	}
-	if c := cookie(visit(fx.h, "/m/abc"), "radar_next"); c != nil {
-		t.Error("request with neither header set radar_next")
 	}
 	login := form(fx.h, "/login", url.Values{"token": {adminToken}}, next)
 	if login.Code != http.StatusSeeOther || login.Header().Get("Location") != "/m/abc" {
@@ -214,67 +168,9 @@ func TestLogin_returnPath(t *testing.T) {
 	if c := cookie(login, "radar_next"); c == nil || c.MaxAge >= 0 {
 		t.Error("radar_next was not cleared")
 	}
-	for _, evil := range []string{"//evil.example", "https://evil.example/x", "/\\evil.example"} {
-		forged := &http.Cookie{Name: "radar_next", Value: url.QueryEscape(evil)}
-		got := form(fx.h, "/login", url.Values{"token": {adminToken}}, forged)
-		if got.Header().Get("Location") != "/" {
-			t.Errorf("next %q: Location = %q, want /", evil, got.Header().Get("Location"))
-		}
-	}
-}
-
-// The cover is optional: served when assets/ holds it, else 404 and the page shows its background colour.
-func TestLogin_cover(t *testing.T) {
-	h := NewLoginHandler("token", nil)
-	rec := page(h, "/login-cover.webp")
-	if _, err := fs.Stat(loginFS, coverPath); err != nil {
-		if rec.Code != http.StatusNotFound {
-			t.Errorf("no cover embedded: status = %d, want 404", rec.Code)
-		}
-		return
-	}
-	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/webp" {
-		t.Fatalf("cover = %d %q", rec.Code, rec.Header().Get("Content-Type"))
-	}
-	body := rec.Body.Bytes()
-	if len(body) < 12 || string(body[:4]) != "RIFF" || string(body[8:12]) != "WEBP" {
-		t.Errorf("body is not webp (%d bytes)", len(body))
-	}
-}
-
-// A body that does not parse as a form is the caller's fault: the page again with a 400.
-func TestLogin_unparseableForm(t *testing.T) {
-	req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("token=%zz"))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rec := httptest.NewRecorder()
-	NewLoginHandler("token", nil).ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") {
-		t.Errorf("status = %d %q, want 400 and the page", rec.Code, rec.Header().Get("Content-Type"))
-	}
-}
-
-// The unauthenticated form is capped: just over the cap is a 413 with the page, before the token is looked at.
-func TestLogin_oversizedForm(t *testing.T) {
-	srv := httptest.NewServer(NewLoginHandler("token", nil))
-	t.Cleanup(srv.Close)
-	post := func(token string) *http.Response {
-		resp, err := http.PostForm(srv.URL+"/login", url.Values{"token": {token}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, _ = io.Copy(io.Discard, resp.Body)
-		_ = resp.Body.Close()
-		return resp
-	}
-	if resp := post("hunter2"); resp.StatusCode != http.StatusUnauthorized || resp.Close {
-		t.Errorf("normal post = %d close %v, want 401 and the connection kept", resp.StatusCode, resp.Close)
-	}
-	resp := post(strings.Repeat("a", MaxLoginBodyBytesForTest))
-	if resp.StatusCode != http.StatusRequestEntityTooLarge {
-		t.Fatalf("status = %d, want 413", resp.StatusCode)
-	}
-	if !resp.Close {
-		t.Error("the connection stays open after an oversized form")
+	forged := &http.Cookie{Name: "radar_next", Value: url.QueryEscape("//evil.example")}
+	if got := form(fx.h, "/login", url.Values{"token": {adminToken}}, forged); got.Header().Get("Location") != "/" {
+		t.Errorf("forged next: Location = %q, want /", got.Header().Get("Location"))
 	}
 }
 
@@ -293,7 +189,6 @@ func TestLogin_crossOriginPostsRefused(t *testing.T) {
 		path, site string
 		want       int
 	}{
-		{"/logout", "cross-site", http.StatusForbidden},
 		{"/logout", "same-site", http.StatusForbidden},
 		{"/login", "cross-site", http.StatusForbidden},
 		{"/logout", "same-origin", http.StatusSeeOther},

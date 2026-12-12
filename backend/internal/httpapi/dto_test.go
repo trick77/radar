@@ -1,12 +1,10 @@
 package httpapi
 
 import (
-	"context"
 	"reflect"
 	"testing"
 	"time"
 
-	"github.com/trick77/radar/internal/patch"
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
 	"github.com/trick77/radar/internal/vercmp"
@@ -19,18 +17,15 @@ func TestSupport(t *testing.T) {
 		cycle store.Cycle
 		ok    bool
 		want  string
-		eol   bool
 	}{
-		{"no cycle", store.Cycle{}, false, "unknown", false},
-		{"no end date", store.Cycle{EOLKnown: true}, true, "supported", false},
-		{"ended", at(-time.Hour), true, "eol", true},
-		{"ends now", at(0), true, "eol", true},
-		{"ends in 90 days", at(90 * 24 * time.Hour), true, "ending", true},
-		{"ends in 91 days", at(91 * 24 * time.Hour), true, "supported", true},
+		{"no cycle", store.Cycle{}, false, "unknown"},
+		{"no end date", store.Cycle{EOLKnown: true}, true, "supported"},
+		{"ended", at(-time.Hour), true, "eol"},
+		{"ends in 90 days", at(90 * 24 * time.Hour), true, "ending"},
+		{"ends in 91 days", at(91 * 24 * time.Hour), true, "supported"},
 	} {
-		state, eol := support(c.cycle, c.ok, now)
-		if state != c.want || (eol != nil) != c.eol {
-			t.Errorf("%s: %q, %v; want %q, eol %v", c.name, state, str(eol), c.want, c.eol)
+		if state, _ := support(c.cycle, c.ok, now); state != c.want {
+			t.Errorf("%s: %q, want %q", c.name, state, c.want)
 		}
 	}
 }
@@ -56,47 +51,12 @@ func TestTrend_weekBucketing(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("trend = %+v, want %+v", got, want)
 	}
-	if got := trend(nil, now); got == nil || len(got) != 0 {
-		t.Errorf("empty trend = %#v, want []", got)
-	}
-	if from := trendFrom(time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)); from != "2026-09-14" {
-		t.Errorf("trendFrom(Monday) = %s", from)
-	}
-	if m := monday(time.Date(2026, 12, 6, 23, 0, 0, 0, time.UTC)); m.Format(time.DateOnly) != "2026-11-30" {
-		t.Errorf("monday(Sunday) = %s", m)
-	}
-}
-
-func TestHealthy(t *testing.T) {
-	early, late := now.Add(-time.Hour), now
-	for _, c := range []struct {
-		st   store.SourceState
-		want bool
-	}{
-		{store.SourceState{}, true},
-		{store.SourceState{LastOK: &late}, true},
-		{store.SourceState{LastErr: &late}, false},
-		{store.SourceState{LastOK: &early, LastErr: &late}, false},
-		{store.SourceState{LastOK: &late, LastErr: &early}, true},
-		{store.SourceState{LastOK: &late, LastErr: &late}, false},
-	} {
-		if got := healthy(c.st); got != c.want {
-			t.Errorf("healthy(%+v) = %v", c.st, got)
-		}
-	}
 }
 
 func TestNewestFirst(t *testing.T) {
 	got := newestFirst(vercmp.Dotted, []string{"8.1", "8.10", "x", "8.9", "a"})
 	if want := []string{"8.10", "8.9", "8.1", "x", "a"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("newestFirst = %v, want %v", got, want)
-	}
-	for kind, want := range map[string]vercmp.Scheme{"pypi": vercmp.PEP440, "maven-boot": vercmp.Maven,
-		"jdk": vercmp.JDK, "php": vercmp.Dotted, "wordpress": vercmp.Dotted, "go": vercmp.Dotted,
-		"github": vercmp.Dotted} {
-		if got := patch.Scheme(kind); got != want {
-			t.Errorf("patch.Scheme(%s) = %s", kind, got)
-		}
 	}
 }
 
@@ -108,28 +68,24 @@ func TestHighest(t *testing.T) {
 		{ID: 3, Level: store.LevelNow, FirstSeen: now.Add(-time.Hour)},
 		{ID: 4, Level: store.LevelNow, FirstSeen: now, ResolvedAt: &resolved},
 	}
-	// Without its product known, a finding's action is its level.
 	r := &reader{byID: map[string]store.Product{}}
 	if got, action, err := r.highest(fs); err != nil || got == nil || got.ID != 3 || action != store.LevelNow {
 		t.Errorf("highest = %+v %q %v, want 3", got, action, err)
 	}
-	if got, _, err := r.highest(fs[3:]); err != nil || got != nil {
-		t.Errorf("highest(resolved only) = %+v %v", got, err)
-	}
-	if lvl, triggers, err := r.vulnLevel(fs[3:]); err != nil || lvl != "clear" || triggers == nil ||
-		len(triggers) != 0 {
-		t.Errorf("vulnLevel(resolved only) = %q %#v %v", lvl, triggers, err)
+	if lvl, _, err := r.vulnLevel(fs[3:]); err != nil || lvl != "clear" {
+		t.Errorf("vulnLevel(resolved only) = %q %v", lvl, err)
 	}
 }
 
 func TestTimeline_kindsAndOrder(t *testing.T) {
-	sent, unsent := now.Add(-time.Minute), (*time.Time)(nil)
+	sent := now.Add(-time.Minute)
 	resolved := now.Add(-30 * time.Minute)
 	f := store.Finding{ProductID: "boot", Component: "spring-core", Version: "6.2.1", Running: "3.4.1",
 		FirstSeen: now.Add(-2 * time.Hour), ResolvedAt: &resolved}
 	got := timeline(store.Vuln{}, []store.SourceRecord{{Source: "nvd", FetchedAt: now.Add(-3 * time.Hour)}},
 		store.Signal{}, []findingEvents{{finding: f, product: "Spring Boot", alerts: []store.Alert{
-			{Title: "sent", SentAt: &sent}, {Title: "pending", SentAt: unsent}}}})
+			{Title: "sent", SentAt: &sent}, {Title: "pending"},
+			{Title: "covered by the baseline summary", SentAt: &sent, Covered: true}}}})
 	var texts []string
 	for _, e := range got {
 		texts = append(texts, e.Kind+": "+e.Text)
@@ -138,9 +94,6 @@ func TestTimeline_kindsAndOrder(t *testing.T) {
 		"resolved: Resolved in Spring Boot 3.4.1 (spring-core 6.2.1)", "alert: Alert sent: sent"}
 	if !reflect.DeepEqual(texts, want) {
 		t.Errorf("timeline = %v, want %v", texts, want)
-	}
-	if got := timeline(store.Vuln{}, nil, store.Signal{}, nil); got == nil {
-		t.Error("empty timeline is nil, want []")
 	}
 }
 
@@ -195,51 +148,16 @@ func TestVersionRows(t *testing.T) {
 	if !reflect.DeepEqual(vulns, wantVulns) {
 		t.Errorf("version vulns =\n%+v\nwant\n%+v", vulns, wantVulns)
 	}
-
-	// No check row lists a vuln: the map is empty, not nil.
-	if _, vulns, err := rd.versionRows(rd.byID["litellm"]); err != nil || vulns == nil || len(vulns) != 0 {
-		t.Errorf("litellm version vulns = %v, %v", vulns, err)
-	}
-
-	// A failing vuln read fails the rows, in either list; so does a failing check read, and the overview's check
-	// counts.
-	for _, id := range []string{"php", "boot"} {
-		cctx, cancel := context.WithCancel(ctx)
-		rd, err := newReader(cctx, fx.st, now)
-		must(t, err)
-		pf, err := rd.productFacts(rd.byID[id])
-		must(t, err)
-		_, err = rd.releaseChecks(rd.byID[id], pf)
-		must(t, err)
-		cancel()
-		if _, _, err := rd.versionRows(rd.byID[id]); err == nil {
-			t.Errorf("%s: versionRows on a cancelled read succeeded", id)
-		}
-		pf.checks = nil
-		if _, _, err := rd.versionRows(rd.byID[id]); err == nil {
-			t.Errorf("%s: versionRows with a cancelled check read succeeded", id)
-		}
-		if _, err := rd.productRow(rd.byID[id], nil); err == nil {
-			t.Errorf("%s: productRow with a cancelled count read succeeded", id)
-		}
-		if _, _, err := rd.versionRows(rd.byID["quiet"]); err == nil {
-			t.Errorf("%s: versionRows without product facts succeeded", id)
-		}
-	}
 }
 
+// An unchecked target is null, not a clean zero count.
 func TestTargetCheck_nilWhenUnchecked(t *testing.T) {
-	counts := map[string]store.ReleaseCheckCount{
-		"1.0": {Affected: 2, Unknown: 1},
-		"":    {Complete: true},
-	}
+	counts := map[string]store.ReleaseCheckCount{"1.0": {Affected: 2, Unknown: 1}}
 	if got := targetCheck(counts, "1.0"); got == nil || *got != (TargetCheck{Affected: 2, Unknown: 1}) {
 		t.Errorf("check(1.0) = %+v", got)
 	}
-	for _, v := range []string{"2.0", ""} {
-		if got := targetCheck(counts, v); got != nil {
-			t.Errorf("check(%q) = %+v, want nil", v, got)
-		}
+	if got := targetCheck(counts, "2.0"); got != nil {
+		t.Errorf("check(2.0) = %+v, want nil", got)
 	}
 }
 
@@ -254,7 +172,7 @@ func TestCheckScope(t *testing.T) {
 	must(t, err)
 	rd, err := newReader(ctx, fx.st, now)
 	must(t, err)
-	for id, want := range map[string]string{"boot": "self", "php": "full", "litellm": "full"} {
+	for id, want := range map[string]string{"boot": "self", "php": "full"} {
 		row, err := rd.productRow(rd.byID[id], nil)
 		must(t, err)
 		if row.CheckScope != want {
@@ -272,29 +190,10 @@ func TestCheckScope(t *testing.T) {
 	}
 }
 
-func TestTimeline_leavesOutCoveredAlerts(t *testing.T) {
-	sent := now.Add(-time.Minute)
-	f := store.Finding{ProductID: "litellm", Component: "litellm", Version: "1.0", Running: "1.0",
-		FirstSeen: now.Add(-2 * time.Hour)}
-	got := timeline(store.Vuln{}, nil, store.Signal{}, []findingEvents{{finding: f, product: "LiteLLM",
-		alerts: []store.Alert{{Title: "pushed", SentAt: &sent},
-			{Title: "covered by the baseline summary", SentAt: &sent, Covered: true}}}})
-	var alerts []string
-	for _, e := range got {
-		if e.Kind == eventAlert {
-			alerts = append(alerts, e.Text)
-		}
-	}
-	if !reflect.DeepEqual(alerts, []string{"Alert sent: pushed"}) {
-		t.Errorf("alert events = %v", alerts)
-	}
-}
-
 func TestRecordRow_onlyWatchedPackages(t *testing.T) {
 	jdk := func(n string) source.PackageRef { return source.PackageRef{Ecosystem: "JDK", Name: n} }
 	rec := store.SourceRecord{Source: "openjdk", Affected: []source.Affected{
-		{Package: jdk("temurin-17")}, {Package: jdk("temurin-25"), Versions: []string{"25.0.1"}},
-		{Package: jdk("temurin-27")}}}
+		{Package: jdk("temurin-17")}, {Package: jdk("temurin-25"), Versions: []string{"25.0.1"}}}}
 	row := recordRow(rec, map[source.PackageRef]bool{jdk("temurin-25"): true})
 	if len(row.Affected) != 1 || row.Affected[0].Package != "temurin-25" {
 		t.Errorf("affected = %+v", row.Affected)

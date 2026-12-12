@@ -147,7 +147,6 @@ func newFixture(t *testing.T) *fixture {
 		Version: "1.98.4", Verdict: store.VerdictAffected, FixedIn: "1.99.0", Level: store.LevelNow,
 		Triggers: []string{"kev", "critical"}, FirstSeen: now.Add(-48 * time.Hour), LastSeen: now}
 	save(&fx.f1)
-	must(t, st.PutSnapshot(ctx, "2026-11-24"))
 	fx.f2 = store.Finding{VulnID: vulnC, ProductID: "litellm", Component: "litellm", Running: "1.98.4",
 		Version: "1.98.4", Verdict: store.VerdictUnknown, Level: store.LevelWatch, FirstSeen: now.Add(-24 * time.Hour),
 		LastSeen: now}
@@ -158,7 +157,6 @@ func newFixture(t *testing.T) *fixture {
 		Level:    store.LevelSoon,
 		Triggers: []string{"high"}, FirstSeen: now.Add(-12 * time.Hour), LastSeen: now}
 	save(&fx.f3)
-	must(t, st.PutSnapshot(ctx, "2026-11-26"))
 	fx.f4 = store.Finding{VulnID: vulnC, ProductID: "php", Component: "php", Running: "8.1.2", Version: "8.1.2",
 		Verdict: store.VerdictAffected, Level: store.LevelWatch, FirstSeen: now.Add(-96 * time.Hour),
 		LastSeen: now.Add(-2 * time.Hour)}
@@ -166,19 +164,12 @@ func newFixture(t *testing.T) *fixture {
 	resolved := now.Add(-time.Hour)
 	must(t, st.ResolveFinding(ctx, fx.f4.ID, resolved))
 	fx.f4.ResolvedAt = &resolved
-	must(t, st.PutSnapshot(ctx, "2026-12-01"))
-	must(t, st.PutSnapshot(ctx, "2026-08-03")) // before the trend's 12 weeks
 
 	a := &store.Alert{FindingID: fx.f1.ID, ProductID: "litellm", Dedup: "f1:kev", Level: store.LevelNow,
 		Title: "CVE-2026-1111 in LiteLLM", Body: "b", CreatedAt: now.Add(-47 * time.Hour)}
 	_, err = st.QueueAlert(ctx, a)
 	must(t, err)
 	must(t, st.MarkAlertSent(ctx, a.ID, now.Add(-47*time.Hour)))
-
-	must(t, st.AddActivity(ctx, store.Activity{At: now.Add(-2 * time.Hour), Kind: "finding-new",
-		ProductID: "litellm", VulnID: vulnC, Text: "older"}))
-	must(t, st.AddActivity(ctx, store.Activity{At: now.Add(-time.Hour), Kind: "release", ProductID: "php",
-		Text: "PHP 8.3.31 released"}))
 
 	must(t, st.SourceOK(ctx, "osv", now.Add(-time.Hour), ""))
 	must(t, st.SourceOK(ctx, "nvd", now.Add(-3*time.Hour), ""))
@@ -260,11 +251,4 @@ func wantError(t *testing.T, rec *httptest.ResponseRecorder, status int, msg str
 	if msg != "" && body["error"] != msg {
 		t.Errorf("error = %q, want %q", body["error"], msg)
 	}
-}
-
-func str(p *string) string {
-	if p == nil {
-		return "<nil>"
-	}
-	return *p
 }

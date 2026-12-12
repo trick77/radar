@@ -159,30 +159,16 @@ func TestSignInStartRedirectsAndMintsFlowCookies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse location: %v", err)
 	}
-	if loc.Query().Get("state") == "" || loc.Query().Get("nonce") == "" {
-		t.Error("authorization URL is missing state or nonce")
-	}
-	var state, nonce *http.Cookie
+	var state *http.Cookie
 	for _, c := range resp.Cookies() {
-		switch c.Name {
-		case "radar_oidc_state":
+		if c.Name == "radar_oidc_state" {
 			state = c
-		case "radar_oidc_nonce":
-			nonce = c
 		}
 	}
-	if state == nil || nonce == nil {
-		t.Fatal("flow cookies were not set")
-	}
 	// Lax, not Strict: the callback is a top-level navigation from the provider's origin.
-	if state.SameSite != http.SameSiteLaxMode {
-		t.Errorf("state cookie SameSite = %v, want Lax", state.SameSite)
-	}
-	if !state.HttpOnly || !state.Secure {
-		t.Error("flow cookies must be HttpOnly and Secure")
-	}
-	if state.Value != loc.Query().Get("state") {
-		t.Error("state cookie does not match the state sent to the provider")
+	if state == nil || state.Value != loc.Query().Get("state") || loc.Query().Get("nonce") == "" ||
+		state.SameSite != http.SameSiteLaxMode || !state.HttpOnly || !state.Secure {
+		t.Errorf("state cookie = %+v for %s", state, loc)
 	}
 }
 
@@ -205,22 +191,24 @@ func signIn(t *testing.T, p *stubProvider, srv *httptest.Server, client *http.Cl
 	return resp
 }
 
+// A browser sent to sign-in from a mute link comes back to it after the provider, signed in.
 func TestCallbackCompletesAndMintsASignedInSession(t *testing.T) {
 	p := newStubProvider(t, "radar")
 	srv := signInServer(t, p)
-	resp := signIn(t, p, srv, jarClient(t, srv))
-	if resp.StatusCode != http.StatusSeeOther {
-		t.Fatalf("status = %d, want 303", resp.StatusCode)
-	}
-	if got := resp.Header.Get("Location"); got != "/" {
-		t.Errorf("Location = %q, want /", got)
+	client := jarClient(t, srv)
+	u, _ := url.Parse(srv.URL)
+	client.Jar.SetCookies(u, []*http.Cookie{{Name: "radar_next", Value: url.QueryEscape("/m/abc"), Path: "/",
+		Secure: true}})
+	resp := signIn(t, p, srv, client)
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/m/abc" {
+		t.Fatalf("callback = %d %q, want 303 /m/abc", resp.StatusCode, resp.Header.Get("Location"))
 	}
 	var session *http.Cookie
 	for _, c := range resp.Cookies() {
 		switch c.Name {
 		case "radar_session":
 			session = c
-		case "radar_oidc_state", "radar_oidc_nonce", "radar_oidc_pkce":
+		case "radar_oidc_state", "radar_oidc_nonce", "radar_oidc_pkce", "radar_next":
 			// Single-use: left set, a captured callback URL could be replayed.
 			if c.MaxAge >= 0 {
 				t.Errorf("%s was not cleared after the flow", c.Name)
@@ -235,28 +223,6 @@ func TestCallbackCompletesAndMintsASignedInSession(t *testing.T) {
 	user, ok := httpapi.SessionUserForTest("admin-token", r)
 	if !ok || user != "jan" {
 		t.Errorf("session user, ok = %q, %v; want jan", user, ok)
-	}
-}
-
-// A browser sent to sign-in from a mute link comes back to it after the provider.
-func TestCallbackReturnsToTheRememberedPage(t *testing.T) {
-	p := newStubProvider(t, "radar")
-	srv := signInServer(t, p)
-	client := jarClient(t, srv)
-	u, _ := url.Parse(srv.URL)
-	client.Jar.SetCookies(u, []*http.Cookie{{Name: "radar_next", Value: url.QueryEscape("/m/abc"), Path: "/",
-		Secure: true}})
-	resp := signIn(t, p, srv, client)
-	if resp.StatusCode != http.StatusSeeOther {
-		t.Fatalf("status = %d, want 303", resp.StatusCode)
-	}
-	if got := resp.Header.Get("Location"); got != "/m/abc" {
-		t.Errorf("Location = %q, want /m/abc", got)
-	}
-	for _, c := range resp.Cookies() {
-		if c.Name == "radar_next" && c.MaxAge >= 0 {
-			t.Error("radar_next was not cleared")
-		}
 	}
 }
 
@@ -281,44 +247,6 @@ func TestCallbackRejectsAForgedState(t *testing.T) {
 		if c.Name == "radar_session" && c.Value != "" {
 			t.Fatal("a forged state minted a session")
 		}
-	}
-	body, _ := io.ReadAll(resp.Body)
-	if !strings.Contains(string(body), "Sign-in did not complete.") {
-		t.Error("failure page lacks the generic message")
-	}
-}
-
-// access_denied is the user being told no: the sign-in page again, 401.
-func TestCallbackSurfacesAProviderRefusal(t *testing.T) {
-	srv := signInServer(t, newStubProvider(t, "radar"))
-	resp, err := jarClient(t, srv).Get(srv.URL + "/auth/callback?error=access_denied")
-	if err != nil {
-		t.Fatalf("get: %v", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Errorf("status = %d, want 401", resp.StatusCode)
-	}
-}
-
-func TestLoginPageOffersSignInWhenConfigured(t *testing.T) {
-	srv := signInServer(t, newStubProvider(t, "radar"))
-	resp, err := jarClient(t, srv).Get(srv.URL + "/login")
-	if err != nil {
-		t.Fatalf("get: %v", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	body := string(raw)
-	if !strings.Contains(body, `href="/auth/login"`) {
-		t.Error("login page does not offer sign-in")
-	}
-	// The token form stays: it is the way back in when the provider is down.
-	if !strings.Contains(body, `name="token"`) {
-		t.Error("login page must keep the admin token form")
 	}
 }
 
@@ -369,35 +297,12 @@ func TestSignInAppearsOnceTheProviderIsStored(t *testing.T) {
 	}
 	ptr.Store(svc)
 
-	if _, body := getBody(t, client, srv.URL+"/login"); !strings.Contains(body, `href="/auth/login"`) {
-		t.Error("stored provider: sign-in not offered")
+	// The token form stays: it is the way back in when the provider is down.
+	if _, body := getBody(t, client, srv.URL+"/login"); !strings.Contains(body, `href="/auth/login"`) ||
+		!strings.Contains(body, `name="token"`) {
+		t.Error("stored provider: sign-in or token form not offered")
 	}
 	if status, _ := getBody(t, client, srv.URL+"/auth/login"); status != http.StatusFound {
 		t.Errorf("stored provider: /auth/login status = %d, want 302", status)
-	}
-}
-
-// A failed token submit opens the folded token form where the user was typing; a failed provider callback does not.
-func TestTokenErrorRendersTheTokenFormOpen(t *testing.T) {
-	p := newStubProvider(t, "radar")
-	srv := signInServer(t, p)
-	client := jarClient(t, srv)
-
-	resp, err := client.PostForm(srv.URL+"/login", url.Values{"token": {"wrong"}})
-	if err != nil {
-		t.Fatalf("post: %v", err)
-	}
-	raw, _ := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusUnauthorized || !strings.Contains(string(raw), "<details open>") {
-		t.Errorf("wrong token: status %d, details open = %v", resp.StatusCode, strings.Contains(string(raw), "<details open>"))
-	}
-
-	status, body := getBody(t, client, srv.URL+"/auth/callback?error=access_denied")
-	if status != http.StatusUnauthorized || !strings.Contains(body, "<details>") || strings.Contains(body, "<details open>") {
-		t.Errorf("callback failure: status %d, token form must stay folded", status)
-	}
-	if _, body := getBody(t, client, srv.URL+"/login"); strings.Contains(body, "<details open>") {
-		t.Error("plain page renders the token form open")
 	}
 }

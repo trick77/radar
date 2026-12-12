@@ -7,9 +7,6 @@ import (
 	kitauth "github.com/trick77/ship/kit/auth"
 )
 
-// The login body limit, so the over-limit test sizes its body from it and stays over when it is lowered.
-const MaxLoginBodyBytesForTest = maxLoginBodyBytes
-
 // SafeNextForTest exposes safeNext to the external test package.
 func SafeNextForTest(s string) string { return safeNext(s) }
 

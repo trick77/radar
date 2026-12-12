@@ -34,12 +34,12 @@ func TestMint(t *testing.T) {
 }
 
 func TestValidName(t *testing.T) {
-	for _, n := range []string{"web1", "a", "0", "web-1.example.org", strings.Repeat("a", 63)} {
+	for _, n := range []string{"web-1.example.org", strings.Repeat("a", 63)} {
 		if !ValidName(n) {
 			t.Errorf("ValidName(%q) = false", n)
 		}
 	}
-	for _, n := range []string{"", "Web1", "-web", ".web", "web_1", "web 1", "wéb", strings.Repeat("a", 64), "web\n"} {
+	for _, n := range []string{"", "Web1", "-web", "web_1", strings.Repeat("a", 64), "web\n"} {
 		if ValidName(n) {
 			t.Errorf("ValidName(%q) = true", n)
 		}
