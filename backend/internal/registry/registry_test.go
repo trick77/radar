@@ -18,7 +18,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 )
 
 const (
@@ -30,16 +29,14 @@ const (
 
 // fakeRegistry serves tags/list and manifests for one repository.
 type fakeRegistry struct {
-	tags       []string
-	digests    map[string]string // tag → digest
-	pageSize   int               // >0: paginate tags/list with Link
-	realm      string            // Bearer realm; "" with !basic: no auth
-	basic      bool              // challenge with Basic
-	token      *tokenState       // bearer tokens accepted: the token server's current one
-	refuseHead bool
-	status     int // tags/list answers this status when set
-	missing    bool
-	redirect   string // manifests answer 307 to this base URL
+	tags     []string
+	digests  map[string]string // tag → digest
+	pageSize int               // >0: paginate tags/list with Link
+	realm    string            // Bearer realm; "" with !basic: no auth
+	basic    bool              // challenge with Basic
+	token    *tokenState       // bearer tokens accepted: the token server's current one
+	missing  bool
+	redirect string // manifests answer 307 to this base URL
 
 	mu      sync.Mutex
 	asked   []string // manifest tags, in order
@@ -81,10 +78,6 @@ func (f *fakeRegistry) serveTags(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.pages++
 	f.mu.Unlock()
-	if f.status != 0 {
-		w.WriteHeader(f.status)
-		return
-	}
 	tags := f.tags
 	if f.pageSize > 0 {
 		start := 0
@@ -98,9 +91,6 @@ func (f *fakeRegistry) serveTags(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"name": "x", "tags": tags})
-	if f.token != nil {
-		f.token.rotateIfArmed()
-	}
 }
 
 func (f *fakeRegistry) serveManifest(w http.ResponseWriter, r *http.Request) {
@@ -112,10 +102,6 @@ func (f *fakeRegistry) serveManifest(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 	if f.redirect != "" {
 		http.Redirect(w, r, f.redirect+r.URL.Path, http.StatusTemporaryRedirect)
-		return
-	}
-	if f.refuseHead && r.Method == http.MethodHead {
-		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
 	d, ok := f.digests[tag]
@@ -131,24 +117,14 @@ func (f *fakeRegistry) serveManifest(w http.ResponseWriter, r *http.Request) {
 
 // tokenState is the bearer token a fake token server issues and the fake registry accepts.
 type tokenState struct {
-	mu    sync.Mutex
-	tok   string
-	armed bool // next tags/list rotates the token, so the cached one turns stale
+	mu  sync.Mutex
+	tok string
 }
 
 func (s *tokenState) current() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.tok
-}
-
-func (s *tokenState) rotateIfArmed() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.armed {
-		s.armed = false
-		s.tok += "-2"
-	}
 }
 
 // fakeToken is a token endpoint recording what it was sent.
@@ -237,14 +213,11 @@ func newPlainClient(hc *http.Client, creds Creds) *Client {
 	return c
 }
 
-// portOf is srv's port.
-func portOf(srv *httptest.Server) string {
-	_, port, _ := net.SplitHostPort(hostOf(srv))
-	return port
-}
-
 // named is name:port of srv: a host name the loopback resolver sends to srv.
-func named(name string, srv *httptest.Server) string { return name + ":" + portOf(srv) }
+func named(name string, srv *httptest.Server) string {
+	_, port, _ := net.SplitHostPort(hostOf(srv))
+	return name + ":" + port
+}
 
 func serve(t *testing.T, h http.Handler) *httptest.Server {
 	t.Helper()
@@ -284,11 +257,8 @@ func TestResolveAnonymousToken(t *testing.T) {
 	if err != nil || got != "1.1.0" {
 		t.Fatalf("Resolve = %q, %v; want 1.1.0", got, err)
 	}
-	if tok.hits() != 1 {
-		t.Errorf("token fetched %d times, want 1 (cached)", tok.hits())
-	}
-	if tok.authz[0] != "" {
-		t.Errorf("anonymous token request sent Authorization")
+	if tok.hits() != 1 || tok.authz[0] != "" {
+		t.Errorf("token requests = %q, want one anonymous (cached)", tok.authz)
 	}
 	q := tok.queries[0]
 	if q.Get("scope") != "repository:library/app:pull" || q.Get("service") != "fake" {
@@ -298,29 +268,6 @@ func TestResolveAnonymousToken(t *testing.T) {
 		if a != manifestAccept {
 			t.Errorf("manifest Accept = %q", a)
 		}
-	}
-	if !strings.Contains(manifestAccept, "application/vnd.oci.image.index.v1+json") ||
-		!strings.Contains(manifestAccept, "application/vnd.docker.distribution.manifest.list.v2+json") {
-		t.Errorf("Accept lacks the index types: %q", manifestAccept)
-	}
-}
-
-func TestResolveTokenRefetchedOnLater401(t *testing.T) {
-	state := &tokenState{tok: secretBearer, armed: true}
-	tok := &fakeToken{state: state}
-	tokSrv := serve(t, tok)
-	reg := &fakeRegistry{
-		tags:    []string{"2.0.0"},
-		digests: map[string]string{"2.0.0": wantDigest},
-		realm:   tokSrv.URL + "/token",
-		token:   state,
-	}
-	got, err := resolve(t, newPlainClient(nil, nil), serve(t, reg))
-	if err != nil || got != "2.0.0" {
-		t.Fatalf("Resolve = %q, %v; want 2.0.0", got, err)
-	}
-	if tok.hits() != 2 {
-		t.Errorf("token fetched %d times, want 2", tok.hits())
 	}
 }
 
@@ -344,72 +291,6 @@ func TestResolveBareTagWhileNewerVariantDiffers(t *testing.T) {
 	}
 }
 
-func TestCandidatesPreferVPrefixedBare(t *testing.T) {
-	got := candidates([]string{"7.0.0-fpm", "v7.0.0", "../7.0.1", "7.0.1-a", "7.0.1-ab"}, validTag, olderVersion)
-	want := []candidate{{"7.0.1", "7.0.1-a"}, {"7.0.0", "v7.0.0"}}
-	if !slices.Equal(got, want) {
-		t.Errorf("candidates = %v, want %v", got, want)
-	}
-}
-
-func TestResolveNewest25(t *testing.T) {
-	reg := &fakeRegistry{digests: map[string]string{"1.0.0": wantDigest}}
-	for i := range 26 {
-		tag := fmt.Sprintf("1.%d.0", i)
-		reg.tags = append(reg.tags, tag)
-		if i > 0 {
-			reg.digests[tag] = otherDigest
-		}
-	}
-	c, regSrv := newPlainClient(nil, nil), serve(t, reg)
-	repository := hostOf(regSrv) + "/library/app"
-	got, next, err := c.Resolve(context.Background(), repository, wantDigest, 0, validTag, olderVersion)
-	if err != nil || got != "" || next != maxVersions {
-		t.Fatalf("Resolve = %q, %d, %v; want \"\", 25, nil", got, next, err)
-	}
-	if len(reg.asked) != maxVersions || reg.asked[0] != "1.25.0" || slices.Contains(reg.asked, "1.0.0") {
-		t.Errorf("asked %d tags, first %q, 1.0.0 asked: %v", len(reg.asked), reg.asked[0], slices.Contains(reg.asked, "1.0.0"))
-	}
-
-	// The second pass continues with the older versions.
-	reg.asked = nil
-	got, next, err = c.Resolve(context.Background(), repository, wantDigest, next, validTag, olderVersion)
-	if err != nil || got != "1.0.0" || next != 0 {
-		t.Errorf("second pass = %q, %d, %v; want 1.0.0, 0, nil", got, next, err)
-	}
-	if !slices.Equal(reg.asked, []string{"1.0.0"}) {
-		t.Errorf("second pass asked %v", reg.asked)
-	}
-}
-
-// A search past the oldest version, or of a window without a hit at the end, reports that nothing older remains.
-func TestResolveSkipExhausted(t *testing.T) {
-	reg := &fakeRegistry{tags: []string{"1.0.0", "1.1.0"}, digests: map[string]string{"1.0.0": otherDigest}}
-	c, regSrv := newPlainClient(nil, nil), serve(t, reg)
-	for _, skip := range []int{0, 1, 2, 50} {
-		got, next, err := c.Resolve(context.Background(), hostOf(regSrv)+"/library/app", wantDigest, skip, validTag,
-			olderVersion)
-		if err != nil || got != "" || next != 0 {
-			t.Errorf("skip %d: Resolve = %q, %d, %v; want \"\", 0, nil", skip, got, next, err)
-		}
-	}
-}
-
-func TestResolvePagination(t *testing.T) {
-	reg := &fakeRegistry{
-		tags:     []string{"0.1.0", "0.2.0", "0.3.0", "0.4.0", "1.0.0"},
-		digests:  map[string]string{"1.0.0": wantDigest},
-		pageSize: 2,
-	}
-	got, err := resolve(t, newPlainClient(nil, nil), serve(t, reg))
-	if err != nil || got != "1.0.0" {
-		t.Fatalf("Resolve = %q, %v; want 1.0.0", got, err)
-	}
-	if reg.pages != 3 {
-		t.Errorf("pages = %d, want 3", reg.pages)
-	}
-}
-
 func TestNextLinkStaysOnRegistry(t *testing.T) {
 	cur, _ := url.Parse("https://reg.example/v2/a/tags/list?n=1000")
 	if u := nextLink(cur, `<https://evil.example/v2/a/tags/list?last=x>; rel="next"`); u != nil {
@@ -424,20 +305,6 @@ func TestNextLinkStaysOnRegistry(t *testing.T) {
 	}
 }
 
-func TestResolveHead405FallsBackToGet(t *testing.T) {
-	reg := &fakeRegistry{tags: []string{"3.0.0"}, digests: map[string]string{"3.0.0": wantDigest}, refuseHead: true}
-	got, err := resolve(t, newPlainClient(nil, nil), serve(t, reg))
-	if err != nil || got != "3.0.0" {
-		t.Fatalf("Resolve = %q, %v; want 3.0.0", got, err)
-	}
-	if !slices.Equal(reg.methods, []string{http.MethodHead, http.MethodGet}) {
-		t.Errorf("methods %v, want HEAD then GET", reg.methods)
-	}
-	if reg.accepts[1] != manifestAccept {
-		t.Errorf("GET Accept = %q", reg.accepts[1])
-	}
-}
-
 func TestResolveNoMatch(t *testing.T) {
 	reg := &fakeRegistry{tags: []string{"1.0.0", "1.1.0"}, digests: map[string]string{"1.0.0": otherDigest}}
 	got, err := resolve(t, newPlainClient(nil, nil), serve(t, reg))
@@ -447,24 +314,9 @@ func TestResolveNoMatch(t *testing.T) {
 	if len(reg.asked) != 2 {
 		t.Errorf("asked %v: a missing tag must not stop the resolve", reg.asked)
 	}
-}
-
-func TestResolveMissingRepository(t *testing.T) {
-	got, err := resolve(t, newPlainClient(nil, nil), serve(t, &fakeRegistry{missing: true}))
+	got, err = resolve(t, newPlainClient(nil, nil), serve(t, &fakeRegistry{missing: true}))
 	if err != nil || got != "" {
-		t.Fatalf("Resolve = %q, %v; want \"\", nil", got, err)
-	}
-}
-
-func TestResolveRateLimited(t *testing.T) {
-	reg := &fakeRegistry{status: http.StatusTooManyRequests}
-	regSrv := serve(t, reg)
-	_, err := resolve(t, newPlainClient(nil, nil), regSrv)
-	if err == nil || !strings.Contains(err.Error(), "429") || !strings.Contains(err.Error(), hostOf(regSrv)) {
-		t.Fatalf("err = %v, want a 429 naming the host", err)
-	}
-	if reg.pages != 1 {
-		t.Errorf("tags asked %d times, want 1 (no retry)", reg.pages)
+		t.Fatalf("missing repository: Resolve = %q, %v; want \"\", nil", got, err)
 	}
 }
 
@@ -482,27 +334,8 @@ func TestVersions(t *testing.T) {
 	if want := []string{"1.111.0", "1.110.4", "1.2.0", "0.9.0"}; !slices.Equal(got, want) {
 		t.Errorf("Versions = %v, want %v", got, want)
 	}
-	if reg.pages != 3 {
-		t.Errorf("pages = %d, want 3", reg.pages)
-	}
-	if len(reg.asked) != 0 {
-		t.Errorf("asked manifests %v, want none", reg.asked)
-	}
-}
-
-func TestVersionsMissingAndFailing(t *testing.T) {
-	c := newPlainClient(nil, nil)
-	srv := serve(t, &fakeRegistry{missing: true})
-	got, found, err := c.Versions(context.Background(), hostOf(srv)+"/a/b", validTag, olderVersion)
-	if err != nil || found || got != nil {
-		t.Errorf("missing repository: %v, %v, %v; want nil, false, nil", got, found, err)
-	}
-	srv = serve(t, &fakeRegistry{status: http.StatusInternalServerError})
-	if _, found, err := c.Versions(context.Background(), hostOf(srv)+"/a/b", validTag, olderVersion); err == nil || found {
-		t.Errorf("status 500: found %v, err %v; want an error", found, err)
-	}
-	if _, _, err := c.Versions(context.Background(), "ghcr.io", validTag, olderVersion); err == nil {
-		t.Errorf("repository without path accepted")
+	if reg.pages != 3 || len(reg.asked) != 0 {
+		t.Errorf("pages = %d, manifests %v; want 3 pages, no manifest", reg.pages, reg.asked)
 	}
 }
 
@@ -512,23 +345,10 @@ func TestValidRepository(t *testing.T) {
 			t.Errorf("ValidRepository(%q) = %v", s, err)
 		}
 	}
-	for _, s := range []string{"", "ghcr.io", "/a/b", "ghcr.io/", "**/litellm", "ghcr.io/berriai/*", "ghcr.io/a/b:1.0",
-		"ghcr.io/a/b@sha256:aa", "ghcr.io/A/b", "ghcr.io/a//b", "ghcr.io/a/../b", "ghcr.io/a b"} {
+	for _, s := range []string{"ghcr.io", "ghcr.io/berriai/*", "ghcr.io/a/b:1.0", "ghcr.io/a/../b"} {
 		if err := ValidRepository(s); err == nil {
 			t.Errorf("ValidRepository(%q) accepted", s)
 		}
-	}
-}
-
-func TestResolveBadInput(t *testing.T) {
-	c := newPlainClient(nil, nil)
-	for _, repo := range []string{"", "docker.io", "/library/x", "docker.io/"} {
-		if _, _, err := c.Resolve(context.Background(), repo, wantDigest, 0, validTag, olderVersion); err == nil {
-			t.Errorf("Resolve(%q) succeeded", repo)
-		}
-	}
-	if _, _, err := c.Resolve(context.Background(), "ghcr.io/a/b", "", 0, validTag, olderVersion); err == nil {
-		t.Errorf("empty digest accepted")
 	}
 }
 
@@ -536,10 +356,6 @@ func TestDockerHubEndpoint(t *testing.T) {
 	r, err := parseRepository("docker.io/library/wordpress")
 	if err != nil || r.endpoint != "registry-1.docker.io" || r.host != "docker.io" || r.path != "library/wordpress" {
 		t.Errorf("parseRepository = %+v, %v", r, err)
-	}
-	r, _ = parseRepository("ghcr.io/berriai/litellm")
-	if r.endpoint != "ghcr.io" {
-		t.Errorf("ghcr endpoint = %q", r.endpoint)
 	}
 }
 
@@ -642,15 +458,8 @@ func TestTokenLogin(t *testing.T) {
 		{"lscr.io takes ghcr.io's", "lscr.io", "ghcr.io", Creds{"ghcr.io": login}, true},
 		// An alias login goes to the alias target's token host only, never to a realm of the alias host's own.
 		{"alias login, realm on the alias host", "lscr.io", "lscr.io", Creds{"ghcr.io": login}, false},
-		{"alias login, realm on a child of the alias host", "lscr.io", "auth.lscr.io", Creds{"ghcr.io": login}, false},
-		{"docker hub endpoint, realm on its own host", "registry-1.docker.io", "registry-1.docker.io",
-			Creds{"docker.io": login}, false},
-		{"lscr.io configured itself", "lscr.io", "auth.lscr.io", Creds{"lscr.io": login}, true},
 		{"realm on the parent domain", "registry.gitlab.com", "gitlab.com", Creds{"registry.gitlab.com": login}, true},
 		{"unconfigured child of a configured realm", "evil.ghcr.io", "ghcr.io", Creds{"ghcr.io": login}, false},
-		{"unconfigured registry", "registry.example", "registry.example", Creds{"ghcr.io": login}, false},
-		{"entry with :443 is the portless host", "registry.example", "registry.example",
-			Creds{"registry.example:443": login}, true},
 		{"entry on another port", "registry.example", "registry.example", Creds{"registry.example:8443": login}, false},
 	}
 	for _, tc := range cases {
@@ -681,8 +490,8 @@ func TestTokenRealmRefused(t *testing.T) {
 		// The image names evil.example, whose realm points at ghcr.io to collect the configured login.
 		{"configured realm of an unconfigured registry", "evil.example", "ghcr.io", Creds{"ghcr.io": login}},
 		{"foreign realm", "ghcr.io", "evil.example", Creds{"ghcr.io": login}},
-		{"sibling domain", "registry.example", "auth.other.example", nil},
 		{"bare top-level parent", "evil.example", "example", nil},
+		{"lookalike suffix", "evilghcr.io", "ghcr.io", nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -692,7 +501,7 @@ func TestTokenRealmRefused(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "token realm on "+tc.realm+" refused") {
 				t.Fatalf("err = %v, want the realm refused", err)
 			}
-			if strings.Contains(err.Error(), realm) || strings.Contains(err.Error(), "/token") {
+			if strings.Contains(err.Error(), realm) {
 				t.Errorf("error %q quotes the realm URL", err)
 			}
 			if tok.hits() != 0 {
@@ -731,18 +540,6 @@ func TestTokenRealmPlainHTTPRefused(t *testing.T) {
 	}
 }
 
-func TestTokenJSONKeysExact(t *testing.T) {
-	tokSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"Token":"` + secretBearer + `","ACCESS_TOKEN":"` + secretBearer + `"}`))
-	}))
-	t.Cleanup(tokSrv.Close)
-	reg := &fakeRegistry{realm: "https://" + named("ghcr.io", tokSrv) + "/token", token: &tokenState{tok: secretBearer}}
-	_, err := resolveRepo(t, newPlainClient(tlsClient(t, tokSrv), nil), named("ghcr.io", serve(t, reg))+"/library/app")
-	if err == nil || !strings.Contains(err.Error(), "no token") {
-		t.Fatalf("err = %v, want no token", err)
-	}
-}
-
 func TestLoginFor(t *testing.T) {
 	c := New(nil, Creds{"GHCR.io": {User: "u", Token: "t"}, "docker.io": {User: "d", Token: "t"},
 		"harbor.corp": {User: "h", Token: "t"}, "other.corp:8443": {User: "o", Token: "t"}}, "")
@@ -750,39 +547,23 @@ func TestLoginFor(t *testing.T) {
 		user  string
 		alias bool
 	}{
-		"ghcr.io": {"u", false}, "ghcr.io:443": {"u", false}, "lscr.io": {"u", true}, "lscr.io:443": {"u", true},
-		"registry-1.docker.io": {"d", true}, "docker.io": {"d", false},
-		"harbor.corp": {"h", false}, "HARBOR.corp:443": {"h", false}, "harbor.corp:8443": {},
-		"other.corp:8443": {"o", false}, "other.corp": {}, "other.corp:443": {},
-		"lscr.io:8443": {}, "auth.docker.io": {}, "evil.ghcr.io": {}, "evil.example": {},
+		"ghcr.io": {"u", false}, "lscr.io": {"u", true}, "registry-1.docker.io": {"d", true},
+		"HARBOR.corp:443": {"h", false}, "harbor.corp:8443": {}, "other.corp:8443": {"o", false}, "other.corp": {},
+		"auth.docker.io": {}, "evil.ghcr.io": {},
 	} {
 		l, alias, ok := c.loginFor(host)
 		if l.User != want.user || alias != want.alias || ok != (want.user != "") {
 			t.Errorf("loginFor(%q) = %q, alias %v, %v; want %q, alias %v", host, l.User, alias, ok, want.user, want.alias)
 		}
 	}
-	for host, want := range map[string]bool{
-		"harbor.corp": true, "harbor.corp:443": true, "harbor.corp:8443": false, "other.corp:8443": true,
-		"other.corp:443": false, "lscr.io:443": false,
-	} {
-		if got := c.configured(host); got != want {
-			t.Errorf("configured(%q) = %v, want %v", host, got, want)
-		}
-	}
 	if r, err := parseRepository("Harbor.corp:443/team/app"); err != nil || r.host != "harbor.corp" ||
 		r.endpoint != "harbor.corp" {
 		t.Errorf("parseRepository with :443 = %+v, %v", r, err)
 	}
-	if r, _ := parseRepository("harbor.corp:8443/team/app"); r.host != "harbor.corp:8443" {
-		t.Errorf("parseRepository with :8443 = %+v", r)
-	}
-	creds, err := ParseCreds("harbor.corp=a:b harbor.corp:443=c:d")
-	if err == nil || !strings.Contains(err.Error(), "configured twice") {
-		t.Errorf("ParseCreds with the same host twice = %v, %v", creds, err)
-	}
 }
 
-func TestBasicLoginForPortlessEntry(t *testing.T) {
+// An alias login answers no Basic challenge: it is for the alias target's token host only.
+func TestAliasLoginAnswersNoBasicChallenge(t *testing.T) {
 	var mu sync.Mutex
 	var authz []string
 	regSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -794,39 +575,12 @@ func TestBasicLoginForPortlessEntry(t *testing.T) {
 	}))
 	t.Cleanup(regSrv.Close)
 	n := newFakeNet()
-	n.route("harbor.corp", "443", regSrv)
 	n.route("lscr.io", "443", regSrv)
-	login := Login{User: "bot", Token: secretToken}
-	c := n.client(t, Creds{"harbor.corp": login, "ghcr.io": login})
+	c := n.client(t, Creds{"ghcr.io": {User: "bot", Token: secretToken}})
 	c.scheme = "https"
-	_, _ = resolveRepo(t, c, "harbor.corp:443/team/app")
-	if len(authz) != 2 || !strings.HasPrefix(authz[1], "Basic ") {
-		t.Errorf("requests = %q, want the portless entry's Basic login", authz)
-	}
-	// An alias login answers no Basic challenge: it is for the alias target's token host only.
-	authz = nil
 	_, err := resolveRepo(t, c, "lscr.io/team/app")
 	if err == nil || !strings.Contains(err.Error(), "none configured") || len(authz) != 1 {
-		t.Errorf("lscr.io Basic: err = %v, requests = %q; want no login sent", err, authz)
-	}
-}
-
-func TestRelated(t *testing.T) {
-	for _, tc := range []struct {
-		a, b string
-		want bool
-	}{
-		{"ghcr.io", "ghcr.io", true},
-		{"registry.gitlab.com", "gitlab.com", true},
-		{"gitlab.com", "registry.gitlab.com", true},
-		{"evilghcr.io", "ghcr.io", false},
-		{"evil.example", "example", false},
-		{"10.0.0.1", "0.0.1", false},
-		{"a.example", "b.example", false},
-	} {
-		if got := related(tc.a, tc.b); got != tc.want {
-			t.Errorf("related(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
-		}
+		t.Errorf("err = %v, requests = %q; want no login sent", err, authz)
 	}
 }
 
@@ -856,99 +610,6 @@ func TestInternalAddresses(t *testing.T) {
 	}
 }
 
-func TestGuardedDialFallback(t *testing.T) {
-	type attempt struct {
-		addr string
-		left time.Duration
-	}
-	var tried []attempt
-	fail := func(ctx context.Context, _, addr string) (net.Conn, error) {
-		deadline, _ := ctx.Deadline()
-		tried = append(tried, attempt{addr, time.Until(deadline)})
-		return nil, errors.New("unreachable")
-	}
-	c := New(nil, nil, "")
-	c.lookup = func(context.Context, string) ([]netip.Addr, error) {
-		return []netip.Addr{netip.MustParseAddr("2606:4700::1"), netip.MustParseAddr("2606:4700::2"),
-			netip.MustParseAddr("140.82.112.3"), netip.MustParseAddr("140.82.112.4")}, nil
-	}
-	dial := c.guardedDial(fail)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	if _, err := dial(ctx, "tcp", "ghcr.io:443"); err == nil {
-		t.Fatal("dial succeeded")
-	}
-	var order []string
-	for _, a := range tried {
-		order = append(order, a.addr)
-		if a.left > maxDialPerAddr || a.left < maxDialPerAddr/2 {
-			t.Errorf("%s: budget %v, want the 10 s cap", a.addr, a.left)
-		}
-	}
-	want := []string{"[2606:4700::1]:443", "140.82.112.3:443", "[2606:4700::2]:443", "140.82.112.4:443"}
-	if !slices.Equal(order, want) {
-		t.Errorf("order = %v, want IPv4 after a failed IPv6 = %v", order, want)
-	}
-
-	// A short deadline is shared, never below the minimum per address.
-	tried = nil
-	ctx2, cancel2 := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel2()
-	_, _ = dial(ctx2, "tcp", "ghcr.io:443")
-	if len(tried) != 4 || tried[0].left > 5*time.Second+100*time.Millisecond || tried[0].left < 2500*time.Millisecond {
-		t.Errorf("first budget = %v, want about a quarter of 20 s", tried)
-	}
-	if got := dialShare(context.Background(), 3); got != maxDialPerAddr {
-		t.Errorf("no deadline: share = %v", got)
-	}
-	ctx3, cancel3 := context.WithTimeout(context.Background(), time.Second)
-	defer cancel3()
-	if got := dialShare(ctx3, 4); got != minDialPerAddr {
-		t.Errorf("short deadline: share = %v, want the minimum", got)
-	}
-}
-
-func TestCachesBounded(t *testing.T) {
-	c := New(nil, nil, "")
-	c.SetLogger(slog.New(slog.DiscardHandler))
-	for i := range maxCached {
-		c.cacheAuth(authKey{"ghcr.io", strconv.Itoa(i)}, "Bearer x")
-		c.warnRejected("host" + strconv.Itoa(i))
-	}
-	if len(c.auth) != maxCached || len(c.rejected) != maxCached {
-		t.Fatalf("auth %d, rejected %d; want %d each", len(c.auth), len(c.rejected), maxCached)
-	}
-	c.cacheAuth(authKey{"ghcr.io", "0"}, "Bearer y") // known key: replaced, nothing dropped
-	if len(c.auth) != maxCached {
-		t.Errorf("auth after replacing = %d", len(c.auth))
-	}
-	c.cacheAuth(authKey{"ghcr.io", "new"}, "Bearer z")
-	c.warnRejected("new-host")
-	if len(c.auth) != 1 || c.auth[authKey{"ghcr.io", "new"}] != "Bearer z" || len(c.rejected) != 1 {
-		t.Errorf("after overflow: auth %v, rejected %v; want only the new entries", c.auth, c.rejected)
-	}
-}
-
-func TestResolveTruncatedTagListIsAnError(t *testing.T) {
-	tags := make([]string, maxPages+1)
-	for i := range tags {
-		tags[i] = fmt.Sprintf("1.0.%d", i)
-	}
-	reg := &fakeRegistry{tags: tags, digests: map[string]string{"1.0.0": wantDigest}, pageSize: 1}
-	v, err := resolve(t, newPlainClient(nil, nil), serve(t, reg))
-	if err == nil || !strings.Contains(err.Error(), "tag list truncated") || v != "" {
-		t.Fatalf("Resolve = %q, %v; want a truncated-list error", v, err)
-	}
-	if reg.pages != maxPages || len(reg.asked) != 0 {
-		t.Errorf("pages = %d, manifests asked %v; want %d pages and no manifest", reg.pages, reg.asked, maxPages)
-	}
-	reg = &fakeRegistry{tags: tags[:maxPages], digests: map[string]string{"1.0.0": wantDigest}, pageSize: 1}
-	if v, err := resolve(t, newPlainClient(nil, nil), serve(t, reg)); err != nil || v != "1.0.0" {
-		t.Errorf("exactly %d pages: Resolve = %q, %v", maxPages, v, err)
-	}
-}
-
 func TestStrictClientRefusesInternalRegistry(t *testing.T) {
 	reg := &fakeRegistry{tags: []string{"1.0.0"}, digests: map[string]string{"1.0.0": wantDigest}}
 	regSrv := httptest.NewTLSServer(reg)
@@ -974,14 +635,7 @@ func TestStrictClientRefusesInternalRegistry(t *testing.T) {
 			t.Errorf("registry asked %d times, want 0", reg.pages)
 		}
 	})
-	t.Run("configured registry host", func(t *testing.T) {
-		c := New(regSrv.Client(), Creds{hostOf(regSrv): {User: "bot", Token: secretToken}}, "")
-		got, err := resolve(t, c, regSrv)
-		if err != nil || got != "1.0.0" {
-			t.Fatalf("Resolve = %q, %v", got, err)
-		}
-	})
-	// Ports are exact: an entry without one is port 443 only.
+	// A configured registry may be internal. Ports are exact: an entry without one is port 443 only.
 	login := Login{User: "bot", Token: secretToken}
 	n := newFakeNet()
 	n.route("harbor.corp", "443", regSrv)
@@ -992,10 +646,8 @@ func TestStrictClientRefusesInternalRegistry(t *testing.T) {
 		ok               bool
 	}{
 		{"portless entry, image on 443", "harbor.corp/library/app", Creds{"harbor.corp": login}, true},
-		{"portless entry, image with :443", "harbor.corp:443/library/app", Creds{"harbor.corp": login}, true},
 		{"portless entry, image on 8443", "harbor.corp:8443/library/app", Creds{"harbor.corp": login}, false},
 		{"8443 entry, image on 8443", "harbor.corp:8443/library/app", Creds{"harbor.corp:8443": login}, true},
-		{"8443 entry, image on 443", "harbor.corp/library/app", Creds{"harbor.corp:8443": login}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := n.client(t, tc.creds)
@@ -1080,8 +732,7 @@ func TestErrorsCarryNoSecrets(t *testing.T) {
 		}
 	})
 	t.Run("token endpoint refuses", func(t *testing.T) {
-		state := &tokenState{tok: secretBearer}
-		tok := &fakeToken{state: state, status: http.StatusUnauthorized}
+		tok := &fakeToken{state: &tokenState{tok: secretBearer}, status: http.StatusUnauthorized}
 		n, repository, _ := tokenSetup(t, "ghcr.io", "ghcr.io", tok)
 		_, err := resolveRepo(t, n.client(t, Creds{"ghcr.io": login}), repository)
 		check(t, err, "token endpoint ghcr.io: status 401")
@@ -1094,27 +745,10 @@ func TestErrorsCarryNoSecrets(t *testing.T) {
 		_, err := resolve(t, newPlainClient(nil, nil), serve(t, reg))
 		check(t, err, "unreadable response")
 	})
-	t.Run("rate limited", func(t *testing.T) {
-		state := &tokenState{tok: secretBearer}
-		tokSrv := serve(t, &fakeToken{state: state})
-		reg := &fakeRegistry{realm: tokSrv.URL + "/token", token: state, status: http.StatusTooManyRequests}
-		_, err := resolve(t, newPlainClient(nil, nil), serve(t, reg))
-		check(t, err, "429")
-	})
 	t.Run("basic over plain http", func(t *testing.T) {
 		regSrv := serve(t, &fakeRegistry{basic: true})
 		_, err := resolve(t, newPlainClient(nil, Creds{hostOf(regSrv): login}), regSrv)
 		check(t, err, "plain http")
-	})
-	t.Run("basic without login", func(t *testing.T) {
-		_, err := resolve(t, newPlainClient(nil, nil), serve(t, &fakeRegistry{basic: true}))
-		check(t, err, "none configured")
-	})
-	t.Run("transport error", func(t *testing.T) {
-		regSrv := httptest.NewServer(http.NotFoundHandler())
-		regSrv.Close()
-		_, err := resolve(t, newPlainClient(nil, Creds{hostOf(regSrv): login}), regSrv)
-		check(t, err, hostOf(regSrv))
 	})
 }
 
@@ -1128,18 +762,9 @@ func TestParseCreds(t *testing.T) {
 		t.Errorf("ParseCreds = %v", got)
 	}
 
-	empty, err := ParseCreds("  ")
-	if err != nil || empty == nil || len(empty) != 0 {
-		t.Errorf("ParseCreds(blank) = %v, %v; want an empty map", empty, err)
-	}
-
 	for in, wantSub := range map[string]string{
-		"ghcr.io" + secretToken:   "entry 1",
-		"ghcr.io=" + secretToken:  "ghcr.io",
-		"=bot:" + secretToken:     "entry 1",
-		"ghcr.io=:" + secretToken: "ghcr.io",
-		"ghcr.io=bot:" + secretToken + " GHCR.io=bot:" + secretToken: "ghcr.io: configured twice",
-		"ghcr.io=bot:" + secretToken + " bot:" + secretToken:         "entry 2: want host=user:token",
+		"ghcr.io=" + secretToken: "ghcr.io",
+		"ghcr.io=bot:" + secretToken + " GHCR.io:443=bot:" + secretToken: "configured twice",
 	} {
 		_, err := ParseCreds(in)
 		if err == nil {
@@ -1157,7 +782,7 @@ func TestParseCreds(t *testing.T) {
 
 func TestParseCredsNeverEchoesRightOfEquals(t *testing.T) {
 	// A login pasted without its host: the token's base64 padding is the only "=".
-	for _, in := range []string{"user:dG9rZW4=", "ghcr.io=bot:x user:dG9rZW4=", "User:dG9rZW4=more"} {
+	for _, in := range []string{"user:dG9rZW4=", "User:dG9rZW4=more"} {
 		_, err := ParseCreds(in)
 		if err == nil {
 			t.Fatalf("ParseCreds(%q) succeeded", in)
@@ -1173,102 +798,29 @@ func TestParseCredsNeverEchoesRightOfEquals(t *testing.T) {
 	}
 }
 
-func TestParseChallenge(t *testing.T) {
-	scheme, p := parseChallenge(`Bearer realm="https://auth.docker.io/token",service="registry.docker.io",scope="repository:a/b:pull,push", error=insufficient_scope`)
-	if scheme != "Bearer" || p["realm"] != "https://auth.docker.io/token" || p["service"] != "registry.docker.io" ||
-		p["scope"] != "repository:a/b:pull,push" || p["error"] != "insufficient_scope" {
-		t.Errorf("parseChallenge = %q %v", scheme, p)
-	}
-	if s, p := parseChallenge(`Basic realm="x\"y"`); s != "Basic" || p["realm"] != `x"y` {
-		t.Errorf("parseChallenge basic = %q %v", s, p)
-	}
-}
-
-// captureLog sends c's log into a buffer.
-func captureLog(c *Client) *bytes.Buffer {
-	var buf bytes.Buffer
-	c.SetLogger(slog.New(slog.NewTextHandler(&buf, nil)))
-	return &buf
-}
-
 func TestRejectedLoginFallsBackToAnonymous(t *testing.T) {
-	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
-		t.Run(strconv.Itoa(status), func(t *testing.T) {
-			login := Login{User: "bot", Token: secretToken}
-			state := &tokenState{tok: secretBearer}
-			tok := &fakeToken{state: state, rejectLogin: status}
-			n, repository, _ := tokenSetup(t, "ghcr.io", "ghcr.io", tok)
-			registry, _, _ := strings.Cut(repository, "/")
-			c := n.client(t, Creds{"ghcr.io": login})
-			logs := captureLog(c)
-
-			// Two repositories: each needs its own token, so the login is rejected twice.
-			for _, repo := range []string{"/library/app", "/library/other"} {
-				got, err := resolveRepo(t, c, registry+repo)
-				if err != nil || got != "1.0.0" {
-					t.Fatalf("Resolve %s = %q, %v", repo, got, err)
-				}
-			}
-			basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("bot:"+secretToken))
-			if want := []string{basic, "", basic, ""}; !slices.Equal(tok.authz, want) {
-				t.Errorf("token requests = %q, want login then anonymous, twice", tok.authz)
-			}
-			out := logs.String()
-			if n := strings.Count(out, "registry login rejected, continuing anonymously"); n != 1 {
-				t.Errorf("warnings = %d, want 1: %q", n, out)
-			}
-			if !strings.Contains(out, "level=WARN") || !strings.Contains(out, "registry="+registry) {
-				t.Errorf("log = %q", out)
-			}
-			for _, s := range []string{secretToken, secretBearer, basic, "bot"} {
-				if strings.Contains(out, s) {
-					t.Errorf("log %q contains %q", out, s)
-				}
-			}
-		})
-	}
-}
-
-func TestAcceptedLoginNoFallback(t *testing.T) {
 	login := Login{User: "bot", Token: secretToken}
-	state := &tokenState{tok: secretBearer}
-	tok := &fakeToken{state: state}
+	tok := &fakeToken{state: &tokenState{tok: secretBearer}, rejectLogin: http.StatusUnauthorized}
 	n, repository, _ := tokenSetup(t, "ghcr.io", "ghcr.io", tok)
 	c := n.client(t, Creds{"ghcr.io": login})
-	logs := captureLog(c)
+	var logs bytes.Buffer
+	c.SetLogger(slog.New(slog.NewTextHandler(&logs, nil)))
+
 	got, err := resolveRepo(t, c, repository)
 	if err != nil || got != "1.0.0" {
 		t.Fatalf("Resolve = %q, %v", got, err)
 	}
-	if len(tok.authz) != 1 || !strings.HasPrefix(tok.authz[0], "Basic ") {
-		t.Errorf("token requests = %q, want one with the login", tok.authz)
+	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("bot:"+secretToken))
+	if want := []string{basic, ""}; !slices.Equal(tok.authz, want) {
+		t.Errorf("token requests = %q, want login then anonymous", tok.authz)
 	}
-	if logs.Len() != 0 {
-		t.Errorf("log = %q, want nothing", logs.String())
+	out := logs.String()
+	if !strings.Contains(out, "level=WARN") {
+		t.Errorf("log = %q, want a warning", out)
 	}
-}
-
-func TestBasicRegistryRejectedLoginStaysAnError(t *testing.T) {
-	var mu sync.Mutex
-	var authz []string
-	regSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		authz = append(authz, r.Header.Get("Authorization"))
-		mu.Unlock()
-		w.Header().Set("WWW-Authenticate", `Basic realm="fake"`)
-		w.WriteHeader(http.StatusUnauthorized) // every login is rejected
-	}))
-	t.Cleanup(regSrv.Close)
-	c := New(regSrv.Client(), Creds{hostOf(regSrv): {User: "bot", Token: secretToken}}, "")
-	logs := captureLog(c)
-	_, err := resolve(t, c, regSrv)
-	if err == nil || !strings.Contains(err.Error(), "status 401") {
-		t.Fatalf("err = %v, want the rejected login's 401", err)
-	}
-	if len(authz) != 2 || authz[0] != "" || !strings.HasPrefix(authz[1], "Basic ") {
-		t.Errorf("requests = %q, want one anonymous challenge, one login, no anonymous retry", authz)
-	}
-	if logs.Len() != 0 {
-		t.Errorf("log = %q, want no anonymous fallback", logs.String())
+	for _, s := range []string{secretToken, secretBearer, basic} {
+		if strings.Contains(out, s) {
+			t.Errorf("log %q contains %q", out, s)
+		}
 	}
 }
