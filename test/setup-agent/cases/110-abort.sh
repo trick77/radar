@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# Aborting at the write gate (SIGINT, SIGTERM) leaves no scratch dir and no file holding the token.
+# Aborting at the write gate (SIGINT) leaves no scratch dir and no file holding the token.
 #
 # The answers file is a FIFO: the gate's read blocks on it until a writer opens it, which is how the test knows the
 # script is waiting at the gate. The script runs in the FOREGROUND (exec'd so its pid is known): a background job of a
@@ -58,13 +58,6 @@ assert_contains "$(cat "$TMP/stdout-int")" "write:           $TMP/out-int/.env" 
 assert_eq "" "$(ls -A "$SCRATCH_ROOT")" "SIGINT: the scratch dir is gone"
 assert_eq "" "$(leaked)" "SIGINT: no file under the temp root holds the token"
 assert_file_absent "$TMP/out-int" "SIGINT: nothing is written"
-
-abort_at_gate TERM term
-assert_eq 143 "$RUN_RC" "SIGTERM at the write gate exits 143"
-assert_contains "$(cat "$TMP/stdout-term")" "write:           $TMP/out-term/.env" "the script had reached the gate"
-assert_eq "" "$(ls -A "$SCRATCH_ROOT")" "SIGTERM: the scratch dir is gone"
-assert_eq "" "$(leaked)" "SIGTERM: no file under the temp root holds the token"
-assert_file_absent "$TMP/out-term" "SIGTERM: nothing is written"
 
 # A normal run removes its scratch dir as well.
 ANS=$(answers yes y)

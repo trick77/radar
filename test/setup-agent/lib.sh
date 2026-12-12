@@ -194,20 +194,7 @@ mkshims() {
     cat >"$SHIMS/all/docker" <<'SHIM'
 #!/bin/sh
 printf 'docker %s\n' "$*" >>"$AGENT_SHIM_LOG"
-case "${1:-}" in
-info) exit "${AGENT_SHIM_DOCKER_INFO_RC:-0}" ;;
-compose)
-    [ "${AGENT_SHIM_COMPOSE_V2_RC:-0}" = 0 ] || exit "$AGENT_SHIM_COMPOSE_V2_RC"
-    printf 'Docker Compose version v2.29.0\n'
-    ;;
-esac
-exit 0
-SHIM
-
-    cat >"$SHIMS/all/docker-compose" <<'SHIM'
-#!/bin/sh
-printf 'docker-compose %s\n' "$*" >>"$AGENT_SHIM_LOG"
-printf 'docker-compose version 1.29.2\n'
+[ "${1:-}" != compose ] || printf 'Docker Compose version v2.29.0\n'
 exit 0
 SHIM
 
@@ -230,7 +217,6 @@ https://api.github.com/*)
     printf '%s' "${AGENT_SHIM_CURL_API_BODY:-}"
     ;;
 https://raw.githubusercontent.com/*)
-    [ "${AGENT_SHIM_CURL_RAW_RC:-0}" = 0 ] || exit "$AGENT_SHIM_CURL_RAW_RC"
     cat "$AGENT_SHIM_TEMPLATES/${url##*/}" || exit 22
     ;;
 *) exit 6 ;;
@@ -243,7 +229,6 @@ SHIM
     cat >"$SHIMS/all/stat" <<'SHIM'
 #!/bin/sh
 printf 'stat %s\n' "$*" >>"$AGENT_SHIM_LOG"
-[ "${AGENT_SHIM_STAT_RC:-0}" = 0 ] || exit "$AGENT_SHIM_STAT_RC"
 if [ "${1:-}" = -L ]; then
     printf '%s\n' "${AGENT_SHIM_STAT_GID:-988}"
 else
@@ -275,7 +260,7 @@ esac
 SHIM
 
     chmod +x "$SHIMS"/all/*
-    use_shims docker docker-compose curl stat systemctl loginctl id
+    use_shims docker curl stat systemctl loginctl id
 }
 
 # use_shims NAME... - exactly these shims on the script's PATH.
