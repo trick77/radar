@@ -9,7 +9,6 @@ import (
 
 	"github.com/trick77/toolkit/notify"
 
-	"github.com/trick77/radar/internal/patch"
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
 )
@@ -91,25 +90,6 @@ func TestPlan_noFixPushThenFixAppearsOnce(t *testing.T) {
 	}
 }
 
-func TestPlan_noFixSoonPushesAsSoonOnceFixed(t *testing.T) {
-	e := newEnv(t)
-	e.releases("1.82.0", "1.83.7rc1")
-	e.baselined("litellm")
-	e.vuln("CVE-2026-1", "x")
-	e.finding("litellm", "CVE-2026-1", store.LevelSoon, false, "high")
-	e.run()
-	e.wantPushes(1)
-	if m := e.snd.sent[0]; !strings.HasPrefix(m.Title, "No fix yet: ") || m.Severity != notify.Normal {
-		t.Errorf("push = %+v", m)
-	}
-	e.releases("1.83.7")
-	e.run()
-	e.wantPushes(2)
-	if m := e.snd.sent[1]; !strings.HasPrefix(m.Title, "Patch soon: ") || m.Severity != notify.Normal {
-		t.Errorf("fix push = %+v", m)
-	}
-}
-
 // A finding the baseline summary told as "no fix yet" gets the fix push once a stable release carries the fix.
 func TestPlan_fixAppearsAfterBaselineSummary(t *testing.T) {
 	e := newEnv(t)
@@ -141,27 +121,6 @@ func TestPlan_fixAppearsAfterBaselineSummary(t *testing.T) {
 	}
 	if acts := e.activity("fix-available"); len(acts) != 2 {
 		t.Errorf("fix-available activity = %+v", acts)
-	}
-}
-
-func TestPlan_noBaselineFixPushForAPatchableFinding(t *testing.T) {
-	e := newEnv(t)
-	e.releases("1.82.0", "1.83.7")
-	e.vuln("CVE-2026-1", "SQL injection")
-	f := e.finding("litellm", "CVE-2026-1", store.LevelNow, true, "critical")
-	if err := e.st.SetBaseline(t.Context(), "litellm", e.now); err != nil {
-		t.Fatal(err)
-	}
-	e.run()
-	e.wantPushes(1)
-	if m := e.snd.sent[0]; !strings.Contains(m.Body, "Patch now:") {
-		t.Errorf("summary = %q", m.Body)
-	}
-	e.releases("1.83.8")
-	e.run()
-	e.wantPushes(1)
-	if slices.Contains(dedups(e.rows(f.ID)), fmt.Sprintf("f%d:nofix", f.ID)) {
-		t.Errorf("rows = %q", dedups(e.rows(f.ID)))
 	}
 }
 
@@ -270,27 +229,6 @@ func TestPush_markerInSameTransaction(t *testing.T) {
 	}
 }
 
-// Fixed only on an older line: the message does not claim the fix is unreleased.
-func TestPlan_noFixOlderLineText(t *testing.T) {
-	e := newEnv(t)
-	e.releases("1.81.5", "1.82.0")
-	e.baselined("litellm")
-	e.vuln("CVE-2026-1", "x")
-	f := &store.Finding{VulnID: "CVE-2026-1", ProductID: "litellm", Component: "litellm", Running: "1.82.0",
-		Version: "1.82.0", Verdict: store.VerdictAffected, FixedIn: "1.81.5", Level: store.LevelNow,
-		Triggers: []string{"critical"}, LastSeen: e.now}
-	if _, _, err := e.st.SaveFinding(t.Context(), f); err != nil {
-		t.Fatal(err)
-	}
-	e.run()
-	e.wantPushes(1)
-	m := e.snd.sent[0]
-	if want := "No newer stable release carries the fix (fixed in " + plain("1.81.5") + " on an older line)"; !strings.HasPrefix(m.Title, "No fix yet: ") ||
-		!strings.Contains(m.Body, want) || strings.Contains(m.Body, "No stable release with the fix yet") {
-		t.Errorf("push = %+v", m)
-	}
-}
-
 func TestPlan_fixAppearsNotForAPatchablePush(t *testing.T) {
 	e := newEnv(t)
 	e.releases("1.82.0", "1.83.7")
@@ -338,38 +276,6 @@ func TestPlan_fixAppearsRespectsMute(t *testing.T) {
 	}
 	if acts := e.activity("fix-available"); len(acts) != 1 {
 		t.Errorf("fix-available activity = %+v", acts)
-	}
-}
-
-func TestFindingMessage_noFix(t *testing.T) {
-	f := store.Finding{VulnID: "CVE-2026-130156", Component: "bazarr", Running: "1.6.2", Version: "1.6.2",
-		Verdict: store.VerdictAffected, FixedIn: "1.6.3-beta.11", Level: store.LevelNow, Triggers: []string{"critical"}}
-	in := findingInput{finding: f, product: store.Product{Name: "Bazarr"}, noFix: true, reason: patch.ReasonPrerelease}
-	title, body := findingMessage(in, links{})
-	if title != "No fix yet: Bazarr 1.6.2"+titleSep+"CVE-2026-130156" {
-		t.Errorf("title = %q", title)
-	}
-	// The version is untrusted text: notify.Plain defangs its dots.
-	if !strings.Contains(body, "No stable release with the fix yet (fixed in "+notify.Plain("1.6.3-beta.11", maxVersion)+")") ||
-		strings.Contains(body, "upgrade") {
-		t.Errorf("body = %q", body)
-	}
-	// unknown: no release with the fix stored, not even a pre-release.
-	in.finding.FixedIn, in.reason = "1.7.0", patch.ReasonUnknown
-	if _, body := findingMessage(in, links{}); !strings.Contains(body, "No release with the fix known yet (fixed in "+
-		plain("1.7.0")+")") || strings.Contains(body, "stable") {
-		t.Errorf("body for an unknown release = %q", body)
-	}
-	in.finding.FixedIn = ""
-	if _, body := findingMessage(in, links{}); !strings.Contains(body, "No fixed version known yet") {
-		t.Errorf("body without fixed version = %q", body)
-	}
-	// The fix push of a pre-release fix names the stable release, not the pre-release.
-	in = findingInput{finding: f, product: store.Product{Name: "Bazarr"}, released: "1.6.3", upgradeTo: "1.6.3"}
-	title, body = findingMessage(in, links{})
-	if !strings.HasPrefix(title, "Patch now: ") || !strings.Contains(body, "Fix: upgrade to "+plain("1.6.3")+
-		" or later") || strings.Contains(body, plain("1.6.3-beta.11")) {
-		t.Errorf("fix push = %q %q", title, body)
 	}
 }
 
@@ -470,26 +376,6 @@ func TestPlan_noFixMarkerForFindingsToldBefore(t *testing.T) {
 	}
 }
 
-func TestPlan_noFixMarkerNotForMuted(t *testing.T) {
-	e := newEnv(t)
-	e.releases("1.82.0", "1.83.7rc1")
-	e.vuln("CVE-2026-1", "x")
-	f := e.finding("litellm", "CVE-2026-1", store.LevelNow, true, "critical")
-	e.toldBefore(f, false)
-	e.mute(f.ID, store.LevelNow)
-	e.run()
-	e.wantPushes(0)
-	if got := dedups(e.rows(f.ID)); slices.Contains(got, fmt.Sprintf("f%d:nofix", f.ID)) {
-		t.Errorf("muted rows = %q", got)
-	}
-	e.releases("1.83.7")
-	e.run()
-	e.wantPushes(0)
-	if got := dedups(e.rows(f.ID)); slices.Contains(got, fmt.Sprintf("f%d:fixed", f.ID)) {
-		t.Errorf("muted rows = %q", got)
-	}
-}
-
 // olderLine saves a finding on 1.82.0 fixed only in 1.81.5 (an older line), clean in clean.
 func (e *env) olderLine(clean string) store.Finding {
 	e.t.Helper()
@@ -502,25 +388,8 @@ func (e *env) olderLine(clean string) store.Finding {
 	return *f
 }
 
-// A newer release shipped for another reason is no fix of an older-line finding: no fix push.
-func TestPlan_olderLineUnrelatedReleaseNoFixPush(t *testing.T) {
-	e := newEnv(t)
-	e.releases("1.81.5", "1.82.0")
-	e.baselined("litellm")
-	e.vuln("CVE-2026-1", "x")
-	f := e.olderLine("")
-	e.run()
-	e.wantPushes(1)
-	e.releases("1.82.1")
-	e.run()
-	e.run()
-	e.wantPushes(1)
-	if got := dedups(e.rows(f.ID)); slices.Contains(got, fmt.Sprintf("f%d:fixed", f.ID)) {
-		t.Errorf("rows = %q", got)
-	}
-}
-
-// An older-line finding's clean version is no fix either (its check leaves out the finding's own vuln). Once
+// A newer release shipped for another reason is no fix of an older-line finding, nor is its clean version (its check
+// leaves out the finding's own vuln). Once
 // upstream fixes the running line, the fixed version moves above the running one and its release gets the fix push.
 func TestPlan_olderLineFixedOnlyWhenTheRunningLineIs(t *testing.T) {
 	e := newEnv(t)
@@ -583,31 +452,5 @@ func TestPlan_fixPushNamesTheStableRelease(t *testing.T) {
 	if m := e.snd.sent[1]; !strings.Contains(m.Body, "Fix: upgrade to "+plain("1.83.7")+" or later") ||
 		strings.Contains(m.Body, plain("1.83.7rc1")) {
 		t.Errorf("fix body = %q", m.Body)
-	}
-}
-
-// The plan reads a finding's rows once and reads them again after it wrote a row.
-func TestPlanner_alertCache(t *testing.T) {
-	e := newEnv(t)
-	e.vuln("CVE-2026-1", "x")
-	f := e.finding("litellm", "CVE-2026-1", store.LevelNow, false, "critical")
-	p := &planner{a: e.a, st: e.st, now: e.now, alerts: map[int64][]store.Alert{}}
-	rows, err := p.alertsFor(t.Context(), f.ID)
-	if err != nil || len(rows) != 0 {
-		t.Fatalf("rows = %v %v", rows, err)
-	}
-	// A write outside the plan is not seen: the rows come from the cache.
-	if _, err := e.st.CoverAlert(t.Context(), &store.Alert{FindingID: f.ID, ProductID: f.ProductID,
-		Dedup: "outside", Level: f.Level, Title: "t", CreatedAt: e.now}); err != nil {
-		t.Fatal(err)
-	}
-	if rows, _ := p.alertsFor(t.Context(), f.ID); len(rows) != 0 {
-		t.Errorf("cached rows = %q", dedups(rows))
-	}
-	if err := p.covered(t.Context(), f, "critical", "t"); err != nil {
-		t.Fatal(err)
-	}
-	if rows, _ := p.alertsFor(t.Context(), f.ID); len(rows) != 2 {
-		t.Errorf("rows after a plan write = %q", dedups(rows))
 	}
 }

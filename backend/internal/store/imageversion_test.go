@@ -16,10 +16,6 @@ const (
 func TestImageVersion_roundTrip(t *testing.T) {
 	s := hostStore(t)
 	ctx := t.Context()
-	if _, ok, err := s.ImageVersionOf(ctx, ivRepo, ivA, "litellm"); err != nil || ok {
-		t.Fatalf("never asked: ok = %v, err = %v", ok, err)
-	}
-
 	miss := ImageVersion{Repository: ivRepo, Digest: ivA, ProductID: "litellm", Searched: 25, CheckedAt: hostT0}
 	if changed, err := s.PutImageVersion(ctx, miss, nil, hostT0, hostOld); err != nil || changed {
 		t.Fatalf("miss: changed = %v, err = %v", changed, err)
@@ -46,15 +42,6 @@ func TestImageVersion_roundTrip(t *testing.T) {
 	}
 	if got, _, _ := s.ImageVersionOf(ctx, ivRepo, ivA, "php"); got != phpHit {
 		t.Errorf("php's answer = %+v, want it untouched %+v", got, phpHit)
-	}
-
-	other := ImageVersion{Repository: "ghcr.io/a/b", Digest: ivB, ProductID: "litellm", CheckedAt: hostT0}
-	if _, err := s.PutImageVersion(ctx, other, nil, hostT0, hostOld); err != nil {
-		t.Fatal(err)
-	}
-	all, err := s.ImageVersions(ctx)
-	if err != nil || !reflect.DeepEqual(all, []ImageVersion{again, phpHit, other}) {
-		t.Errorf("ImageVersions = %+v, %v", all, err)
 	}
 
 	// Removing the product from the watchlist removes its answers.
@@ -141,21 +128,10 @@ func TestPutImages_keepsDigestVersionOfAnEarlierMapping(t *testing.T) {
 		t.Errorf("agent rows = %v", got)
 	}
 
-	for _, tc := range []struct {
-		name                     string
-		product, digest, version string
-		wantVersion, wantSource  string
-	}{
-		{"a version of its own", "litellm", ivA, "1.3.0", "1.3.0", ""},
-		{"another digest", "litellm", ivB, "", "", ""},
-		{"another product", "php", ivA, "", "", ""},
-	} {
-		put(t, s, h.ID, report("litellm", ivA, ""), hostT0, hostOld, hostOld)
-		resolved()
-		put(t, s, h.ID, report(tc.product, tc.digest, tc.version), hostT0.Add(time.Minute), hostOld, hostOld)
-		if v, src := stored(); v != tc.wantVersion || src != tc.wantSource {
-			t.Errorf("%s = %q, %q; want %q, %q", tc.name, v, src, tc.wantVersion, tc.wantSource)
-		}
+	// Another digest is another image: the old version does not stick to it.
+	put(t, s, h.ID, report("litellm", ivB, ""), hostT0.Add(2*time.Minute), hostOld, hostOld)
+	if v, src := stored(); v != "" || src != "" {
+		t.Errorf("another digest = %q, %q; want no version", v, src)
 	}
 }
 

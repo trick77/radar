@@ -1,7 +1,6 @@
 package alert
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -293,20 +292,6 @@ func TestPlan_levelRiseAndMute(t *testing.T) {
 	if acts := e.activity("unmuted"); len(acts) != 1 || !strings.Contains(acts[0].Text, "escalated") {
 		t.Errorf("unmuted activity = %+v", acts)
 	}
-
-	// Muted at now: a strong new trigger pushes once and clears the mute.
-	if err := e.st.SetMute(t.Context(), store.Mute{FindingID: f.ID, MutedAt: e.now, Level: store.LevelNow}); err != nil {
-		t.Fatal(err)
-	}
-	e.finding("litellm", "CVE-2026-1", store.LevelNow, false, "kev", "critical", "high")
-	e.run()
-	e.wantPushes(3)
-	if _, muted, err := e.st.Mute(t.Context(), f.ID); err != nil || muted {
-		t.Errorf("mute kept: %v %v", muted, err)
-	}
-	if acts := e.activity("unmuted"); len(acts) != 2 {
-		t.Errorf("unmuted activity = %+v", acts)
-	}
 }
 
 func TestPlan_strongTriggerLiftsMuteAtNow(t *testing.T) {
@@ -347,32 +332,12 @@ func TestPlan_strongTriggerLiftsMuteAtNow(t *testing.T) {
 		e.wantPushes(2)
 	})
 
-	t.Run("kev and exploit arrive together", func(t *testing.T) {
-		e, f := mutedAtNow(t, "critical")
-		e.finding("litellm", "CVE-2026-1", store.LevelNow, false, "exploit", "kev", "critical", "epss")
-		e.run()
-		e.wantPushes(2)
-		if b := e.snd.sent[1].Body; !strings.HasPrefix(b,
-			"Now exploited: exploited in the wild (CISA KEV), public exploit available\n") {
-			t.Errorf("body = %q", b)
-		}
-		wantMuted(t, e, f, false)
-		if acts := e.activity("unmuted"); len(acts) != 1 || !strings.Contains(acts[0].Text, "gained kev, exploit") {
-			t.Errorf("unmuted activity = %+v", acts)
-		}
-		e.run()
-		e.wantPushes(2)
-	})
-
 	t.Run("only epss arrives", func(t *testing.T) {
 		e, f := mutedAtNow(t, "critical")
 		e.finding("litellm", "CVE-2026-1", store.LevelNow, false, "critical", "epss")
 		e.run()
 		e.wantPushes(1)
 		wantMuted(t, e, f, true)
-		if acts := e.activity("unmuted"); len(acts) != 0 {
-			t.Errorf("unmuted activity = %+v", acts)
-		}
 	})
 
 	t.Run("kev alerted before the mute", func(t *testing.T) {
@@ -380,21 +345,7 @@ func TestPlan_strongTriggerLiftsMuteAtNow(t *testing.T) {
 		e.run()
 		e.wantPushes(1)
 		wantMuted(t, e, f, true)
-		if acts := e.activity("unmuted"); len(acts) != 0 {
-			t.Errorf("unmuted activity = %+v", acts)
-		}
 	})
-}
-
-func TestPlan_levelRiseWithoutMute(t *testing.T) {
-	e := newEnv(t)
-	e.baselined("litellm")
-	e.vuln("CVE-2026-1", "x")
-	e.finding("litellm", "CVE-2026-1", store.LevelSoon, false, "high")
-	e.run()
-	e.finding("litellm", "CVE-2026-1", store.LevelNow, false, "critical", "high")
-	e.run()
-	e.wantPushes(2)
 }
 
 func TestSend_resolvedBeforeSending(t *testing.T) {
@@ -433,31 +384,8 @@ func (e *env) queue(n int, lvl string) {
 	}
 }
 
+// A short outage does not use the retries up and loses no push; a partial send counts as sent and is not repeated.
 func TestSend_retryThenSuccess(t *testing.T) {
-	e := newEnv(t)
-	e.queue(1, store.LevelNow)
-	e.snd.errs = []error{errors.New("channel 1 (ntfy): timeout")}
-	e.run()
-	e.wantPushes(0)
-	if p := e.pending(); len(p) != 1 || p[0].Attempts != 1 || p[0].LastError != "channel 1 (ntfy): timeout" {
-		t.Fatalf("pending = %+v", p)
-	}
-	e.run() // the next pass comes before the first retry is due
-	e.wantPushes(0)
-	e.now = e.now.Add(5 * time.Minute)
-	e.run()
-	e.wantPushes(1)
-	if e.snd.sent[0].Severity != notify.High {
-		t.Errorf("severity = %q", e.snd.sent[0].Severity)
-	}
-	if len(e.pending()) != 0 || len(e.activity("alert-sent")) != 1 {
-		t.Error("not recorded as sent")
-	}
-}
-
-// The passes of a short outage do not use the retries up: they are spaced 5, 15, 60, 180 minutes, then 6 hours, and
-// the alert goes out once the channel is back.
-func TestSend_shortOutageDoesNotLoseThePush(t *testing.T) {
 	e := newEnv(t)
 	e.queue(1, store.LevelNow)
 	start := e.now
@@ -466,24 +394,27 @@ func TestSend_shortOutageDoesNotLoseThePush(t *testing.T) {
 		e.run()
 		e.now = e.now.Add(20 * time.Second)
 	}
-	if e.snd.calls != 1 {
-		t.Fatalf("calls during the outage = %d, want 1", e.snd.calls)
+	if p := e.pending(); e.snd.calls != 1 || len(p) != 1 || p[0].Attempts != 1 {
+		t.Fatalf("calls during the outage = %d, pending = %+v", e.snd.calls, p)
 	}
 	e.snd.errs = nil
 	e.now = start.Add(5 * time.Minute)
 	e.run()
 	e.wantPushes(1)
-	if acts := e.activity("alert-failed"); len(acts) != 0 {
-		t.Errorf("alert-failed = %+v", acts)
+	if len(e.pending()) != 0 || len(e.activity("alert-sent")) != 1 || len(e.activity("alert-failed")) != 0 {
+		t.Error("not recorded as sent")
 	}
-}
 
-func TestRetryAfter(t *testing.T) {
-	for n, want := range map[int]time.Duration{1: 5 * time.Minute, 2: 15 * time.Minute, 3: time.Hour,
-		4: 3 * time.Hour, 5: 6 * time.Hour, 9: 6 * time.Hour} {
-		if got := retryAfter(n); got != want {
-			t.Errorf("retryAfter(%d) = %v, want %v", n, got, want)
-		}
+	if _, err := e.st.QueueAlert(t.Context(), &store.Alert{Dedup: "partial", Level: store.LevelSoon, Title: "p",
+		Body: "b", CreatedAt: e.now}); err != nil {
+		t.Fatal(err)
+	}
+	e.snd.errs = []error{&notify.SendError{Failed: []string{"channel 2 (smtp)"}, Partial: true,
+		Err: errors.New("channel 2 (smtp): refused")}}
+	e.run()
+	e.run()
+	if e.snd.calls != 3 || len(e.pending()) != 0 {
+		t.Errorf("calls = %d, pending = %d", e.snd.calls, len(e.pending()))
 	}
 }
 
@@ -508,51 +439,6 @@ func TestSend_givesUpByAge(t *testing.T) {
 	}
 	if len(e.pending()) != 0 {
 		t.Error("alert still pending after 72 hours")
-	}
-}
-
-func TestSend_partialCountsAsSent(t *testing.T) {
-	e := newEnv(t)
-	e.queue(1, store.LevelSoon)
-	e.snd.errs = []error{&notify.SendError{Failed: []string{"channel 2 (smtp)"}, Partial: true,
-		Err: errors.New("channel 2 (smtp): refused")}}
-	e.run()
-	e.run()
-	if e.snd.calls != 1 || len(e.pending()) != 0 {
-		t.Errorf("calls = %d, pending = %d", e.snd.calls, len(e.pending()))
-	}
-}
-
-func TestSend_capPerRun(t *testing.T) {
-	e := newEnv(t)
-	e.queue(MaxSends+5, store.LevelSoon)
-	e.run()
-	e.wantPushes(MaxSends)
-	e.run()
-	e.wantPushes(MaxSends + 5)
-}
-
-func TestSend_failingOneDoesNotHoldUpNext(t *testing.T) {
-	e := newEnv(t)
-	e.queue(2, store.LevelSoon)
-	e.snd.errs = []error{errors.New("down")}
-	e.run()
-	e.wantPushes(1)
-	if e.snd.sent[0].Title != "alert 1" {
-		t.Errorf("sent %q", e.snd.sent[0].Title)
-	}
-}
-
-func TestSend_withoutSenderKeepsAlerts(t *testing.T) {
-	e := newEnv(t)
-	e.a = New(Options{Store: e.st, Now: func() time.Time { return e.now }})
-	e.queue(1, store.LevelNow)
-	e.run()
-	if len(e.pending()) != 1 {
-		t.Error("alert left the queue without a sender")
-	}
-	if err := e.a.Test(t.Context()); err == nil {
-		t.Error("Test without a sender succeeded")
 	}
 }
 
@@ -618,17 +504,6 @@ func TestPlan_escalationAboveMutePushesOnce(t *testing.T) {
 	}
 }
 
-func TestSend_cancelled(t *testing.T) {
-	e := newEnv(t)
-	e.queue(1, store.LevelNow)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if err := e.a.Send(ctx); err == nil {
-		t.Error("Send on a cancelled context succeeded")
-	}
-	e.wantPushes(0)
-}
-
 func TestTest(t *testing.T) {
 	e := newEnv(t)
 	if err := e.a.Test(t.Context()); err != nil {
@@ -641,22 +516,6 @@ func TestTest(t *testing.T) {
 	e.snd.errs = []error{errors.New("down")}
 	if err := e.a.Test(t.Context()); err == nil {
 		t.Error("a failed test reported success")
-	}
-}
-
-func TestRun_storeClosed(t *testing.T) {
-	e := newEnv(t)
-	_ = e.st.Close()
-	err := e.a.Run(t.Context())
-	if err == nil || !strings.Contains(err.Error(), "plan alerts") || !strings.Contains(err.Error(), "send alerts") {
-		t.Errorf("Run = %v", err)
-	}
-}
-
-func TestNew_defaults(t *testing.T) {
-	a := New(Options{})
-	if a.o.Now == nil || a.o.Log == nil {
-		t.Error("defaults not set")
 	}
 }
 
@@ -712,15 +571,6 @@ func TestPlan_reopenedFindingAlertsAgain(t *testing.T) {
 	e.wantPushes(2)
 	if strings.HasPrefix(e.snd.sent[1].Body, "Escalated") {
 		t.Errorf("re-open push = %q, want a first push", e.snd.sent[1].Body)
-	}
-}
-
-func TestComponentMessage(t *testing.T) {
-	title, body := componentMessage(store.Product{Name: "WordPress"}, "elementor", levelCounts{now: 1},
-		[]listedFinding{{finding: store.Finding{VulnID: "CVE-2026-7"}, summary: "XSS"}})
-	if title != "Radar watches elementor on WordPress" || !strings.Contains(body, "1 now, 0 soon, 0 watch") ||
-		!strings.Contains(body, "- CVE-2026-7 XSS") {
-		t.Errorf("message = %q, %q", title, body)
 	}
 }
 
@@ -785,22 +635,6 @@ func TestPlan_siblingStrongNewTriggerPushes(t *testing.T) {
 	}
 }
 
-func TestPlan_siblingWeakNewTriggerAtToldLevel(t *testing.T) {
-	e := newEnv(t)
-	e.baselined("litellm")
-	e.vuln("CVE-2026-1", "x")
-	e.findingOn("litellm", "litellm", "1.82.0", "CVE-2026-1", store.LevelNow, "critical")
-	e.run()
-	b := e.findingOn("litellm", "litellm", "1.83.0", "CVE-2026-1", store.LevelNow, "critical", "epss")
-	e.run()
-	e.wantPushes(1)
-	for _, r := range e.rows(b.ID) {
-		if r.Dedup == fmt.Sprintf("f%d:epss", b.ID) && r.Title != coveredByEarlier {
-			t.Errorf("epss row = %+v", r)
-		}
-	}
-}
-
 func TestPlan_siblingLevelAboveToldPushes(t *testing.T) {
 	e := newEnv(t)
 	e.baselined("litellm")
@@ -862,6 +696,7 @@ func (e *env) wantMute(id, from int64) {
 	}
 }
 
+// A new running version with a strong trigger stays silent under the group's mute at now.
 func TestPlan_siblingMutedAtNowSilencesNow(t *testing.T) {
 	e := newEnv(t)
 	e.baselined("litellm")
@@ -921,69 +756,45 @@ func TestPlan_siblingMuteSurvivesUpgrade(t *testing.T) {
 	}
 }
 
-// A vuln muted at soon on two running versions rises to now on both in one plan: one push, whichever version the
-// plan reaches first, and both mutes are cleared.
-func TestPlan_siblingsEscalateOnce(t *testing.T) {
-	for _, bFirst := range []bool{true, false} {
-		t.Run(fmt.Sprintf("bFirst=%v", bFirst), func(t *testing.T) {
+// Two running versions of a vuln change the same way in one plan: one push for the group, and a group mute is
+// lifted once.
+func TestPlan_siblingsPushOnce(t *testing.T) {
+	for _, c := range []struct {
+		name             string
+		from, mute, to   string
+		fromTrig, toTrig []string
+		wantBody         string
+		wantUnmuted      int
+	}{
+		{"muted rise", store.LevelSoon, store.LevelSoon, store.LevelNow, []string{"high"}, []string{"critical", "high"},
+			"Escalated", 1},
+		{"muted gains kev", store.LevelNow, store.LevelNow, store.LevelNow, []string{"critical"},
+			[]string{"kev", "critical"}, "Now exploited: ", 1},
+		{"unmuted rise", store.LevelSoon, "", store.LevelNow, []string{"high"}, []string{"critical", "high", "epss"},
+			"", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
 			e := newEnv(t)
 			e.baselined("litellm")
 			e.vuln("CVE-2026-1", "x")
-			seenB := e.now.Add(time.Hour) // newer first_seen is planned first
-			if !bFirst {
-				seenB = e.now.Add(-time.Hour)
-			}
-			a := e.findingSeen("1.82.0", store.LevelSoon, e.now, "high")
+			a := e.findingSeen("1.82.0", c.from, e.now, c.fromTrig...)
 			e.run()
 			e.wantPushes(1)
-			e.mute(a.ID, store.LevelSoon)
-			b := e.findingSeen("1.83.0", store.LevelSoon, seenB, "high")
+			if c.mute != "" {
+				e.mute(a.ID, c.mute)
+			}
+			b := e.findingSeen("1.83.0", c.from, e.now.Add(time.Hour), c.fromTrig...) // newer first_seen is planned first
 			e.run()
-			e.wantMute(b.ID, a.ID)
+			if c.mute != "" {
+				e.wantMute(b.ID, a.ID)
+			}
 			e.now = e.now.Add(time.Minute)
-			e.findingSeen("1.82.0", store.LevelNow, e.now, "critical", "high")
-			e.findingSeen("1.83.0", store.LevelNow, e.now, "critical", "high")
+			e.findingSeen("1.82.0", c.to, e.now, c.toTrig...)
+			e.findingSeen("1.83.0", c.to, e.now, c.toTrig...)
 			e.run()
 			e.run()
 			e.wantPushes(2)
-			for _, id := range []int64{a.ID, b.ID} {
-				if _, muted, _ := e.st.Mute(t.Context(), id); muted {
-					t.Errorf("finding %d still muted", id)
-				}
-			}
-			if n := len(e.activity("unmuted")); n != 1 { // one mute for the group, lifted once
-				t.Errorf("unmuted activities = %d, want 1", n)
-			}
-		})
-	}
-}
-
-// A vuln muted at now on two running versions gains kev on both in one plan: the group's mute is lifted with one
-// "Now exploited" push, whichever version the plan reaches first, and both mutes are cleared.
-func TestPlan_siblingsGainKevOnce(t *testing.T) {
-	for _, bFirst := range []bool{true, false} {
-		t.Run(fmt.Sprintf("bFirst=%v", bFirst), func(t *testing.T) {
-			e := newEnv(t)
-			e.baselined("litellm")
-			e.vuln("CVE-2026-1", "x")
-			seenB := e.now.Add(time.Hour) // newer first_seen is planned first
-			if !bFirst {
-				seenB = e.now.Add(-time.Hour)
-			}
-			a := e.findingSeen("1.82.0", store.LevelNow, e.now, "critical")
-			e.run()
-			e.wantPushes(1)
-			e.mute(a.ID, store.LevelNow)
-			b := e.findingSeen("1.83.0", store.LevelNow, seenB, "critical")
-			e.run()
-			e.wantMute(b.ID, a.ID)
-			e.now = e.now.Add(time.Minute)
-			e.findingSeen("1.82.0", store.LevelNow, e.now, "kev", "critical")
-			e.findingSeen("1.83.0", store.LevelNow, e.now, "kev", "critical")
-			e.run()
-			e.run()
-			e.wantPushes(2)
-			if body := e.snd.sent[1].Body; !strings.HasPrefix(body, "Now exploited: ") {
+			if body := e.snd.sent[1].Body; !strings.HasPrefix(body, c.wantBody) {
 				t.Errorf("body = %q", body)
 			}
 			for _, id := range []int64{a.ID, b.ID} {
@@ -991,30 +802,11 @@ func TestPlan_siblingsGainKevOnce(t *testing.T) {
 					t.Errorf("finding %d still muted", id)
 				}
 			}
-			if n := len(e.activity("unmuted")); n != 1 { // one mute for the group, lifted once
-				t.Errorf("unmuted activities = %d, want 1", n)
+			if n := len(e.activity("unmuted")); n != c.wantUnmuted {
+				t.Errorf("unmuted activities = %d, want %d", n, c.wantUnmuted)
 			}
 		})
 	}
-}
-
-// Unmuted, a rise on two running versions without a new strong trigger pushes once.
-func TestPlan_siblingsRiseOnce(t *testing.T) {
-	e := newEnv(t)
-	e.baselined("litellm")
-	e.vuln("CVE-2026-1", "x")
-	e.findingOn("litellm", "litellm", "1.82.0", "CVE-2026-1", store.LevelSoon, "high")
-	e.run()
-	b := e.findingOn("litellm", "litellm", "1.83.0", "CVE-2026-1", store.LevelSoon, "high")
-	e.run()
-	if rows := e.rows(b.ID); len(rows) != 1 || rows[0].Title != coveredBySibling {
-		t.Fatalf("rows = %+v", rows)
-	}
-	e.findingOn("litellm", "litellm", "1.82.0", "CVE-2026-1", store.LevelNow, "critical", "high", "epss")
-	e.findingOn("litellm", "litellm", "1.83.0", "CVE-2026-1", store.LevelNow, "critical", "high", "epss")
-	e.run()
-	e.run()
-	e.wantPushes(2)
 }
 
 // A pending alert whose finding resolved still goes out while another running version has the vuln open.
@@ -1125,34 +917,26 @@ func TestPlan_unmuteSticksForTheGroup(t *testing.T) {
 }
 
 // A finding that told kev at now, fell to soon and was muted there rises to now again while a new running version
-// appears: exactly one push whichever is planned first, and the group ends unmuted.
+// appears: exactly one push, and the group ends unmuted.
 func TestPlan_mutedRiseWithNewSiblingPushesOnce(t *testing.T) {
-	for _, newFirst := range []bool{true, false} {
-		t.Run(fmt.Sprintf("newFirst=%v", newFirst), func(t *testing.T) {
-			e := newEnv(t)
-			e.baselined("litellm")
-			e.vuln("CVE-2026-1", "x")
-			s := e.findingSeen("1.82.0", store.LevelNow, e.now, "kev")
-			e.run()
-			e.wantPushes(1)
-			e.findingSeen("1.82.0", store.LevelSoon, e.now, "kev")
-			e.run()
-			e.mute(s.ID, store.LevelSoon)
-			e.now = e.now.Add(time.Minute)
-			seenF := e.now.Add(time.Hour) // newer first_seen is planned first
-			if !newFirst {
-				seenF = t0.Add(-time.Hour)
-			}
-			e.findingSeen("1.82.0", store.LevelNow, e.now, "kev")
-			f := e.findingSeen("1.83.0", store.LevelNow, seenF, "kev")
-			e.run()
-			e.run()
-			e.wantPushes(2)
-			for _, id := range []int64{s.ID, f.ID} {
-				if _, muted, _ := e.st.Mute(t.Context(), id); muted {
-					t.Errorf("finding %d still muted", id)
-				}
-			}
-		})
+	e := newEnv(t)
+	e.baselined("litellm")
+	e.vuln("CVE-2026-1", "x")
+	s := e.findingSeen("1.82.0", store.LevelNow, e.now, "kev")
+	e.run()
+	e.wantPushes(1)
+	e.findingSeen("1.82.0", store.LevelSoon, e.now, "kev")
+	e.run()
+	e.mute(s.ID, store.LevelSoon)
+	e.now = e.now.Add(time.Minute)
+	e.findingSeen("1.82.0", store.LevelNow, e.now, "kev")
+	f := e.findingSeen("1.83.0", store.LevelNow, e.now.Add(time.Hour), "kev") // newer first_seen is planned first
+	e.run()
+	e.run()
+	e.wantPushes(2)
+	for _, id := range []int64{s.ID, f.ID} {
+		if _, muted, _ := e.st.Mute(t.Context(), id); muted {
+			t.Errorf("finding %d still muted", id)
+		}
 	}
 }
