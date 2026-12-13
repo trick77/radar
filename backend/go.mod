@@ -3,7 +3,7 @@ module github.com/trick77/radar
 go 1.27.4
 
 require (
-	github.com/ncruces/go-sqlite3 v0.38.1
+	github.com/ncruces/go-sqlite3 v0.38.2
 	github.com/trick77/ship/kit v0.24.2
 	github.com/trick77/ship/kit/auth v0.4.6
 	github.com/trick77/toolkit v0.15.0
@@ -20,6 +20,6 @@ require (
 	github.com/nicholas-fedor/shoutrrr v0.25.1 // indirect
 	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/term v0.48.0 // indirect
 )
