@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -258,24 +259,27 @@ type listedFinding struct {
 // maxListed is how many `now` findings a baseline summary lists.
 const maxListed = 5
 
-// baselineMessage is a product's summary after its first ingest: the open findings per level and its first `now`
-// findings.
-func baselineMessage(prod store.Product, counts levelCounts, nowFindings []listedFinding) (title, body string) {
-	return summaryMessage("Radar watches "+prod.Name, counts, nowFindings)
+// baselineMessage is a product's summary after its first ingest: the open findings per level, notes (an own image's
+// incomplete scan parts) and its first `now` findings.
+func baselineMessage(prod store.Product, counts levelCounts, nowFindings []listedFinding,
+	notes []string) (title, body string) {
+	return summaryMessage("Radar watches "+prod.Name, counts, nowFindings, notes)
 }
 
 // componentMessage is the summary of a component added to a watched product, after its first complete scan.
 func componentMessage(prod store.Product, component string, counts levelCounts,
 	nowFindings []listedFinding) (title, body string) {
-	return summaryMessage("Radar watches "+notify.Plain(component, maxID)+" on "+prod.Name, counts, nowFindings)
+	return summaryMessage("Radar watches "+notify.Plain(component, maxID)+" on "+prod.Name, counts, nowFindings, nil)
 }
 
-// summaryMessage is a summary titled title: the open findings per level and the first `now` findings.
-func summaryMessage(title string, counts levelCounts, nowFindings []listedFinding) (string, string) {
+// summaryMessage is a summary titled title: the open findings per level, notes right below (kept when the list is
+// cut) and the first `now` findings.
+func summaryMessage(title string, counts levelCounts, nowFindings []listedFinding, notes []string) (string, string) {
 	lines := []string{"Open findings: " + counts.String()}
 	if counts == (levelCounts{}) {
 		lines = []string{"No open findings."}
 	}
+	lines = append(lines, notes...)
 	if len(nowFindings) > 0 {
 		lines = append(lines, "Patch now:")
 	}
@@ -287,6 +291,155 @@ func summaryMessage(title string, counts levelCounts, nowFindings []listedFindin
 		lines = append(lines, listLine(lf))
 	}
 	return title, fitLines(title, lines)
+}
+
+// Image scan part states that leave a part's contents unknown.
+const (
+	scanMissing = "missing"
+	scanError   = "error"
+)
+
+// maxReason caps a scan error quoted in a summary, in characters.
+const maxReason = 120
+
+// scanNotes are the summary lines of an own image's scan parts read incompletely: one per part, the first reason
+// found.
+func scanNotes(scans []store.ImageScan) []string {
+	var sbom, npm string
+	for _, sc := range scans {
+		switch {
+		case sbom != "":
+		case sc.SBOMStatus == scanMissing:
+			sbom = "no SBOM attestation"
+		case sc.SBOMStatus == scanError:
+			sbom = scanReason(sc.SBOMError)
+		}
+		if npm == "" && sc.NPMStatus == scanError {
+			npm = scanReason(sc.NPMError)
+		}
+	}
+	var out []string
+	if sbom != "" {
+		out = append(out, "Scan incomplete: contents unknown ("+sbom+")")
+	}
+	if npm != "" {
+		out = append(out, "Scan incomplete: npm unknown ("+npm+")")
+	}
+	return out
+}
+
+// scanReason is a scan error as one clipped line.
+func scanReason(text string) string {
+	if strings.TrimSpace(text) == "" {
+		return "read failed"
+	}
+	return notify.Plain(text, maxReason)
+}
+
+// groupEntry is one own-image finding of a grouped push: its input and the fresh triggers the push tells.
+type groupEntry struct {
+	in    findingInput
+	fresh []string
+}
+
+// entryAction is the action of a group entry: its level, or patch.ActionNoFix.
+func entryAction(e groupEntry) string {
+	if e.in.noFix {
+		return patch.ActionNoFix
+	}
+	return e.in.finding.Level
+}
+
+// stronger reports whether a outranks b: by action, then level, then strongest fresh trigger.
+func stronger(a, b groupEntry) bool {
+	if x, y := patch.ActionRank(entryAction(a)), patch.ActionRank(entryAction(b)); x != y {
+		return x > y
+	}
+	if x, y := store.LevelRank(a.in.finding.Level), store.LevelRank(b.in.finding.Level); x != y {
+		return x > y
+	}
+	return triggerRank(a.fresh[0]) < triggerRank(b.fresh[0])
+}
+
+// groupMessage is the push of one vuln over the own images g (sorted, first one first): titled by the strongest
+// entry, its fresh triggers as why, one line per image, a details link and no mute link (one per finding would not
+// fit). At most maxText characters together; image lines are dropped first, then the summary is clipped, then the
+// title.
+func groupMessage(g []groupEntry, publicURL string) (title, body string) {
+	first, top := g[0], g[0]
+	for _, e := range g[1:] {
+		if stronger(e, top) {
+			top = e
+		}
+	}
+	prefix := "Patch soon: "
+	switch entryAction(top) {
+	case patch.ActionNoFix:
+		prefix = "No fix yet: "
+	case store.LevelNow:
+		prefix = "Patch now: "
+	}
+	f := first.in.finding
+	vulnID := notify.Plain(f.VulnID, maxID)
+	images := map[string]bool{}
+	lines := make([]string, 0, len(g))
+	for _, e := range g {
+		images[e.in.finding.ProductID] = true
+		lines = append(lines, imageLine(e.in))
+	}
+	if len(images) > 1 {
+		title = prefix + vulnID + titleSep + strconv.Itoa(len(images)) + " images"
+	} else {
+		title = prefix + top.in.product.Name + " " + top.in.finding.Running + titleSep + vulnID
+	}
+
+	var head, tail []string
+	if len(first.in.escalated) > 0 {
+		head = append(head, "Escalated: "+reasons(first.in.escalated, first.in.signal))
+	}
+	if publicURL != "" {
+		tail = append(tail, "Details: "+publicURL+"/v/"+url.PathEscape(f.VulnID))
+	}
+	why := "Why: " + reasons(top.fresh, top.in.signal)
+	rest := func(n int) []string {
+		out := append([]string{why}, lines[:n]...)
+		if n < len(lines) {
+			out = append(out, fmt.Sprintf("…and %d more", len(lines)-n))
+		}
+		return append(out, tail...)
+	}
+	n := min(len(lines), maxListed)
+	for ; n > 1; n-- {
+		if runes(title)+runes(strings.Join(append(slices.Clone(head), rest(n)...), "\n")) <= maxText {
+			break
+		}
+	}
+	all := rest(n)
+
+	summary := first.in.vuln.Summary
+	if strings.TrimSpace(summary) == "" {
+		summary = first.in.vuln.Details
+	}
+	fixed := runes(title) + runes(strings.Join(append(slices.Clone(head), all...), "\n"))
+	if budget := maxText - fixed - 1; strings.TrimSpace(summary) != "" && budget > 0 {
+		head = append(head, notify.Plain(summary, budget))
+	}
+	body = strings.Join(append(head, all...), "\n")
+	if over := runes(title) + runes(body) - maxText; over > 0 {
+		title = clip(title, runes(title)-over)
+	}
+	return title, body
+}
+
+// imageLine is one image of a grouped push: product, running version, component and the fix, on one line.
+func imageLine(in findingInput) string {
+	f := in.finding
+	fix := "no fix yet"
+	if !in.noFix && f.FixedIn != "" {
+		fix = notify.Plain(f.FixedIn, maxVersion)
+	}
+	return clip("- "+in.product.Name+" "+f.Running+": "+f.Component+" "+notify.Plain(f.Version, maxVersion)+" → "+
+		fix, maxLine)
 }
 
 // listLine is one finding of a list: its id and summary on one line.
