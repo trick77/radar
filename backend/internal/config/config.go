@@ -2,6 +2,7 @@
 package config
 
 import (
+	"net/url"
 	"strings"
 	"time"
 
@@ -88,6 +89,12 @@ type Config struct {
 	// RegistryAuth holds the registry logins for resolving image digests to versions, by registry host; nil =
 	// anonymous everywhere. They hold credentials: never log them.
 	RegistryAuth registry.Creds
+	// MCPToken is the Bearer token of the read-only MCP server at /mcp; "" serves no /mcp. It opens nothing else and
+	// must differ from AdminToken, so handing it to an agent hands out no sign-in. Never log it.
+	MCPToken string
+	// HookURL is where a new patchable finding of an own image is POSTed, with HookToken as Bearer; both or neither,
+	// "" sends nothing. The token is a credential: never log it.
+	HookURL, HookToken string
 }
 
 // Load reads the configuration through lookup (os.Getenv in production, a map in tests) and reports every fault at
@@ -112,6 +119,9 @@ func Load(lookup func(string) string) (Config, error) {
 			MinHostDropAfter),
 		RegistryAuth: registryAuth(r, "BACKEND_REGISTRY_AUTH"),
 		AdminToken:   r.Required("BACKEND_ADMIN_TOKEN"),
+		MCPToken:     r.String("BACKEND_MCP_TOKEN", ""),
+		HookURL:      hookURL(r, "BACKEND_HOOK_URL"),
+		HookToken:    r.String("BACKEND_HOOK_TOKEN", ""),
 		OIDC: OIDCConfig{
 			Issuer:       r.String("BACKEND_OIDC_ISSUER", ""),
 			ClientID:     r.String("BACKEND_OIDC_CLIENT_ID", ""),
@@ -125,6 +135,18 @@ func Load(lookup func(string) string) (Config, error) {
 	// Unset is already Required's fault.
 	if cfg.AdminToken != "" && len(cfg.AdminToken) < MinAdminTokenBytes {
 		r.Fail("BACKEND_ADMIN_TOKEN must be at least %d bytes", MinAdminTokenBytes)
+	}
+	if cfg.MCPToken != "" {
+		if len(cfg.MCPToken) < MinAdminTokenBytes {
+			r.Fail("BACKEND_MCP_TOKEN must be at least %d bytes", MinAdminTokenBytes)
+		}
+		if cfg.MCPToken == cfg.AdminToken {
+			r.Fail("BACKEND_MCP_TOKEN must differ from BACKEND_ADMIN_TOKEN")
+		}
+	}
+	// A URL that failed hookURL's check is reported there; its token alone is no second fault.
+	if (r.String("BACKEND_HOOK_URL", "") == "") != (cfg.HookToken == "") {
+		r.Fail("BACKEND_HOOK_URL and BACKEND_HOOK_TOKEN are set together or not at all")
 	}
 	if cfg.OIDC.Enabled() {
 		if cfg.OIDC.ClientID == "" {
@@ -182,6 +204,21 @@ func publicURL(r *env.Reader, name string) string {
 	}
 	u.Path, u.RawPath, u.ForceQuery = "", "", false
 	return u.String()
+}
+
+// hookURL reads an absolute https URL with a host and without userinfo. A fault never quotes the value: it may carry
+// a credential in its path or query.
+func hookURL(r *env.Reader, name string) string {
+	v := r.String(name, "")
+	if v == "" {
+		return ""
+	}
+	u, err := url.Parse(v)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+		r.Fail("%s must be an absolute https URL with a host and without credentials", name)
+		return ""
+	}
+	return v
 }
 
 // pollInterval reads a poll interval and faults one below MinPoll.

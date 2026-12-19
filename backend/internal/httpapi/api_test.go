@@ -111,9 +111,11 @@ func TestProduct(t *testing.T) {
 		t.Errorf("boot = %+v", boot)
 	}
 	wantComps := []ComponentRow{
-		{Name: "spring-boot", Role: "self", Packages: []string{"org.springframework.boot:spring-boot"},
+		{Name: "spring-boot", Role: "self", Ecosystem: "Maven",
+			Packages: []string{"org.springframework.boot:spring-boot"},
 			Versions: []ComponentVersionRow{{Running: "3.4.1", Version: "3.4.1"}}},
-		{Name: "spring-framework", Role: "managed", Packages: []string{"org.springframework:spring-core"},
+		{Name: "spring-framework", Role: "managed", Ecosystem: "Maven",
+			Packages: []string{"org.springframework:spring-core"},
 			Versions: []ComponentVersionRow{{Running: "3.4.1", Version: "6.2.1"}}, Counts: Counts{Soon: 1}},
 	}
 	if !reflect.DeepEqual(boot.Components, wantComps) {
