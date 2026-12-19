@@ -22,6 +22,7 @@ import (
 	"github.com/trick77/radar/internal/alert"
 	"github.com/trick77/radar/internal/config"
 	"github.com/trick77/radar/internal/enroll"
+	"github.com/trick77/radar/internal/hook"
 	"github.com/trick77/radar/internal/httpapi"
 	"github.com/trick77/radar/internal/inventory"
 	"github.com/trick77/radar/internal/llm"
@@ -230,6 +231,13 @@ func serve(log *slog.Logger) error {
 		return fmt.Errorf("sync watchlist: %w", err)
 	}
 	log.Info("watchlist synced", "products", len(wl.Products))
+	gone, err := st.DeleteUncoveredImageProducts(ctx, wl.OwnImage)
+	if err != nil {
+		return fmt.Errorf("own images: %w", err)
+	}
+	if len(gone) > 0 {
+		log.Info("own image products deleted: no own_images pattern covers their image", "products", gone)
+	}
 	sender, labels, err := channels(cfg)
 	if err != nil {
 		return err
@@ -244,7 +252,9 @@ func serve(log *slog.Logger) error {
 		return err
 	}
 	alerter := alert.New(alert.Options{Store: st, Sender: sender, Log: log.With("component", "alert"),
-		PublicURL: cfg.PublicURL, Secret: secret})
+		PublicURL: cfg.PublicURL, Secret: secret, Hook: cfg.HookURL != ""})
+	hooks := hook.New(hook.Options{Store: st, URL: cfg.HookURL, Token: cfg.HookToken,
+		Log: log.With("component", "hook")})
 	// The poller ends with the run context; stop it before the store closes, also when the server fails to start.
 	var polling sync.WaitGroup
 	defer func() {
@@ -267,7 +277,7 @@ func serve(log *slog.Logger) error {
 		log.Info("offline: poller not started")
 	} else {
 		srcCfg := poll.SourceConfig{GitHubToken: cfg.GitHubToken, NVDKey: cfg.NVDKey, Registry: rc,
-			Registries: map[string]string{}}
+			Registries: map[string]string{}, Inspector: rc, OwnImage: wl.OwnImage}
 		for _, p := range wl.Products {
 			if p.Registry != "" {
 				srcCfg.Registries[p.ID] = p.Registry
@@ -284,6 +294,9 @@ func serve(log *slog.Logger) error {
 			AfterPass: func(ctx context.Context) {
 				if err := alerter.Run(ctx); err != nil && ctx.Err() == nil {
 					log.Error("alerts", logging.Err(err))
+				}
+				if err := hooks.Run(ctx); err != nil && ctx.Err() == nil {
+					log.Error("hooks", logging.Err(err))
 				}
 				// After the alerts: the texts are display only and must never hold an alert up.
 				if summariser != nil {

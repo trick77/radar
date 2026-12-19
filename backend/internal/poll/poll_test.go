@@ -17,6 +17,8 @@ import (
 	"github.com/trick77/ship/kit/waittest"
 
 	"github.com/trick77/radar/internal/source"
+	"github.com/trick77/radar/internal/source/osv"
+	"github.com/trick77/radar/internal/source/repofile"
 	"github.com/trick77/radar/internal/source/signal"
 	"github.com/trick77/radar/internal/store"
 	"github.com/trick77/radar/internal/vercmp"
@@ -52,6 +54,77 @@ type fake struct {
 	coreAsked []string
 	// images answers ImageVersions per product id (watchlist registry) through the real tag rule.
 	images map[string]*tagLister
+	// content answers InspectImage per digest, inspectErr fails one; inspected lists the digests asked with their
+	// arch ("digest arch").
+	content    map[string]ImageContent
+	inspectErr map[string]error
+	inspected  []string
+	// npm answers NPMPackages per "repo@revision", npmNoUI says no ui section, npmErr fails one; npmAsked lists them.
+	npm      map[string][]repofile.Package
+	npmNoUI  map[string]bool
+	npmErr   map[string]error
+	npmAsked []string
+	// bundled is what OSV knows of bundled packages: BundledAdvisories returns each one naming a queried package
+	// (narrowed to the queried ones); batchErr fails the batch, batches lists the queries of every call.
+	bundled  []source.Advisory
+	batchErr error
+	batches  [][]osv.Query
+}
+
+func (f *fake) InspectImage(_ context.Context, repository, digest, arch string) (ImageContent, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.inspected = append(f.inspected, digest+" "+arch)
+	if err := f.inspectErr[digest]; err != nil {
+		return ImageContent{}, err
+	}
+	c, ok := f.content[digest]
+	if !ok {
+		return ImageContent{}, errors.New("registry " + repository + ": manifest " + digest + ": status 404")
+	}
+	return c, nil
+}
+
+func (f *fake) NPMPackages(_ context.Context, repo, revision string) ([]repofile.Package, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	key := repo + "@" + revision
+	f.npmAsked = append(f.npmAsked, key)
+	if err := f.npmErr[key]; err != nil {
+		return nil, false, err
+	}
+	if f.npmNoUI[key] {
+		return nil, false, nil
+	}
+	return f.npm[key], true, nil
+}
+
+func (f *fake) BundledAdvisories(_ context.Context, qs []osv.Query, _ map[string]KnownRecord) ([]source.Advisory,
+	error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.batches = append(f.batches, slices.Clone(qs))
+	if f.batchErr != nil {
+		return nil, f.batchErr
+	}
+	asked := map[source.PackageRef]bool{}
+	for _, q := range qs {
+		asked[q.Package] = true
+	}
+	var out []source.Advisory
+	for _, a := range f.bundled {
+		var affs []source.Affected
+		for _, af := range a.Affected {
+			if asked[af.Package] {
+				affs = append(affs, af)
+			}
+		}
+		if len(affs) > 0 {
+			a.Affected = affs
+			out = append(out, a)
+		}
+	}
+	return out, nil
 }
 
 // tagLister is an ImageLister over a fixed tag list, ordered and de-duplicated as the registry client does.

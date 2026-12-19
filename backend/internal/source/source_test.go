@@ -82,6 +82,43 @@ func TestMatchSecondIntervalAfterAFixInTheSameLine(t *testing.T) {
 	}
 }
 
+// MatchScheme judges under the scheme given: npm, unknown to ForEcosystem, and Go under Semver read OSV's bounds
+// without "v" against a "v" version; Match keeps ForEcosystem's.
+func TestMatchScheme(t *testing.T) {
+	npm := PackageRef{"npm", "left-pad"}
+	npmAdv := Advisory{Affected: []Affected{{Package: npm, Ranges: []vercmp.Range{{Introduced: "1.0.0", Fixed: "1.3.1"}}}}}
+	goMod := PackageRef{"Go", "golang.org/x/net"}
+	goAdv := Advisory{Affected: []Affected{{Package: goMod, Ranges: []vercmp.Range{{Fixed: "0.23.0"}}}}}
+	tests := []struct {
+		name      string
+		a         Advisory
+		pkg       PackageRef
+		ver       string
+		scheme    vercmp.Scheme
+		want      Verdict
+		wantFixed string
+	}{
+		{"npm semver", npmAdv, npm, "1.3.0", vercmp.Semver, AffectedYes, "1.3.1"},
+		{"npm prerelease below fix", npmAdv, npm, "1.3.1-rc.1", vercmp.Semver, AffectedYes, "1.3.1"},
+		{"npm fixed", npmAdv, npm, "1.3.1", vercmp.Semver, NotAffected, ""},
+		{"no scheme", npmAdv, npm, "1.3.0", "", AffectedUnknown, ""},
+		{"go v prefix", goAdv, goMod, "v0.22.0", vercmp.Semver, AffectedYes, "0.23.0"},
+		{"go pseudo-version", goAdv, goMod, "v0.0.0-20231010170000-abcdef123456", vercmp.Semver, AffectedYes, "0.23.0"},
+		{"go fixed", goAdv, goMod, "v0.23.0", vercmp.Semver, NotAffected, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v, fixed := MatchScheme(tt.a, tt.pkg, tt.ver, tt.scheme)
+			if v != tt.want || fixed != tt.wantFixed {
+				t.Errorf("MatchScheme(%s) = %s, %q; want %s, %q", tt.ver, v, fixed, tt.want, tt.wantFixed)
+			}
+		})
+	}
+	if v, _ := Match(npmAdv, npm, "1.3.0"); v != AffectedUnknown {
+		t.Errorf("Match(npm) = %s, want unknown (no ForEcosystem scheme)", v)
+	}
+}
+
 // An unknown tag in the lower bound leaves a version below the upper bound unknown, one above it not affected.
 func TestMatchUnreadableLowerBound(t *testing.T) {
 	traefik := PackageRef{"Go", "github.com/traefik/traefik"}

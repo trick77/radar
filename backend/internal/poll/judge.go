@@ -120,8 +120,11 @@ func (p *Poller) judgeAll(ctx context.Context, ps *pass) error {
 }
 
 // complete reports whether a product's latest advisory fetches all succeeded: the fast sources and, for a product
-// NVD serves, NVD.
+// NVD serves, NVD; for an own image also its content scan and the bundled advisories (imageOK).
 func (p *Poller) complete(prod store.Product) bool {
+	if prod.Kind == store.KindImage && !p.imageOK[prod.ID] {
+		return false
+	}
 	return p.fastOK[prod.ID] && (!needsNVD(prod) || p.slowOK[prod.ID])
 }
 
@@ -178,6 +181,9 @@ type judged struct {
 // BOM gave no version for, or a plugin without a stored release, is not judged yet. compBase holds the baselined
 // components of a baselined product (nil while the product waits for its own baseline); the findings of a component
 // missing from it are saved as baseline findings without activity, so the alerter summarises them once.
+// A component bundled in an own image is judged at its version per running version (none stored: skipped), under
+// its ecosystem's bundled scheme, with the fixed version the advisories name and nothing searched in releases; it
+// is never returned (no component baseline) and is quiet only while the product has no baseline.
 // A new finding of a vuln and component whose finding at another running version is resolved in the same run (the
 // running version changed) inherits that finding's baseline, first_seen, alerts and mute, without activity.
 func (p *Poller) judgeProduct(ctx context.Context, ps *pass, idx recordIndex, prod store.Product,
@@ -223,8 +229,13 @@ func (p *Poller) judgeProduct(ctx context.Context, ps *pass, idx recordIndex, pr
 				continue // not judged yet: it stays out of the baseline until it is
 			}
 		}
+		bundled := isBundled(t)
 		_, baselined := compBase[t.Component.Name]
 		quiet := !baselined // the product or this component waits for its baseline
+		if bundled {
+			// A bundled component has no baseline of its own: one appearing after the product's is news.
+			quiet = prod.BaselineAt == nil
+		}
 		judgedAny := false
 		for _, run := range t.Running {
 			ver, ok := compVer[[2]string{run, t.Component.Name}]
@@ -232,29 +243,35 @@ func (p *Poller) judgeProduct(ctx context.Context, ps *pass, idx recordIndex, pr
 			case t.Component.Role == store.RolePlugin:
 				ver = pluginVer
 			case ok:
-			case t.Component.Role == store.RoleManaged:
-				continue // the BOM has not told this component's version
+			case t.Component.Role == store.RoleManaged, bundled:
+				continue // the BOM (the image's content) has not told this component's version
 			default:
 				ver = run
 			}
 			judgedAny = true
-			verdicts := judgeComponent(idx, t.Packages, ver)
+			verdicts := judgeScheme(idx, t.Packages, ver, bundled)
 			for _, vulnID := range slices.Sorted(maps.Keys(verdicts)) {
 				key := findingKey{vulnID, t.Component.Name, run}
 				produced[key] = true
 				old, had := open[key]
 				vd := verdicts[vulnID]
+				j := judged{key: key, t: t, ver: ver, vd: vd, quiet: quiet, old: old, had: had}
+				if bundled {
+					// No release list: the fix is the fixed version the advisories name above ver, nothing else.
+					todo = append(todo, j)
+					continue
+				}
 				if vd.v == source.AffectedYes && vd.fixed == "" && vd.last != "" && len(t.Packages) > 0 {
 					// The source only says "last affected": the fix is the next release of the line.
 					all, err := rels.all(ctx)
 					if err != nil {
 						return nil, err
 					}
-					if sc, ok := vercmp.ForEcosystem(t.Packages[0].Ecosystem); ok {
+					if sc, ok := pkgScheme(t.Packages[0].Ecosystem, bundled); ok {
 						vd.fixed = fixTarget(sc, all, vd.last, ver)
 					}
+					j.vd = vd
 				}
-				j := judged{key: key, t: t, ver: ver, vd: vd, quiet: quiet, old: old, had: had}
 				if sc, ok := schemeOf(t); ok && vd.fixed != "" && vercmp.Valid(sc, vd.fixed) {
 					hits := func(v string) int { return otherHits(ck.version(t, v), vulnID) }
 					n := hits(vd.fixed)
@@ -270,7 +287,7 @@ func (p *Poller) judgeProduct(ctx context.Context, ps *pass, idx recordIndex, pr
 				todo = append(todo, j)
 			}
 		}
-		if judgedAny {
+		if judgedAny && !bundled { // a bundled component takes no component baseline
 			judgedNames = append(judgedNames, t.Component.Name)
 		}
 	}
@@ -406,11 +423,17 @@ func (p *Poller) latestRelease(ctx context.Context, productID string, t Target) 
 // any record says so, else unknown when any record says so; fixed is the lowest fixed version over the records that
 // said affected. Vulns not affected are left out.
 func judgeComponent(idx recordIndex, pkgs []source.PackageRef, ver string) map[string]verdict {
+	return judgeScheme(idx, pkgs, ver, false)
+}
+
+// judgeScheme is judgeComponent under pkgScheme: bundled picks the scheme of a package bundled in an own image
+// (vercmp.ForBundled), else the ecosystem's (vercmp.ForEcosystem).
+func judgeScheme(idx recordIndex, pkgs []source.PackageRef, ver string, bundled bool) map[string]verdict {
 	out := map[string]verdict{}
 	for _, pkg := range pkgs {
-		sc, known := vercmp.ForEcosystem(pkg.Ecosystem)
+		sc, known := pkgScheme(pkg.Ecosystem, bundled)
 		for _, c := range idx[pkg] {
-			v, fixed := source.Match(c.adv, pkg, ver)
+			v, fixed := source.MatchScheme(c.adv, pkg, ver, sc)
 			cur, seen := out[c.vulnID]
 			switch v {
 			case source.AffectedYes:
@@ -435,6 +458,18 @@ func judgeComponent(idx recordIndex, pkgs []source.PackageRef, ver string) map[s
 	}
 	return out
 }
+
+// pkgScheme is the version scheme of a package of ecosystem eco: vercmp.ForBundled for one bundled in an own image,
+// else vercmp.ForEcosystem.
+func pkgScheme(eco string, bundled bool) (vercmp.Scheme, bool) {
+	if bundled {
+		return vercmp.ForBundled(eco)
+	}
+	return vercmp.ForEcosystem(eco)
+}
+
+// isBundled reports whether t is a package bundled in an own image.
+func isBundled(t Target) bool { return t.Component.Role == store.RoleBundled }
 
 // lastAffected is the highest LastAffected bound of a's ranges for pkg that hold ver; "" when none does.
 func lastAffected(a source.Advisory, pkg source.PackageRef, sc vercmp.Scheme, ver string) string {

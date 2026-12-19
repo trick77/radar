@@ -188,3 +188,45 @@ func TestLoad(t *testing.T) {
 		t.Errorf("Load = %+v, patchable %v", p, p.Patchable(f))
 	}
 }
+
+// An own image's finding is patchable once a fixed version is known, and that version is its release; else its
+// action is nofix with reason unknown. Its versions order as semver.
+func TestBundled(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "radar.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if _, err := st.UpsertImageProduct(ctx, store.ImageProduct{ID: "trick77-radar", Name: "radar",
+		Image: "ghcr.io/trick77/radar"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	prods, err := st.Products(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := Load(ctx, st, prods[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Bundled || p.Scheme != vercmp.Semver || p.Self != "" || !ForProduct(prods[0]).Bundled {
+		t.Fatalf("Load = %+v, ForProduct %+v", p, ForProduct(prods[0]))
+	}
+	fixed := store.Finding{Component: "golang.org/x/net", Running: "1.2.0", Version: "v0.22.0", FixedIn: "0.23.0",
+		Level: store.LevelNow}
+	if !p.Patchable(fixed) || p.Release(fixed) != "0.23.0" || Action(fixed.Level, p.Patchable(fixed)) != store.LevelNow {
+		t.Errorf("with fix: patchable %v, release %q", p.Patchable(fixed), p.Release(fixed))
+	}
+	nofix := fixed
+	nofix.FixedIn = ""
+	if p.Patchable(nofix) || Action(nofix.Level, p.Patchable(nofix)) != ActionNoFix || p.Reason(nofix) != ReasonUnknown {
+		t.Errorf("without fix: patchable %v, reason %q", p.Patchable(nofix), p.Reason(nofix))
+	}
+	if Scheme(store.KindImage) != vercmp.Semver {
+		t.Errorf("Scheme(image) = %s", Scheme(store.KindImage))
+	}
+	if ForProduct(store.Product{Kind: string(watch.KindGo)}).Bundled {
+		t.Error("a watchlist product is bundled")
+	}
+}

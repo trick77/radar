@@ -343,7 +343,7 @@ func TestNoURL(t *testing.T) {
 func TestCancelled(t *testing.T) {
 	st := openStore(t)
 	arrived, release := make(chan struct{}, 1), make(chan struct{})
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		arrived <- struct{}{}
 		select {
