@@ -2,7 +2,7 @@
 
 # Database schema
 
-26 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+28 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## activity
 
@@ -58,7 +58,7 @@ Indexes:
 
 Go types:
 
-- `store.Component` (internal/store): Component is a part of a product looked up on its own. Role is self (the product itself), managed (a library a Spring Boot release manages) or plugin (a WordPress plugin).
+- `store.Component` (internal/store): Component is a part of a product looked up on its own. Role is self (the product itself), managed (a library a Spring Boot release manages), plugin (a WordPress plugin) or bundled (a package inside an own image).
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -77,7 +77,7 @@ Indexes:
 
 Checks:
 
-- `CHECK (role IN ('self','managed','plugin'))`
+- `CHECK (role IN ('self','managed','plugin','bundled'))`
 
 ## component_baseline
 
@@ -209,6 +209,28 @@ Checks:
 - `CHECK (verdict IN ('affected','unknown'))`
 - `CHECK (level IN ('now','soon','watch'))`
 
+## hook_delivery
+
+Go types:
+
+- `store.HookDelivery` (internal/store): HookDelivery is a POST to the configured hook URL, queued together with the alert it goes with.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | INTEGER | no |  | 1 |
+| `alert_id` | INTEGER | yes |  |  |
+| `payload` | TEXT | no |  |  |
+| `created_at` | INTEGER | no |  |  |
+| `sent_at` | INTEGER | yes |  |  |
+| `attempts` | INTEGER | no | `0` |  |
+| `last_error` | TEXT | no | `''` |  |
+| `last_attempt` | INTEGER | yes |  |  |
+| `gave_up_at` | INTEGER | yes |  |  |
+
+Foreign keys:
+
+- `alert_id` → `alert` (`id`), on delete SET NULL
+
 ## host
 
 Go types:
@@ -239,6 +261,7 @@ Indexes:
 Go types:
 
 - `store.HostImage` (internal/store): HostImage is a container a host's agent saw, keyed by its name so a recreated container keeps its row.
+- `store.ReportedImage` (internal/store): ReportedImage is one distinct image digest hosts currently report for an own-image product.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -317,6 +340,35 @@ Indexes:
 
 - `host_package_product` (`product_id`) where `product_id IS NOT NULL`
 
+## image_scan
+
+Go types:
+
+- `store.ImageScan` (internal/store): ImageScan is what was read of one image digest of an own-image product: its SBOM attestation and the package-lock.json at the release commit.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `product_id` | TEXT | no |  | 1 |
+| `digest` | TEXT | no |  | 2 |
+| `version` | TEXT | no | `''` |  |
+| `repo` | TEXT | no | `''` |  |
+| `revision` | TEXT | no | `''` |  |
+| `sbom_status` | TEXT | no | `''` |  |
+| `sbom_at` | INTEGER | yes |  |  |
+| `sbom_error` | TEXT | no | `''` |  |
+| `npm_status` | TEXT | no | `''` |  |
+| `npm_at` | INTEGER | yes |  |  |
+| `npm_error` | TEXT | no | `''` |  |
+
+Foreign keys:
+
+- `product_id` → `product` (`id`), on delete CASCADE
+
+Checks:
+
+- `CHECK (sbom_status IN ('','ok','missing','error'))`
+- `CHECK (npm_status IN ('','ok','none','error'))`
+
 ## image_version
 
 Go types:
@@ -380,7 +432,7 @@ Foreign keys:
 
 Go types:
 
-- `store.Product` (internal/store): Product is a tracked product as the watchlist last listed it.
+- `store.Product` (internal/store): Product is a tracked product: as the watchlist last listed it, or made from a reported own image.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -396,6 +448,8 @@ Go types:
 | `eol` | TEXT | no | `''` |  |
 | `cpes` | TEXT | no | `''` |  |
 | `nvd_cpes` | TEXT | no | `''` |  |
+| `origin` | TEXT | no | `'file'` |  |
+| `image` | TEXT | no | `''` |  |
 
 ## release
 
@@ -668,6 +722,17 @@ erDiagram
         TEXT clean_in
         INTEGER fix_known
     }
+    hook_delivery {
+        INTEGER id PK
+        INTEGER alert_id FK
+        TEXT payload
+        INTEGER created_at
+        INTEGER sent_at
+        INTEGER attempts
+        TEXT last_error
+        INTEGER last_attempt
+        INTEGER gave_up_at
+    }
     host {
         INTEGER id PK
         TEXT name
@@ -712,6 +777,19 @@ erDiagram
         TEXT product_id FK
         INTEGER last_seen
     }
+    image_scan {
+        TEXT product_id PK, FK
+        TEXT digest PK
+        TEXT version
+        TEXT repo
+        TEXT revision
+        TEXT sbom_status
+        INTEGER sbom_at
+        TEXT sbom_error
+        TEXT npm_status
+        INTEGER npm_at
+        TEXT npm_error
+    }
     image_version {
         TEXT repository PK
         TEXT digest PK
@@ -747,6 +825,8 @@ erDiagram
         TEXT eol
         TEXT cpes
         TEXT nvd_cpes
+        TEXT origin
+        TEXT image
     }
     release {
         TEXT product_id PK, FK
@@ -847,12 +927,14 @@ erDiagram
     finding }o--o| finding : "successor_id"
     finding }o--|| product : "product_id"
     finding }o--|| vuln : "vuln_id"
+    hook_delivery }o--o| alert : "alert_id"
     host_image }o--o| product : "product_id"
     host_image }o--|| host : "host_id"
     host_image_product }o--|| host_image : "host_id, socket, container"
     host_image_product }o--|| product : "product_id"
     host_package }o--o| product : "product_id"
     host_package }o--|| host : "host_id"
+    image_scan }o--|| product : "product_id"
     image_version }o--|| product : "product_id"
     llm_output }o--|| vuln : "vuln_id"
     mute |o--|| finding : "finding_id"
