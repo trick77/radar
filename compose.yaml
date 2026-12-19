@@ -19,6 +19,10 @@ services:
     # readable by it: sudo chown -R 65532:65532 data conf
     user: "65532:65532"
     read_only: true
+    # read_only leaves no writable /tmp: SQLite puts its temp files there (sorts, indexes, transactions too big for
+    # the cache) and fails without it.
+    tmpfs:
+      - /tmp:size=64m,mode=1777
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
