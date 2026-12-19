@@ -943,6 +943,52 @@ a {
   details.fold[open] > summary::before {
     content: "\25BE";
   }
+  /* An own image's components without findings, folded under the table. */
+  .comp-more > summary {
+    margin: 12px 0 10px;
+    color: var(--color-ink-soft);
+    font-size: 14px;
+  }
+  .comp-group {
+    padding: 12px 18px;
+  }
+  .comp-group + .comp-group {
+    border-top: 1px solid var(--color-raised);
+  }
+  .comp-eco {
+    margin: 0 0 6px;
+    font: 500 14px var(--font-sans);
+    color: var(--color-ink-soft);
+  }
+  .comp-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    columns: 2 360px;
+    column-gap: 24px;
+    font-size: 13px;
+  }
+  .comp-list li {
+    break-inside: avoid;
+    padding: 2px 0;
+    overflow-wrap: anywhere;
+  }
+  .comp-list .ver {
+    font-size: 12.5px;
+    white-space: normal;
+  }
+  /* Parts of an own image's contents not read. */
+  .scan-note {
+    margin: 18px 0 0;
+    padding: 10px 18px;
+    list-style: none;
+    border: 1px solid var(--color-sun-line);
+    border-radius: 12px;
+    background: var(--color-sun-tint);
+    color: var(--color-sun);
+    font-size: 14px;
+    overflow-wrap: anywhere;
+  }
   .pad {
     padding: 16px 18px;
   }

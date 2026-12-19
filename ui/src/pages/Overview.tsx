@@ -7,6 +7,8 @@ import type {
   Overview as OverviewData,
   ProductRow,
   RunningRow,
+  ScanIssue,
+  ScanState,
   SourceRow,
 } from "../api/types";
 import { Cell } from "../components/Cell";
@@ -97,10 +99,85 @@ function Latest({ p }: { p: ProductRow }) {
   );
 }
 
+// scanIncomplete reports an own image whose contents are not all read: zero
+// open findings then means none found so far, not none.
+export function scanIncomplete(p: Pick<ProductRow, "scan">): boolean {
+  return p.scan !== null && !p.scan.complete;
+}
+
+function issueText(i: ScanIssue): string {
+  if (i.status === "pending") {
+    return i.part === "npm" ? "npm scan pending" : "Scan pending";
+  }
+  const what = i.part === "npm" ? "npm unknown" : "Contents unknown";
+  return i.reason ? `${what}: ${i.reason}` : what;
+}
+
+// scanNotes is a line per part, status and reason not read; when the issues
+// are about more than one version, each line names its versions.
+export function scanNotes(scan: ScanState | null): string[] {
+  if (!scan || scan.complete) return [];
+  const groups = new Map<string, { text: string; versions: string[] }>();
+  for (const i of scan.issues) {
+    const key = `${i.part}\n${i.status}\n${i.reason}`;
+    const g = groups.get(key) ?? { text: issueText(i), versions: [] };
+    if (i.version && !g.versions.includes(i.version))
+      g.versions.push(i.version);
+    groups.set(key, g);
+  }
+  const versions = new Set(scan.issues.map((i) => i.version));
+  return [...groups.values()].map((g) =>
+    versions.size > 1 && g.versions.length > 0
+      ? `${g.text} (${g.versions.join(", ")})`
+      : g.text,
+  );
+}
+
+// ScanMark flags an incomplete scan beside an Action; the first issue is its
+// tooltip and read out with it.
+function ScanMark({ p }: { p: Pick<ProductRow, "scan"> }) {
+  const note = scanNotes(p.scan)[0];
+  return (
+    <span className="l2 warn-t whitespace-nowrap" title={note}>
+      scan incomplete
+      {note && <span className="sr-only">: {note}</span>}
+    </span>
+  );
+}
+
+// ProductAction is a product's Action badge; with an incomplete scan a clear
+// level is no all-clear.
+export function ProductAction({ p, title }: { p: ProductRow; title?: string }) {
+  if (!scanIncomplete(p)) {
+    return (
+      <ActionBadge
+        level={p.level}
+        baselined={p.baselined}
+        update={updateOnly(p)}
+        title={title}
+      />
+    );
+  }
+  return (
+    <>
+      {p.level === "clear" && p.baselined ? (
+        <span className="text-muted whitespace-nowrap">
+          Nothing found so far
+        </span>
+      ) : (
+        <ActionBadge level={p.level} baselined={p.baselined} title={title} />
+      )}
+      <ScanMark p={p} />
+    </>
+  );
+}
+
 // A product with nothing to do; one still in its first scan is not idle, nor
-// is one with an update to install.
+// is one with an update to install or an own image not fully read.
 function isIdle(p: ProductRow): boolean {
-  return p.level === "clear" && p.baselined && !updateOnly(p);
+  return (
+    p.level === "clear" && p.baselined && !updateOnly(p) && !scanIncomplete(p)
+  );
 }
 
 // Products with findings come first, most urgent action first, ties in
@@ -198,10 +275,8 @@ function ProductRowView({ p }: { p: ProductRow }) {
           <span className="sr-only">{levelLabel.clear}</span>
         ) : (
           <>
-            <ActionBadge
-              level={p.level}
-              baselined={p.baselined}
-              update={updateOnly(p)}
+            <ProductAction
+              p={p}
               title={p.level !== "clear" ? actionHint[p.level] : undefined}
             />
             {known && <RestCounts p={p} />}

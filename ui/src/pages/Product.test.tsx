@@ -13,8 +13,12 @@ import {
   bazarrFinding,
   finding,
   hoursAgo,
+  ownComponents,
+  ownImage,
   product,
   running,
+  scanNpmError,
+  scanSbomMissing,
 } from "../test/fixtures";
 import { ProductPage } from "./Product";
 
@@ -50,6 +54,7 @@ function detail(over: Partial<ProductDetail> = {}): ProductDetail {
       {
         name: "spring-boot",
         role: "self",
+        ecosystem: "",
         packages: ["org.springframework.boot:spring-boot"],
         versions: [{ running: "3.4.0", version: "3.4.0" }],
         counts: { now: 0, soon: 0, nofix: 0, watch: 1 },
@@ -57,6 +62,7 @@ function detail(over: Partial<ProductDetail> = {}): ProductDetail {
       {
         name: "tomcat",
         role: "managed",
+        ecosystem: "",
         packages: ["org.apache.tomcat.embed:tomcat-embed-core"],
         versions: [{ running: "3.4.0", version: "10.1.33" }],
         counts: { now: 1, soon: 0, nofix: 0, watch: 1 },
@@ -216,5 +222,166 @@ test("a failed load offers a retry", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   expect(
     await screen.findByRole("heading", { name: "Spring Boot" }),
+  ).toBeInTheDocument();
+});
+
+// own is an own image's detail: hundreds of bundled components, no release
+// lines, no checked versions.
+function own(over: Partial<ProductDetail> = {}): ProductDetail {
+  return detail({
+    product: ownImage(),
+    components: ownComponents(),
+    lines: [],
+    versions: [],
+    findings: [
+      finding({
+        id: 21,
+        vulnId: "GO-2026-1",
+        summary: "Request smuggling in golang.org/x/net",
+        productId: "trick77-radar",
+        productName: "radar",
+        component: "golang.org/x/net",
+        ecosystem: "Go",
+        package: "golang.org/x/net",
+        version: "v0.30.0",
+        running: "0.9.0",
+        fixedIn: "v0.31.0",
+      }),
+    ],
+    resolved: [],
+    ...over,
+  });
+}
+
+const componentNames = (table: HTMLElement) =>
+  [...table.querySelectorAll("tbody tr .cell-head > div")].map(
+    (d) => d.firstChild?.textContent,
+  );
+
+test("an own image: affected components first, the rest folded by ecosystem", async () => {
+  getProductMock.mockResolvedValue(own());
+  render(<ProductPage id="trick77-radar" />);
+  const net = await screen.findByText("golang.org/x/net", {
+    selector: ".cell-head > div",
+  });
+  const table = net.closest("table")!;
+  expect(componentNames(table)).toEqual([
+    "golang.org/x/net",
+    "deb:openssl",
+    "stdlib",
+    "npm:vite",
+    "deb:zlib1g",
+    "golang.org/x/crypto",
+  ]);
+  // A bundled row says its ecosystem, not its package again.
+  const row = within(net.closest("tr")!);
+  expect(row.getByText("bundled")).toBeInTheDocument();
+  expect(row.getByText("Go")).toHaveClass("code");
+
+  const fold = screen
+    .getByText("294 more without findings")
+    .closest("details")!;
+  expect(fold).not.toHaveAttribute("open");
+  fireEvent.click(within(fold).getByText("294 more without findings"));
+  expect(fold).toHaveAttribute("open");
+  const groups = within(fold)
+    .getAllByRole("heading", { level: 3 })
+    .map((h) => h.textContent);
+  expect(groups).toEqual([
+    `Go${ensp}·${ensp}209`,
+    `npm${ensp}·${ensp}47`,
+    `Debian:12${ensp}·${ensp}38`,
+  ]);
+  const mod = within(fold).getByText("github.com/example/mod007");
+  expect(mod.closest("li")).toHaveTextContent(
+    "github.com/example/mod007 v1.7.0",
+  );
+  // The affected ones are not repeated in the fold.
+  expect(within(fold).queryByText("golang.org/x/net")).toBeNull();
+});
+
+test("an own image's header names image and repo, no release lines", async () => {
+  getProductMock.mockResolvedValue(own());
+  render(<ProductPage id="trick77-radar" />);
+  expect(
+    await screen.findByText("ghcr.io/trick77/radar", { selector: ".phead *" }),
+  ).toBeInTheDocument();
+  const repo = screen.getByRole("link", { name: "trick77/radar" });
+  expect(repo).toHaveAttribute("href", "https://github.com/trick77/radar");
+  expect(repo).toHaveAttribute("target", "_blank");
+  expect(repo.getAttribute("rel")).toContain("noreferrer");
+  expect(screen.queryByRole("heading", { name: /Release lines/ })).toBeNull();
+  // A complete scan says nothing about it.
+  expect(screen.queryByRole("list", { name: "Scan state" })).toBeNull();
+  expect(screen.queryByText("scan incomplete")).toBeNull();
+});
+
+test("npm not read: the note, the findings of what was read", async () => {
+  getProductMock.mockResolvedValue(
+    own({ product: ownImage({ scan: scanNpmError }) }),
+  );
+  render(<ProductPage id="trick77-radar" />);
+  expect(
+    await screen.findByRole("list", { name: "Scan state" }),
+  ).toHaveTextContent("npm unknown: package-lock.json: 404 Not Found");
+  expect(
+    screen.getByRole("link", { name: "Request smuggling in golang.org/x/net" }),
+  ).toBeInTheDocument();
+  expect(screen.getByText("scan incomplete")).toBeInTheDocument();
+});
+
+test("no SBOM and nothing found: never an unqualified all-clear", async () => {
+  const scan = {
+    complete: false,
+    issues: [
+      ...scanSbomMissing.issues,
+      // The same issue for a second version reads once, with both versions.
+      { ...scanSbomMissing.issues[0], version: "0.8.0" },
+    ],
+  };
+  getProductMock.mockResolvedValue(
+    own({
+      product: ownImage({
+        scan,
+        level: "clear",
+        newest: null,
+        counts: { now: 0, soon: 0, nofix: 0, watch: 0 },
+      }),
+      components: [],
+      findings: [],
+    }),
+  );
+  render(<ProductPage id="trick77-radar" />);
+  const notes = await screen.findByRole("list", { name: "Scan state" });
+  expect(within(notes).getAllByRole("listitem")).toHaveLength(1);
+  expect(notes).toHaveTextContent(
+    "Contents unknown: no SBOM attestation in the image (0.9.0, 0.8.0)",
+  );
+  expect(screen.getByText("No contents read yet.")).toBeInTheDocument();
+  expect(
+    screen.getByText("Nothing open in the contents read so far."),
+  ).toBeInTheDocument();
+  expect(screen.queryByText("Nothing open against your versions.")).toBeNull();
+  expect(screen.queryByText("Nothing to do")).toBeNull();
+  expect(screen.getByText("Nothing found so far")).toBeInTheDocument();
+});
+
+test("an own image with only clean components says so", async () => {
+  getProductMock.mockResolvedValue(
+    own({
+      components: ownComponents().map((c) => ({
+        ...c,
+        counts: { now: 0, soon: 0, nofix: 0, watch: 0 },
+      })),
+      findings: [],
+    }),
+  );
+  render(<ProductPage id="trick77-radar" />);
+  expect(
+    await screen.findByText("No component with findings."),
+  ).toBeInTheDocument();
+  expect(screen.getByText("300 more without findings")).toBeInTheDocument();
+  expect(
+    screen.getByText("Nothing open against your versions."),
   ).toBeInTheDocument();
 });
