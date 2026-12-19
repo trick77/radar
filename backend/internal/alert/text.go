@@ -363,8 +363,8 @@ func stronger(a, b groupEntry) bool {
 
 // groupMessage is the push of one vuln over the own images g (sorted, first one first): titled by the strongest
 // entry, its fresh triggers as why, one line per image, a details link and no mute link (one per finding would not
-// fit). At most maxText characters together; image lines are dropped first, then the summary is clipped, then the
-// title.
+// fit); a fix push (released set) opens with the released fix. At most maxText characters together; image lines
+// are dropped first, then the summary is clipped, then the title.
 func groupMessage(g []groupEntry, publicURL string) (title, body string) {
 	first, top := g[0], g[0]
 	for _, e := range g[1:] {
@@ -394,6 +394,14 @@ func groupMessage(g []groupEntry, publicURL string) (title, body string) {
 	}
 
 	var head, tail []string
+	if first.in.released != "" {
+		// A fix push: one version when every image takes the same, else each image line names its own.
+		line := "Stable fix released"
+		if !slices.ContainsFunc(g, func(e groupEntry) bool { return e.in.released != first.in.released }) {
+			line += ": " + notify.Plain(first.in.released, maxVersion)
+		}
+		head = append(head, line)
+	}
 	if len(first.in.escalated) > 0 {
 		head = append(head, "Escalated: "+reasons(first.in.escalated, first.in.signal))
 	}

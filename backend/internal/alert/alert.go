@@ -139,6 +139,8 @@ type planner struct {
 	scanNotes map[string][]string
 	// groups collects the pushes of own-image findings by vuln: one push per vuln after the finding loop.
 	groups map[string][]groupEntry
+	// fixGroups collects the fix-available pushes of own-image findings by vuln, likewise.
+	fixGroups map[string][]groupEntry
 }
 
 // Plan queues the alerts the current findings call for; it sends nothing.
@@ -146,7 +148,7 @@ func (a *Alerter) Plan(ctx context.Context) error {
 	p := &planner{a: a, st: a.o.Store, now: a.o.Now(), vulns: map[string]store.Vuln{},
 		fixes: map[string]patch.Product{}, pushed: map[int64]bool{}, alerts: map[int64][]store.Alert{},
 		comps: map[string]map[string]store.Component{}, scanNotes: map[string][]string{},
-		groups: map[string][]groupEntry{}}
+		groups: map[string][]groupEntry{}, fixGroups: map[string][]groupEntry{}}
 	prods, err := p.st.Products(ctx)
 	if err != nil {
 		return err
@@ -230,7 +232,10 @@ func (a *Alerter) Plan(ctx context.Context) error {
 			return err
 		}
 	}
-	return p.pushGroups(ctx)
+	if err := p.pushGroups(ctx); err != nil {
+		return err
+	}
+	return p.pushFixGroups(ctx)
 }
 
 // scanned reads an own-image product's scans: done is false while none exists or a part of one is still pending.
@@ -432,6 +437,53 @@ func (p *planner) pushGroups(ctx context.Context) error {
 	return nil
 }
 
+// pushFixGroups queues the collected own-image fix-available pushes: one per vuln over every finding of it whose fix
+// appeared in this plan, dedup "f<id>:fixed" of the first, a covered row of that dedup for each other, with a hook
+// delivery of those patchable now or soon, then the activity fix-available per finding.
+func (p *planner) pushFixGroups(ctx context.Context) error {
+	for _, vulnID := range slices.Sorted(maps.Keys(p.fixGroups)) {
+		g := p.fixGroups[vulnID]
+		slices.SortFunc(g, func(x, y groupEntry) int {
+			return cmp.Or(strings.Compare(x.in.finding.ProductID, y.in.finding.ProductID),
+				cmp.Compare(x.in.finding.ID, y.in.finding.ID))
+		})
+		first := g[0].in.finding
+		title, body := groupMessage(g, p.a.o.PublicURL)
+		cover := fmt.Sprintf(coveredByGroup, notify.Plain(vulnID, maxID))
+		rows := make([]store.Alert, 0, len(g)-1)
+		items := make([]hookItem, 0, len(g))
+		for i, e := range g {
+			if i > 0 {
+				rows = append(rows, p.coveredRow(e.in.finding, triggerFixed, cover))
+			}
+			items = append(items, hookItem{e.in.product, e.in.finding})
+		}
+		payload, err := p.hookPayload(ctx, items)
+		if err != nil {
+			return err
+		}
+		queued, err := p.queueHook(ctx, &store.Alert{FindingID: first.ID, ProductID: first.ProductID,
+			Dedup: findingDedup(first.ID, triggerFixed), Level: first.Level, Title: title, Body: body,
+			CreatedAt: p.now, Covered: p.a.o.Sender == nil}, rows, payload)
+		if err != nil {
+			return err
+		}
+		if !queued {
+			continue
+		}
+		for _, e := range g {
+			f := e.in.finding
+			text := fmt.Sprintf("%s on %s %s can now be patched: %s", f.VulnID, e.in.product.Name, f.Running,
+				e.in.released)
+			if err := p.st.AddActivity(ctx, store.Activity{At: p.now, Kind: "fix-available", ProductID: f.ProductID,
+				VulnID: f.VulnID, Text: text}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // alertsFor is store.AlertsFor through the plan's cache: a finding's rows are read once per plan (as a sibling,
 // too) until the plan writes an alert row. Callers must not change the slice.
 func (p *planner) alertsFor(ctx context.Context, findingID int64) ([]store.Alert, error) {
@@ -562,7 +614,8 @@ func (p *planner) markNoFix(ctx context.Context, prod store.Product, f store.Fin
 // fixAppeared pushes a finding that was pushed without a stable fix once a stable release carries it: once (dedup
 // "f<id>:fixed"), with the activity fix-available. Only a finding with the no-fix marker (told "no fix yet" by a
 // push, a summary or a sibling) gets it. A muted finding waits: nothing is stored, so the push follows once the mute
-// is lifted. One pushed in this plan already, or whose sibling got the fix push, records it as covered instead.
+// is lifted. One pushed in this plan already, or whose sibling got the fix push, records it as covered instead. An
+// own image's push is collected by vuln and queued with the others' after the finding loop (pushFixGroups).
 func (p *planner) fixAppeared(ctx context.Context, prod store.Product, f store.Finding, muted bool,
 	siblings []store.Finding) error {
 	if f.Level != store.LevelNow && f.Level != store.LevelSoon {
@@ -607,20 +660,19 @@ func (p *planner) fixAppeared(ctx context.Context, prod store.Product, f store.F
 			return ierr
 		}
 		in.released = rel
+		if prod.Origin == store.OriginImage {
+			// Told with every other own image whose fix of this vuln appeared in this plan (pushFixGroups), which
+			// writes the activity too.
+			fresh := slices.Clone(f.Triggers)
+			if len(fresh) == 0 {
+				fresh = []string{triggerFixed}
+			}
+			p.fixGroups[f.VulnID] = append(p.fixGroups[f.VulnID], groupEntry{in: in, fresh: fresh})
+			return nil
+		}
 		title, body := findingMessage(in, findingLinks(p.a.o.PublicURL, p.a.o.Secret, f))
-		al := &store.Alert{FindingID: f.ID, ProductID: f.ProductID, Dedup: findingDedup(f.ID, triggerFixed),
-			Level: f.Level, Title: title, Body: body, CreatedAt: p.now}
-		if prod.Origin != store.OriginImage {
-			queued, err = p.queue(ctx, al)
-			break
-		}
-		// Patchable now: the hook goes with it.
-		payload, herr := p.hookPayload(ctx, []hookItem{{prod, f}})
-		if herr != nil {
-			return herr
-		}
-		al.Covered = p.a.o.Sender == nil
-		queued, err = p.queueHook(ctx, al, nil, payload)
+		queued, err = p.queue(ctx, &store.Alert{FindingID: f.ID, ProductID: f.ProductID,
+			Dedup: findingDedup(f.ID, triggerFixed), Level: f.Level, Title: title, Body: body, CreatedAt: p.now})
 	}
 	if err != nil || !queued {
 		return err

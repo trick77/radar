@@ -85,6 +85,12 @@ func TestFromPurl(t *testing.T) {
 		{"pkg:deb/debian/libssl3@3.0.15?upstream=openssl%403.0.15&distro=debian-12", Package{"Debian:12", "openssl", "3.0.15"}, true},
 		{"pkg:deb/debian/bash@5.2?distro=debian-13.1", Package{"Debian:13", "bash", "5.2"}, true},
 		{"pkg:deb/debian/zlib1g@1%3A1.3?distro=debian-12&upstream=zlib", Package{"Debian:12", "zlib", "1:1.3"}, true},
+		// The source package's own version, when upstream names one: the binary's differs.
+		{"pkg:deb/debian/lsb-base@11.6?upstream=sysvinit%403.06-4&distro=debian-12", Package{"Debian:12", "sysvinit", "3.06-4"}, true},
+		// No version in upstream: the binary's, without a binNMU suffix the source never had.
+		{"pkg:deb/debian/libfoo1@1.2-3%2Bb2?upstream=foo&distro=debian-12", Package{"Debian:12", "foo", "1.2-3"}, true},
+		{"pkg:deb/debian/foo@1.2-3%2Bdeb12u1%2Bb1?distro=debian-12", Package{"Debian:12", "foo", "1.2-3+deb12u1"}, true},
+		{"pkg:deb/debian/foo@1.2%2Bbuild4-1?distro=debian-12", Package{"Debian:12", "foo", "1.2+build4-1"}, true},
 		{"pkg:deb/debian/bash@5.2?distro=trixie", Package{}, false},
 		{"pkg:deb/debian/bash@5.2", Package{}, false},
 		{"pkg:deb/debian/bash@5.2?distro=debian-x", Package{}, false},

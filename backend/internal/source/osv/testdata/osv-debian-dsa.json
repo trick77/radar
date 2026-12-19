@@ -1,0 +1,20 @@
+{
+  "id": "DSA-5770-1",
+  "summary": "expat - security update",
+  "modified": "2024-09-10T08:12:41Z",
+  "published": "2024-09-09T00:00:00Z",
+  "upstream": ["CVE-2024-45490", "CVE-2024-45491", "CVE-2024-45492"],
+  "related": ["DLA-3880-1"],
+  "references": [
+    {"type": "ADVISORY", "url": "https://www.debian.org/security/2024/dsa-5770"}
+  ],
+  "affected": [
+    {
+      "package": {"name": "expat", "ecosystem": "Debian:12", "purl": "pkg:deb/debian/expat?arch=source"},
+      "ranges": [
+        {"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.5.0-1+deb12u1"}]}
+      ]
+    }
+  ],
+  "schema_version": "1.6.0"
+}

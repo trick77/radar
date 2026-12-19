@@ -110,14 +110,22 @@ func fromPurl(s string) (Package, bool) {
 		if m == nil {
 			return Package{}, false
 		}
-		name := p.name
-		if up, _, _ := strings.Cut(p.qualifiers["upstream"], "@"); up != "" {
+		// OSV keys Debian by source package: upstream names it, with its version when that differs from the binary's.
+		name, version := p.name, binNMU.ReplaceAllString(p.version, "")
+		up, upVer, _ := strings.Cut(p.qualifiers["upstream"], "@")
+		if up != "" {
 			name = up
 		}
-		return Package{Ecosystem: "Debian:" + m[1], Name: name, Version: p.version}, true
+		if upVer != "" {
+			version = upVer
+		}
+		return Package{Ecosystem: "Debian:" + m[1], Name: name, Version: version}, true
 	}
 	return Package{}, false
 }
+
+// binNMU is the suffix of a binary-only rebuild, which only the binary package's version carries.
+var binNMU = regexp.MustCompile(`\+b[0-9]+$`)
 
 type purl struct {
 	typ        string

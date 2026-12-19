@@ -309,6 +309,63 @@ func TestOwnImages_noFixPushAndFixAppears(t *testing.T) {
 	}
 }
 
+// The fix of a vuln told "no fix yet" for several images is told once for all of them, with one hook delivery.
+func TestOwnImages_fixAppearsOncePerVuln(t *testing.T) {
+	e := newEnv(t)
+	e.a.o.Hook = true
+	ids := []string{e.ownImage("radar"), e.ownImage("radar-agent"), e.ownImage("radar-hub")}
+	e.vuln("GHSA-1", "x")
+	for _, id := range ids {
+		e.ownFinding(id, "GHSA-1", store.LevelNow, "", "critical")
+	}
+	e.run()
+	e.wantPushes(1)
+	e.wantHooks(0)
+
+	var fs []store.Finding
+	for _, id := range ids {
+		fs = append(fs, e.ownFinding(id, "GHSA-1", store.LevelNow, "0.23.0", "critical"))
+	}
+	e.run()
+	e.run()
+	e.wantPushes(2)
+	m := e.snd.sent[1]
+	if want := "Patch now: GHSA-1" + titleSep + "3 images"; m.Title != want {
+		t.Errorf("title = %q, want %q", m.Title, want)
+	}
+	if !strings.HasPrefix(m.Body, "Stable fix released: 0․23․0") || strings.Contains(m.Body, "/m/") ||
+		!strings.Contains(m.Body, "Details: https://radar.example.org/v/GHSA-1") {
+		t.Errorf("body = %q", m.Body)
+	}
+	for _, name := range []string{"- radar 1.4.2", "- radar-agent 1.4.2", "- radar-hub 1.4.2"} {
+		if !strings.Contains(m.Body, name+": golang.org/x/net v0․20․0 → 0․23․0") {
+			t.Errorf("body %q lacks %q", m.Body, name)
+		}
+	}
+	got := e.hookFindings(e.wantHooks(1)[0])
+	if len(got) != 3 {
+		t.Errorf("hook findings = %+v, want 3", got)
+	}
+	for _, f := range fs {
+		rows := e.rows(f.ID)
+		i := slices.IndexFunc(rows, func(r store.Alert) bool { return r.Dedup == findingDedup(f.ID, triggerFixed) })
+		switch {
+		case i < 0:
+			t.Errorf("finding %d has no fix row: %q", f.ID, dedups(rows))
+		case f.ID == fs[0].ID && (rows[i].Covered || rows[i].Body == ""):
+			t.Errorf("first fix row = %+v, want the push", rows[i])
+		case f.ID != fs[0].ID && (!rows[i].Covered || rows[i].Title != fmt.Sprintf(coveredByGroup, "GHSA-1")):
+			t.Errorf("fix row %d = %+v, want covered by the push", i, rows[i])
+		}
+	}
+	if acts := e.activity("fix-available"); len(acts) != 3 {
+		t.Errorf("fix-available activity = %+v, want one per image", acts)
+	}
+	e.run()
+	e.wantPushes(2)
+	e.wantHooks(1)
+}
+
 func TestOwnImages_hook(t *testing.T) {
 	e := newEnv(t)
 	e.a.o.Hook = true
