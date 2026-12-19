@@ -41,6 +41,10 @@ type Deps struct {
 	// OIDC is the browser sign-in through the identity provider, read per request: discovery may succeed only after
 	// start. A nil pointer or an empty one offers the admin token only.
 	OIDC *atomic.Pointer[kitauth.OIDC]
+	// MCPToken is the only credential /mcp takes, as a Bearer header; "" serves no /mcp at all.
+	MCPToken string
+	// PublicURL is the base of the links in MCP answers, without a trailing slash; "" leaves them out.
+	PublicURL string
 }
 
 // api holds the handlers' dependencies.
@@ -59,8 +63,8 @@ const maxBodyBytes = agentwire.MaxBody
 // New returns the hub's root handler.
 //
 // Every route is reachable from the internet through Traefik, so the credential each one answers to is decided here:
-// the probes and the agent report sit outside the admin gate, the sign-in routes too (gating them would loop),
-// everything else needs a session or the admin token as Bearer.
+// the probes, the agent report and /mcp (its own token) sit outside the admin gate, the sign-in routes too (gating
+// them would loop), everything else needs a session or the admin token as Bearer.
 //
 // The access log is outermost, so a panic's line and its 500 carry the request id; the security headers sit outside
 // Recover, so a 500 keeps them too. The probes are not logged. Every API answer is JSON and never cached.
@@ -108,6 +112,14 @@ func New(d Deps) http.Handler {
 	for _, route := range []string{"GET /login", "POST /login", "POST /logout", "GET /auth/login", "GET /auth/callback",
 		"GET /login-cover.webp"} {
 		mux.Handle(route, login)
+	}
+
+	// MCP, outside the admin gate: it takes its own token and nothing else, and that token opens nothing else. Without
+	// one the path is a plain 404, never the gated UI's sign-in redirect or page.
+	if d.MCPToken != "" {
+		mux.Handle("/mcp", a.mcp())
+	} else {
+		mux.HandleFunc("/mcp", func(w http.ResponseWriter, _ *http.Request) { notFound(w) })
 	}
 
 	// The API answers 401 to a caller without a credential; the UI sends the browser to the sign-in page, which

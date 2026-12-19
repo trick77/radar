@@ -325,7 +325,7 @@ func serve(log *slog.Logger) error {
 	})
 	srv := httpx.NewServer(cfg.Addr, httpapi.New(httpapi.Deps{Log: log, Dist: web.Dist(), Store: st, Secret: secret,
 		Events: events, Inventory: inv, HostDropAfter: cfg.HostDropAfter, AdminToken: cfg.AdminToken,
-		OIDC: oidcSvc}))
+		OIDC: oidcSvc, MCPToken: cfg.MCPToken, PublicURL: cfg.PublicURL}))
 	// An open event stream is never idle: without this, shutdown would wait out its timeout.
 	srv.RegisterOnShutdown(events.Close)
 	log.Info("listening", "addr", cfg.Addr)

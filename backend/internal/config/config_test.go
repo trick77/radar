@@ -9,7 +9,10 @@ import (
 	"github.com/trick77/radar/internal/registry"
 )
 
-const testToken = "admin-token-admin-token-admin-token"
+const (
+	testToken = "admin-token-admin-token-admin-token"
+	mcpToken  = "mcp-token-mcp-token-mcp-token-mcp-token"
+)
 
 // lookup serves m with BACKEND_ADMIN_TOKEN set to testToken unless m names it.
 func lookup(m map[string]string) func(string) string {
@@ -41,6 +44,9 @@ func TestLoad_fromEnv(t *testing.T) {
 		"BACKEND_PUBLIC_URL":      "https://radar.example.org/",
 		"BACKEND_MUTE_SECRET":     "s3cret",
 		"BACKEND_REGISTRY_AUTH":   "ghcr.io=bot:ghp_secret docker.io=me:dckr_pat",
+		"BACKEND_MCP_TOKEN":       mcpToken,
+		"BACKEND_HOOK_URL":        "https://flow.example.org/hooks/radar?x=1",
+		"BACKEND_HOOK_TOKEN":      "hook-token",
 	}))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -51,7 +57,8 @@ func TestLoad_fromEnv(t *testing.T) {
 		NotifyURLs: []string{"ntfy://ntfy.sh/topic", "smtp://u:p@h:587/?to=a@b,c@d"},
 		PublicURL:  "https://radar.example.org", MuteSecret: "s3cret",
 		RegistryAuth: registry.Creds{"ghcr.io": {User: "bot", Token: "ghp_secret"},
-			"docker.io": {User: "me", Token: "dckr_pat"}}}
+			"docker.io": {User: "me", Token: "dckr_pat"}},
+		MCPToken: mcpToken, HookURL: "https://flow.example.org/hooks/radar?x=1", HookToken: "hook-token"}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Errorf("Load = %+v, want %+v", cfg, want)
 	}
@@ -85,6 +92,22 @@ func TestLoad_faults(t *testing.T) {
 			[]string{"BACKEND_REGISTRY_AUTH"}, "ghp_secret"},
 		{"registry auth twice", map[string]string{"BACKEND_REGISTRY_AUTH": "ghcr.io=bot:ghp_secret ghcr.io=bot:ghp_secret"},
 			[]string{"BACKEND_REGISTRY_AUTH"}, "ghp_secret"},
+		{"MCP token too short", map[string]string{"BACKEND_MCP_TOKEN": strings.Repeat("m", MinAdminTokenBytes-1)},
+			[]string{"BACKEND_MCP_TOKEN"}, strings.Repeat("m", MinAdminTokenBytes-1)},
+		{"MCP token is the admin token", map[string]string{"BACKEND_MCP_TOKEN": testToken},
+			[]string{"BACKEND_MCP_TOKEN", "BACKEND_ADMIN_TOKEN"}, testToken},
+		{"hook URL without token", map[string]string{"BACKEND_HOOK_URL": "https://flow.example.org/in"},
+			[]string{"BACKEND_HOOK_URL", "BACKEND_HOOK_TOKEN"}, ""},
+		{"hook token without URL", map[string]string{"BACKEND_HOOK_TOKEN": "hook-secret"},
+			[]string{"BACKEND_HOOK_URL", "BACKEND_HOOK_TOKEN"}, "hook-secret"},
+		{"hook URL over http", map[string]string{"BACKEND_HOOK_URL": "http://flow.example.org/in?k=hook-secret",
+			"BACKEND_HOOK_TOKEN": "t"}, []string{"BACKEND_HOOK_URL"}, "hook-secret"},
+		{"hook URL relative", map[string]string{"BACKEND_HOOK_URL": "/in", "BACKEND_HOOK_TOKEN": "t"},
+			[]string{"BACKEND_HOOK_URL"}, ""},
+		{"hook URL without host", map[string]string{"BACKEND_HOOK_URL": "https:///in", "BACKEND_HOOK_TOKEN": "t"},
+			[]string{"BACKEND_HOOK_URL"}, ""},
+		{"hook URL with credentials", map[string]string{"BACKEND_HOOK_URL": "https://u:hook-secret@flow.example.org/in",
+			"BACKEND_HOOK_TOKEN": "t"}, []string{"BACKEND_HOOK_URL"}, "hook-secret"},
 	} {
 		_, err := Load(lookup(tc.env))
 		if err == nil {

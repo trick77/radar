@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/trick77/toolkit/mcpserver"
+
 	"github.com/trick77/radar/internal/patch"
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
@@ -78,13 +80,16 @@ type FindingRow struct {
 	ProductID   string `json:"productId"`
 	ProductName string `json:"productName"`
 	Component   string `json:"component"`
-	Version     string `json:"version"`
-	Running     string `json:"running"`
-	Verdict     string `json:"verdict"`
-	FixedIn     string `json:"fixedIn"`
-	CleanIn     string `json:"cleanIn"`
-	FixKnown    *int   `json:"fixKnown"`
-	Level       string `json:"level"`
+	// Ecosystem and Package are the component's first package, "" when it has none.
+	Ecosystem string `json:"ecosystem"`
+	Package   string `json:"package"`
+	Version   string `json:"version"`
+	Running   string `json:"running"`
+	Verdict   string `json:"verdict"`
+	FixedIn   string `json:"fixedIn"`
+	CleanIn   string `json:"cleanIn"`
+	FixKnown  *int   `json:"fixKnown"`
+	Level     string `json:"level"`
 	// Action is Level, except "nofix" for a now or soon finding without a stable release to patch to.
 	Action string `json:"action"`
 	// NoFixReason says why an Action "nofix" has no stable fix: "prerelease", "older-line", "noimage" or "unknown";
@@ -161,6 +166,82 @@ type ProductRow struct {
 	LatestCheck *TargetCheck `json:"latestCheck"`
 	// CheckScope is scopeSelf or scopeFull.
 	CheckScope string `json:"checkScope"`
+	// Origin is "file" (the watchlist) or "image" (an own image); Repo the GitHub owner/name, "" when none is known;
+	// Image the own image's repository, "" for a watchlist product.
+	Origin string `json:"origin"`
+	Repo   string `json:"repo"`
+	Image  string `json:"image"`
+	// Scan is how far an own image's contents are known; nil for a watchlist product.
+	Scan *ScanState `json:"scan"`
+}
+
+// Scan parts and the states of a part that leave its contents unknown.
+const (
+	scanPending = "pending"
+	scanMissing = "missing"
+	scanError   = "error"
+)
+
+// ScanState is how far the contents of an own image are known.
+type ScanState struct {
+	// Complete is true when every part of every scanned image is ok or none.
+	Complete bool `json:"complete"`
+	// Issues are the parts not known, never null.
+	Issues []ScanIssue `json:"issues"`
+}
+
+// ScanIssue is one part of an own image whose contents are not known.
+type ScanIssue struct {
+	// Part is store.PartSBOM or store.PartNPM.
+	Part string `json:"part"`
+	// Status is pending, missing or error.
+	Status string `json:"status"`
+	// Version is the running version the image carries.
+	Version string `json:"version"`
+	// Reason is one line: "no SBOM attestation in the image" for missing, the error for error, "" for pending.
+	Reason string `json:"reason"`
+}
+
+// maxReasonRunes bounds a ScanIssue's reason.
+const maxReasonRunes = 300
+
+// scanState is how far an own image's contents are known from its scans; no scan yet is a pending SBOM. Issues are
+// de-duplicated and ordered by part, version, status and reason.
+func scanState(scans []store.ImageScan) *ScanState {
+	if len(scans) == 0 {
+		return &ScanState{Issues: []ScanIssue{{Part: store.PartSBOM, Status: scanPending}}}
+	}
+	seen := map[ScanIssue]bool{}
+	issues := []ScanIssue{}
+	add := func(is ScanIssue) {
+		is.Reason = mcpserver.OneLine(is.Reason, maxReasonRunes)
+		if !seen[is] {
+			seen[is] = true
+			issues = append(issues, is)
+		}
+	}
+	for _, sc := range scans {
+		switch sc.SBOMStatus {
+		case "":
+			add(ScanIssue{Part: store.PartSBOM, Status: scanPending, Version: sc.Version})
+		case scanMissing:
+			add(ScanIssue{Part: store.PartSBOM, Status: scanMissing, Version: sc.Version,
+				Reason: "no SBOM attestation in the image"})
+		case scanError:
+			add(ScanIssue{Part: store.PartSBOM, Status: scanError, Version: sc.Version, Reason: sc.SBOMError})
+		}
+		switch sc.NPMStatus {
+		case "":
+			add(ScanIssue{Part: store.PartNPM, Status: scanPending, Version: sc.Version})
+		case scanError:
+			add(ScanIssue{Part: store.PartNPM, Status: scanError, Version: sc.Version, Reason: sc.NPMError})
+		}
+	}
+	slices.SortFunc(issues, func(a, b ScanIssue) int {
+		return cmp.Or(strings.Compare(a.Part, b.Part), strings.Compare(a.Version, b.Version),
+			strings.Compare(a.Status, b.Status), strings.Compare(a.Reason, b.Reason))
+	})
+	return &ScanState{Complete: len(issues) == 0, Issues: issues}
 }
 
 // TrendPoint is the open findings of one ISO week, Week being its Monday.
@@ -213,11 +294,13 @@ type ComponentVersionRow struct {
 
 // ComponentRow is a part of a product looked up on its own.
 type ComponentRow struct {
-	Name     string                `json:"name"`
-	Role     string                `json:"role"`
-	Packages []string              `json:"packages"`
-	Versions []ComponentVersionRow `json:"versions"`
-	Counts   Counts                `json:"counts"`
+	Name string `json:"name"`
+	Role string `json:"role"`
+	// Ecosystem is the first package's, "" without one.
+	Ecosystem string                `json:"ecosystem"`
+	Packages  []string              `json:"packages"`
+	Versions  []ComponentVersionRow `json:"versions"`
+	Counts    Counts                `json:"counts"`
 }
 
 // LineRow is a release line of a product.
@@ -534,6 +617,10 @@ type productFacts struct {
 	// checks is the self component's release checks by version, read by releaseChecks; a version without one was
 	// not checked.
 	checks map[string]store.ReleaseCheck
+	// pkgs is every component's packages by component name, read by packages; an own image has hundreds.
+	pkgs map[string][]store.ComponentPackage
+	// scan is an own image's scan state, read by scanState; nil before.
+	scan *ScanState
 }
 
 // targetCheck is the TargetCheck of version v, nil when v is "" or was not checked.
@@ -545,11 +632,11 @@ func targetCheck(counts map[string]store.ReleaseCheckCount, v string) *TargetChe
 	return &TargetCheck{Affected: c.Affected, Unknown: c.Unknown, Complete: c.Complete}
 }
 
-// checkScope is scopeSelf when a component is a managed library (the checks cover the self component only), else
-// scopeFull.
+// checkScope is scopeSelf when a component is a managed or bundled library (the checks cover the self component
+// only), else scopeFull.
 func (pf *productFacts) checkScope() string {
 	for _, c := range pf.comps {
-		if c.Role == store.RoleManaged {
+		if c.Role == store.RoleManaged || c.Role == store.RoleBundled {
 			return scopeSelf
 		}
 	}
@@ -639,15 +726,11 @@ func (r *reader) vuln(id string) (*vulnInfo, error) {
 func (r *reader) watchedPackages() (map[source.PackageRef]bool, error) {
 	out := map[source.PackageRef]bool{}
 	for _, p := range r.products {
-		comps, err := r.st.Components(r.ctx, p.ID)
+		pf, err := r.packages(p)
 		if err != nil {
 			return nil, err
 		}
-		for _, c := range comps {
-			pkgs, err := r.st.Packages(r.ctx, c.ID)
-			if err != nil {
-				return nil, err
-			}
+		for _, pkgs := range pf.pkgs {
 			for _, pk := range pkgs {
 				out[source.PackageRef{Ecosystem: pk.Ecosystem, Name: pk.Name}] = true
 			}
@@ -689,10 +772,15 @@ func (r *reader) findingRow(f store.Finding) (FindingRow, error) {
 			noFixRelease = pf.fix.NoImageRelease(f)
 		}
 	}
+	pkg, _, err := r.firstPackage(f.ProductID, f.Component)
+	if err != nil {
+		return FindingRow{}, err
+	}
 	_, muted := r.mutes[f.ID]
 	return FindingRow{
 		ID: f.ID, VulnID: f.VulnID, Summary: vi.vuln.Summary, ProductID: f.ProductID,
-		ProductName: r.byID[f.ProductID].Name, Component: f.Component, Version: f.Version, Running: f.Running,
+		ProductName: r.byID[f.ProductID].Name, Component: f.Component, Ecosystem: pkg.Ecosystem, Package: pkg.Name,
+		Version: f.Version, Running: f.Running,
 		Verdict: f.Verdict, FixedIn: f.FixedIn, CleanIn: f.CleanIn, FixKnown: f.FixKnown, Level: f.Level,
 		Action: action, NoFixReason: reason, NoFixRelease: noFixRelease, Triggers: list(f.Triggers), Signals: vi.signals, Needs: vi.needs, FirstSeen: ts(f.FirstSeen), ResolvedAt: tsPtr(f.ResolvedAt), Muted: muted,
 	}, nil
@@ -791,6 +879,56 @@ func (r *reader) productFacts(p store.Product) (*productFacts, error) {
 	return pf, nil
 }
 
+// packages reads the packages of every component of p into pf.pkgs, once per request.
+func (r *reader) packages(p store.Product) (*productFacts, error) {
+	pf, err := r.productFacts(p)
+	if err != nil || pf.pkgs != nil {
+		return pf, err
+	}
+	pkgs := make(map[string][]store.ComponentPackage, len(pf.comps))
+	for _, c := range pf.comps {
+		if pkgs[c.Name], err = r.st.Packages(r.ctx, c.ID); err != nil {
+			return nil, err
+		}
+	}
+	pf.pkgs = pkgs
+	return pf, nil
+}
+
+// firstPackage is the first package of a product's component; ok is false when the product or the component is
+// unknown or the component has no package.
+func (r *reader) firstPackage(productID, component string) (store.ComponentPackage, bool, error) {
+	p, ok := r.byID[productID]
+	if !ok {
+		return store.ComponentPackage{}, false, nil
+	}
+	pf, err := r.packages(p)
+	if err != nil {
+		return store.ComponentPackage{}, false, err
+	}
+	if pk := pf.pkgs[component]; len(pk) > 0 {
+		return pk[0], true, nil
+	}
+	return store.ComponentPackage{}, false, nil
+}
+
+// scanState is an own image's ScanState, nil for a watchlist product; read once per request.
+func (r *reader) scanState(p store.Product) (*ScanState, error) {
+	if p.Origin != store.OriginImage {
+		return nil, nil
+	}
+	pf, err := r.productFacts(p)
+	if err != nil || pf.scan != nil {
+		return pf.scan, err
+	}
+	scans, err := r.st.ImageScans(r.ctx, p.ID)
+	if err != nil {
+		return nil, err
+	}
+	pf.scan = scanState(scans)
+	return pf.scan, nil
+}
+
 // releaseChecks reads the self component's release checks of p into pf.checks, once per request.
 func (r *reader) releaseChecks(p store.Product, pf *productFacts) (map[string]store.ReleaseCheck, error) {
 	if pf.checks != nil {
@@ -838,7 +976,11 @@ func (r *reader) productRow(p store.Product, open []store.Finding) (ProductRow, 
 	}
 	row := ProductRow{ID: p.ID, Name: p.Name, Kind: p.Kind, Icon: p.Icon, Note: p.Note, Running: []RunningRow{},
 		Latest: latest, LatestAt: tsOrNull(pf.published[latest]), Level: levelClear, Baselined: p.BaselineAt != nil,
-		LatestCheck: targetCheck(counts, latest), CheckScope: pf.checkScope()}
+		LatestCheck: targetCheck(counts, latest), CheckScope: pf.checkScope(), Origin: p.Origin, Repo: p.Repo,
+		Image: p.Image}
+	if row.Scan, err = r.scanState(p); err != nil {
+		return ProductRow{}, err
+	}
 	for i, rv := range pf.running {
 		line := lineOf(pf.scheme, rv.Version)
 		c, ok := pf.cycle(line)
@@ -881,7 +1023,7 @@ func (r *reader) productRow(p store.Product, open []store.Finding) (ProductRow, 
 
 // componentRows builds the product's components, the self component first, then by name.
 func (r *reader) componentRows(p store.Product, open []store.Finding) ([]ComponentRow, error) {
-	pf, err := r.productFacts(p)
+	pf, err := r.packages(p)
 	if err != nil {
 		return nil, err
 	}
@@ -889,33 +1031,40 @@ func (r *reader) componentRows(p store.Product, open []store.Finding) ([]Compone
 	if err != nil {
 		return nil, err
 	}
+	versions := map[string][]ComponentVersionRow{}
+	for _, cv := range cvs {
+		versions[cv.Component] = append(versions[cv.Component],
+			ComponentVersionRow{Running: cv.Running, Version: cv.Version})
+	}
+	counts := map[string]*Counts{}
+	for _, f := range open {
+		c := counts[f.Component]
+		if c == nil {
+			c = &Counts{}
+			counts[f.Component] = c
+		}
+		c.add(patch.Action(f.Level, pf.fix.Patchable(f)))
+	}
 	comps := slices.Clone(pf.comps)
 	slices.SortStableFunc(comps, func(a, b store.Component) int {
 		return cmp.Compare(boolRank(a.Role != store.RoleSelf), boolRank(b.Role != store.RoleSelf))
 	})
 	out := make([]ComponentRow, 0, len(comps))
 	for _, c := range comps {
-		pkgs, err := r.st.Packages(r.ctx, c.ID)
-		if err != nil {
-			return nil, err
-		}
-		row := ComponentRow{Name: c.Name, Role: c.Role, Packages: []string{}, Versions: []ComponentVersionRow{}}
-		for _, pk := range pkgs {
+		row := ComponentRow{Name: c.Name, Role: c.Role, Packages: []string{},
+			Versions: list(versions[c.Name])}
+		for i, pk := range pf.pkgs[c.Name] {
+			if i == 0 {
+				row.Ecosystem = pk.Ecosystem
+			}
 			row.Packages = append(row.Packages, pk.Name)
 		}
-		for _, cv := range cvs {
-			if cv.Component == c.Name {
-				row.Versions = append(row.Versions, ComponentVersionRow{Running: cv.Running, Version: cv.Version})
-			}
+		if n := counts[c.Name]; n != nil {
+			row.Counts = *n
 		}
 		if len(row.Versions) == 0 && c.Role == store.RoleSelf {
 			for _, rv := range pf.running {
 				row.Versions = append(row.Versions, ComponentVersionRow{Running: rv.Version, Version: rv.Version})
-			}
-		}
-		for _, f := range open {
-			if f.Component == c.Name {
-				row.Counts.add(patch.Action(f.Level, pf.fix.Patchable(f)))
 			}
 		}
 		out = append(out, row)

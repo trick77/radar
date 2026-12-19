@@ -185,9 +185,16 @@ func newFixture(t *testing.T) *fixture {
 	fx.inv = inventory.New(inventory.Options{Store: st, Mapper: inventory.NewMapper(wl), Log: quiet(),
 		Now: func() time.Time { return now }, DropAfter: 7 * 24 * time.Hour, OnChange: fx.hub.Publish})
 	fx.h = New(Deps{Log: quiet(), Dist: built, Store: st, Secret: secret, Events: fx.hub,
-		Now: func() time.Time { return now }, Inventory: fx.inv, AdminToken: adminToken})
+		Now: func() time.Time { return now }, Inventory: fx.inv, AdminToken: adminToken, MCPToken: mcpToken,
+		PublicURL: publicURL})
 	return fx
 }
+
+// mcpToken opens the fixture's /mcp; publicURL is the base of its links.
+const (
+	mcpToken  = "test-mcp-token"
+	publicURL = "https://radar.example.org"
+)
 
 // do sends a request with the admin token to the fixture's handler.
 func (fx *fixture) do(method, path string, body any) *httptest.ResponseRecorder {
