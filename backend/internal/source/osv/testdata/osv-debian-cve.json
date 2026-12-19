@@ -1,0 +1,33 @@
+{
+  "id": "DEBIAN-CVE-2024-45490",
+  "details": "An issue was discovered in libexpat before 2.6.3. xmlparse.c does not reject a negative length for XML_ParseBuffer.",
+  "modified": "2024-11-18T12:37:15.162873Z",
+  "published": "2024-08-30T03:15:03Z",
+  "upstream": ["CVE-2024-45490"],
+  "references": [
+    {"type": "ADVISORY", "url": "https://security-tracker.debian.org/tracker/CVE-2024-45490"}
+  ],
+  "affected": [
+    {
+      "package": {"name": "expat", "ecosystem": "Debian:11", "purl": "pkg:deb/debian/expat?arch=source"},
+      "ranges": [
+        {"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.2.10-2+deb11u6"}]}
+      ],
+      "versions": ["2.2.10-2", "2.2.10-2+deb11u1", "2.2.10-2+deb11u5"]
+    },
+    {
+      "package": {"name": "expat", "ecosystem": "Debian:12", "purl": "pkg:deb/debian/expat?arch=source"},
+      "ranges": [
+        {"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.5.0-1+deb12u1"}]}
+      ],
+      "versions": ["2.5.0-1"]
+    },
+    {
+      "package": {"name": "expat", "ecosystem": "Debian:13", "purl": "pkg:deb/debian/expat?arch=source"},
+      "ranges": [
+        {"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.6.3-1"}]}
+      ]
+    }
+  ],
+  "schema_version": "1.6.0"
+}

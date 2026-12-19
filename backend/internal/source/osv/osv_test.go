@@ -3,12 +3,16 @@ package osv
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/trick77/radar/internal/source"
@@ -216,5 +220,307 @@ func TestPackageHTTPError(t *testing.T) {
 	defer srv.Close()
 	if _, err := (Client{HTTP: source.NewClient(nil), BaseURL: srv.URL}).Package(context.Background(), litellm); !source.RateLimited(err) {
 		t.Errorf("429: %v not rate limited", err)
+	}
+}
+
+func TestOSVEcosystem(t *testing.T) {
+	for in, want := range map[string]string{
+		"npm": "npm", "NPM": "npm", "go": "Go", "PyPI": "PyPI",
+		"Debian:12": "Debian:12", "debian:11": "Debian:11", "DEBIAN:13": "Debian:13",
+		"debian": "", "Debian:": "", "Debian:bookworm": "", "Debian:12.1": "", "ubuntu:22": "", "cargo": "",
+	} {
+		got, ok := osvEcosystem(in)
+		if got != want || ok != (want != "") {
+			t.Errorf("osvEcosystem(%q) = %q %v, want %q", in, got, ok, want)
+		}
+	}
+}
+
+func TestConvertNpm(t *testing.T) {
+	pkg := source.PackageRef{Ecosystem: "npm", Name: "micromatch"}
+	raw := readFile(t, "osv-npm-ghsa.json")
+	a := conv(t, string(raw), pkg)
+	if a.ID != "GHSA-952p-6rrq-rcjv" || !slices.Equal(a.Aliases, []string{"CVE-2024-4067"}) || a.Severity != source.SeverityMedium {
+		t.Errorf("id/aliases/severity = %q %v %v", a.ID, a.Aliases, a.Severity)
+	}
+	if len(a.Affected) != 1 || !slices.Equal(a.Affected[0].Ranges, []vercmp.Range{{Fixed: "4.0.8"}}) {
+		t.Fatalf("affected = %+v", a.Affected)
+	}
+	for _, other := range []source.PackageRef{{Ecosystem: "npm", Name: "Micromatch"}, {Ecosystem: "PyPI", Name: "micromatch"}} {
+		if _, ok, err := Convert(raw, other); ok || err != nil {
+			t.Errorf("%v: ok=%v err=%v", other, ok, err)
+		}
+	}
+}
+
+func TestConvertDebian(t *testing.T) {
+	raw := readFile(t, "osv-debian-cve.json")
+	for eco, want := range map[string]string{"Debian:12": "2.5.0-1+deb12u1", "debian:11": "2.2.10-2+deb11u6", "Debian:13": "2.6.3-1"} {
+		pkg := source.PackageRef{Ecosystem: eco, Name: "expat"}
+		a := conv(t, string(raw), pkg)
+		if a.ID != "DEBIAN-CVE-2024-45490" || len(a.Affected) != 1 || a.Affected[0].Package != pkg {
+			t.Fatalf("%s: %q %+v", eco, a.ID, a.Affected)
+		}
+		if got := a.Affected[0].Ranges; !slices.Equal(got, []vercmp.Range{{Fixed: want}}) {
+			t.Errorf("%s: ranges = %v", eco, got)
+		}
+	}
+	for _, pkg := range []source.PackageRef{{Ecosystem: "Debian:10", Name: "expat"}, {Ecosystem: "Debian", Name: "expat"}, {Ecosystem: "Debian:12", Name: "Expat"}} {
+		if _, ok, err := Convert(raw, pkg); ok || err != nil {
+			t.Errorf("%v: ok=%v err=%v", pkg, ok, err)
+		}
+	}
+}
+
+func TestConvertGoStdlib(t *testing.T) {
+	stdlib := source.PackageRef{Ecosystem: "Go", Name: "stdlib"}
+	a := conv(t, string(readFile(t, "osv-go-stdlib.json")), stdlib)
+	if a.ID != "GO-2024-2963" || !slices.Equal(a.Aliases, []string{"CVE-2024-24791"}) {
+		t.Errorf("id/aliases = %q %v", a.ID, a.Aliases)
+	}
+	want := []vercmp.Range{{Fixed: "1.21.12"}, {Introduced: "1.22.0-0", Fixed: "1.22.5"}}
+	if len(a.Affected) != 1 || !slices.Equal(a.Affected[0].Ranges, want) {
+		t.Fatalf("affected = %+v", a.Affected)
+	}
+	// "1.22.0-0" is a SemVer prerelease: bundled Go packages compare under vercmp.Semver.
+	for ver, want := range map[string]bool{"1.21.11": true, "1.21.12": false, "1.22.0": true, "1.22.4": true, "1.22.5": false} {
+		in := false
+		for _, r := range a.Affected[0].Ranges {
+			ok, err := r.Contains(vercmp.Semver, ver)
+			if err != nil {
+				t.Fatal(err)
+			}
+			in = in || ok
+		}
+		if in != want {
+			t.Errorf("%s affected = %v", ver, in)
+		}
+	}
+}
+
+// batchServer answers querybatch requests with reply and records each decoded request.
+func batchServer(t *testing.T, reply func(req batchRequest) any) (*httptest.Server, func() []batchRequest) {
+	t.Helper()
+	var (
+		mu   sync.Mutex
+		reqs []batchRequest
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/querybatch" {
+			t.Errorf("request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		var req batchRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode: %v", err)
+		}
+		reqs = append(reqs, req)
+		_ = json.NewEncoder(w).Encode(reply(req))
+	}))
+	t.Cleanup(srv.Close)
+	return srv, func() []batchRequest {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(reqs)
+	}
+}
+
+type hitJSON struct {
+	ID       string `json:"id"`
+	Modified string `json:"modified"`
+}
+
+type resultJSON struct {
+	Vulns         []hitJSON `json:"vulns,omitempty"`
+	NextPageToken string    `json:"next_page_token,omitempty"`
+}
+
+func TestQueryBatchOrderAndVersions(t *testing.T) {
+	srv, reqs := batchServer(t, func(req batchRequest) any {
+		var res []resultJSON
+		for _, q := range req.Queries {
+			if q.Package.Name == "none" {
+				res = append(res, resultJSON{})
+				continue
+			}
+			res = append(res, resultJSON{Vulns: []hitJSON{{ID: q.Package.Ecosystem + "/" + q.Package.Name + "@" + q.Version, Modified: "2024-07-02T18:42:17Z"}}})
+		}
+		return map[string]any{"results": res}
+	})
+	c := Client{HTTP: source.NewClient(srv.Client()), BaseURL: srv.URL + "/"}
+	qs := []Query{
+		{Package: source.PackageRef{Ecosystem: "go", Name: "stdlib"}, Version: "go1.22.4"},
+		{Package: source.PackageRef{Ecosystem: "npm", Name: "none"}, Version: "1.0.0"},
+		{Package: source.PackageRef{Ecosystem: "Go", Name: "github.com/docker/docker"}, Version: "v25.0.5+incompatible"},
+		{Package: source.PackageRef{Ecosystem: "debian:12", Name: "expat"}, Version: "2.5.0-1"},
+		{Package: source.PackageRef{Ecosystem: "npm", Name: "@scope/pkg"}, Version: "v1.2.3"},
+	}
+	got, err := c.QueryBatch(context.Background(), qs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"Go/stdlib@1.22.4", "", "Go/github.com/docker/docker@25.0.5", "Debian:12/expat@2.5.0-1", "npm/@scope/pkg@v1.2.3"}
+	if len(got) != len(want) {
+		t.Fatalf("got %d results", len(got))
+	}
+	for i, w := range want {
+		var ids []string
+		for _, h := range got[i] {
+			ids = append(ids, h.ID)
+			if h.Modified.IsZero() {
+				t.Errorf("%d: modified zero", i)
+			}
+		}
+		if w == "" && len(ids) != 0 || w != "" && !slices.Equal(ids, []string{w}) {
+			t.Errorf("%d: ids %v, want %q", i, ids, w)
+		}
+	}
+	if n := len(reqs()); n != 1 {
+		t.Errorf("%d requests", n)
+	}
+}
+
+func TestQueryBatchChunks(t *testing.T) {
+	srv, reqs := batchServer(t, func(req batchRequest) any {
+		res := make([]resultJSON, len(req.Queries))
+		for i, q := range req.Queries {
+			res[i] = resultJSON{Vulns: []hitJSON{{ID: q.Package.Name}}}
+		}
+		return map[string]any{"results": res}
+	})
+	c := Client{HTTP: source.NewClient(srv.Client()), BaseURL: srv.URL}
+	qs := make([]Query, 2500)
+	for i := range qs {
+		qs[i] = Query{Package: source.PackageRef{Ecosystem: "npm", Name: "p" + strconv.Itoa(i)}, Version: "1.0.0"}
+	}
+	got, err := c.QueryBatch(context.Background(), qs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sizes []int
+	for _, r := range reqs() {
+		sizes = append(sizes, len(r.Queries))
+	}
+	if !slices.Equal(sizes, []int{1000, 1000, 500}) {
+		t.Errorf("chunk sizes %v", sizes)
+	}
+	for i, hits := range got {
+		if len(hits) != 1 || hits[0].ID != "p"+strconv.Itoa(i) {
+			t.Fatalf("%d: %+v", i, hits)
+		}
+	}
+}
+
+func TestQueryBatchPaging(t *testing.T) {
+	srv, reqs := batchServer(t, func(req batchRequest) any {
+		res := make([]resultJSON, len(req.Queries))
+		for i, q := range req.Queries {
+			switch {
+			case q.Package.Name == "big" && q.PageToken == "":
+				res[i] = resultJSON{Vulns: []hitJSON{{ID: "A"}}, NextPageToken: "t1"}
+			case q.Package.Name == "big" && q.PageToken == "t1":
+				res[i] = resultJSON{Vulns: []hitJSON{{ID: "B"}}, NextPageToken: "t2"}
+			case q.Package.Name == "big" && q.PageToken == "t2":
+				res[i] = resultJSON{Vulns: []hitJSON{{ID: "C"}}}
+			case q.PageToken == "":
+				res[i] = resultJSON{Vulns: []hitJSON{{ID: "S"}}}
+			default:
+				t.Errorf("unexpected query %+v", q)
+			}
+		}
+		return map[string]any{"results": res}
+	})
+	c := Client{HTTP: source.NewClient(srv.Client()), BaseURL: srv.URL}
+	qs := []Query{
+		{Package: source.PackageRef{Ecosystem: "npm", Name: "small"}, Version: "1.0.0"},
+		{Package: source.PackageRef{Ecosystem: "npm", Name: "big"}, Version: "1.0.0"},
+	}
+	got, err := c.QueryBatch(context.Background(), qs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := func(hs []Hit) (out []string) {
+		for _, h := range hs {
+			out = append(out, h.ID)
+		}
+		return out
+	}
+	if !slices.Equal(ids(got[0]), []string{"S"}) || !slices.Equal(ids(got[1]), []string{"A", "B", "C"}) {
+		t.Errorf("got %v %v", ids(got[0]), ids(got[1]))
+	}
+	if rs := reqs(); len(rs) != 3 || len(rs[1].Queries) != 1 || rs[1].Queries[0].PageToken != "t1" || rs[1].Queries[0].Version != "1.0.0" {
+		t.Errorf("requests %+v", rs)
+	}
+}
+
+func TestQueryBatchPagingBounded(t *testing.T) {
+	srv, reqs := batchServer(t, func(req batchRequest) any {
+		return map[string]any{"results": []resultJSON{{NextPageToken: "again"}}}
+	})
+	c := Client{HTTP: source.NewClient(srv.Client()), BaseURL: srv.URL}
+	_, err := c.QueryBatch(context.Background(), []Query{{Package: source.PackageRef{Ecosystem: "npm", Name: "x"}, Version: "1"}})
+	if n := len(reqs()); err == nil || n != maxPages {
+		t.Errorf("err %v after %d requests", err, n)
+	}
+}
+
+func TestQueryBatchErrors(t *testing.T) {
+	q := []Query{{Package: source.PackageRef{Ecosystem: "npm", Name: "x"}, Version: "1"}, {Package: source.PackageRef{Ecosystem: "npm", Name: "y"}, Version: "1"}}
+
+	mismatch, _ := batchServer(t, func(batchRequest) any { return map[string]any{"results": []resultJSON{{}}} })
+	if _, err := (Client{HTTP: source.NewClient(nil), BaseURL: mismatch.URL}).QueryBatch(context.Background(), q); err == nil || !strings.Contains(err.Error(), "1 results for 2 queries") {
+		t.Errorf("mismatch: %v", err)
+	}
+
+	limited := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTooManyRequests) }))
+	defer limited.Close()
+	if _, err := (Client{HTTP: source.NewClient(nil), BaseURL: limited.URL}).QueryBatch(context.Background(), q); !source.RateLimited(err) {
+		t.Errorf("429: %v", err)
+	}
+
+	var hit atomic.Bool
+	never := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hit.Store(true) }))
+	defer never.Close()
+	c := Client{HTTP: source.NewClient(nil), BaseURL: never.URL}
+	bad := append(slices.Clone(q), Query{Package: source.PackageRef{Ecosystem: "debian", Name: "expat"}, Version: "1"})
+	if _, err := c.QueryBatch(context.Background(), bad); err == nil || !strings.Contains(err.Error(), `"debian"`) {
+		t.Errorf("unsupported: %v", err)
+	}
+	if got, err := c.QueryBatch(context.Background(), nil); got != nil || err != nil {
+		t.Errorf("empty: %v %v", got, err)
+	}
+	if hit.Load() {
+		t.Error("request sent")
+	}
+}
+
+func TestVuln(t *testing.T) {
+	body := readFile(t, "osv-go-stdlib.json")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.EscapedPath() != "/v1/vulns/GO-2024-2963" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+	c := Client{HTTP: source.NewClient(srv.Client()), BaseURL: srv.URL + "/"}
+	raw, err := c.Vuln(context.Background(), "GO-2024-2963")
+	if err != nil || string(raw) != string(body) {
+		t.Fatalf("vuln: %v", err)
+	}
+	conv(t, string(raw), source.PackageRef{Ecosystem: "Go", Name: "stdlib"})
+
+	var se *source.StatusError
+	if _, err := c.Vuln(context.Background(), "GHSA-xxxx-xxxx-xxxx"); !errors.As(err, &se) || se.Code != http.StatusNotFound {
+		t.Errorf("404: %v", err)
+	}
+	for _, id := range []string{"", "a/b", "a b", "a\tb", `a\b`} {
+		if _, err := c.Vuln(context.Background(), id); err == nil || errors.As(err, &se) {
+			t.Errorf("%q: %v", id, err)
+		}
 	}
 }

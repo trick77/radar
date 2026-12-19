@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/vercmp"
@@ -17,6 +19,8 @@ const (
 	defaultBaseURL = "https://api.osv.dev"
 	maxPages       = 50
 	maxBody        = 32 << 20
+	// maxBatch is OSV's limit of queries per querybatch request.
+	maxBatch = 1000
 )
 
 // ecosystems maps the lower-cased tracked ecosystem to the name OSV expects.
@@ -25,6 +29,33 @@ var ecosystems = map[string]string{
 	"maven":     "Maven",
 	"packagist": "Packagist",
 	"go":        "Go",
+	"npm":       "npm",
+}
+
+// osvEcosystem returns the OSV name of a tracked ecosystem. Debian needs its release ("Debian:12"); a bare "debian"
+// is not supported.
+func osvEcosystem(eco string) (string, bool) {
+	if e, ok := ecosystems[strings.ToLower(eco)]; ok {
+		return e, true
+	}
+	if rel, ok := debianRelease(eco); ok {
+		return "Debian:" + rel, true
+	}
+	return "", false
+}
+
+// debianRelease returns the release of "Debian:<digits>" (any case).
+func debianRelease(eco string) (string, bool) {
+	name, rel, ok := strings.Cut(eco, ":")
+	if !ok || !strings.EqualFold(name, "debian") || rel == "" {
+		return "", false
+	}
+	for _, r := range rel {
+		if r < '0' || r > '9' {
+			return "", false
+		}
+	}
+	return rel, true
 }
 
 // Client talks to the OSV API. BaseURL "" = https://api.osv.dev.
@@ -50,20 +81,17 @@ type queryResponse struct {
 
 // Package returns every OSV record for pkg, all pages (POST {base}/v1/query with {"package":{"name","ecosystem"},
 // "page_token"}; follow "next_page_token" until empty, at most 50 pages).
-// Only ecosystems OSV knows are valid here: PyPI, Maven, Packagist, Go; anything else is an error.
+// Only ecosystems OSV knows are valid here: PyPI, Maven, Packagist, Go, npm, Debian:<release>; anything else is an
+// error.
 func (c Client) Package(ctx context.Context, pkg source.PackageRef) ([]source.Advisory, error) {
-	eco, ok := ecosystems[strings.ToLower(pkg.Ecosystem)]
+	eco, ok := osvEcosystem(pkg.Ecosystem)
 	if !ok {
 		return nil, fmt.Errorf("osv: ecosystem %q not supported", pkg.Ecosystem)
 	}
 	if c.HTTP == nil {
 		return nil, errors.New("osv: no HTTP client")
 	}
-	base := c.BaseURL
-	if base == "" {
-		base = defaultBaseURL
-	}
-	endpoint := strings.TrimRight(base, "/") + "/v1/query"
+	endpoint := c.base() + "/v1/query"
 
 	var out []source.Advisory
 	q := query{Package: queryPackage{Name: pkg.Name, Ecosystem: eco}}
@@ -93,6 +121,147 @@ func (c Client) Package(ctx context.Context, pkg source.PackageRef) ([]source.Ad
 		}
 		q.PageToken = resp.NextPageToken
 	}
+}
+
+func (c Client) base() string {
+	base := c.BaseURL
+	if base == "" {
+		base = defaultBaseURL
+	}
+	return strings.TrimRight(base, "/")
+}
+
+// Query asks for the advisories affecting one version of a package.
+type Query struct {
+	Package source.PackageRef
+	Version string
+}
+
+// Hit is one advisory a batch query names; the record itself comes from Vuln.
+type Hit struct {
+	ID       string
+	Modified time.Time
+}
+
+type batchQuery struct {
+	Package   queryPackage `json:"package"`
+	Version   string       `json:"version"`
+	PageToken string       `json:"page_token,omitempty"`
+}
+
+type batchRequest struct {
+	Queries []batchQuery `json:"queries"`
+}
+
+type batchResponse struct {
+	Results []struct {
+		Vulns []struct {
+			ID       string `json:"id"`
+			Modified string `json:"modified"`
+		} `json:"vulns"`
+		NextPageToken string `json:"next_page_token"`
+	} `json:"results"`
+}
+
+// QueryBatch asks OSV which advisories affect each (package, version). The result has one entry per query, same
+// order. POST {base}/v1/querybatch, at most 1000 queries per request; a result with "next_page_token" is asked again
+// with its token, at most 50 rounds.
+func (c Client) QueryBatch(ctx context.Context, qs []Query) ([][]Hit, error) {
+	if len(qs) == 0 {
+		return nil, nil
+	}
+	pending := make([]batchQuery, len(qs))
+	for i, q := range qs {
+		eco, ok := osvEcosystem(q.Package.Ecosystem)
+		if !ok {
+			return nil, fmt.Errorf("osv: ecosystem %q not supported", q.Package.Ecosystem)
+		}
+		v := q.Version
+		if eco == "Go" {
+			v = goQueryVersion(q.Package.Name, v)
+		}
+		pending[i] = batchQuery{Package: queryPackage{Name: q.Package.Name, Ecosystem: eco}, Version: v}
+	}
+	if c.HTTP == nil {
+		return nil, errors.New("osv: no HTTP client")
+	}
+	endpoint := c.base() + "/v1/querybatch"
+
+	out := make([][]Hit, len(qs))
+	idx := make([]int, len(qs)) // idx[j] = position in qs of pending[j]
+	for i := range idx {
+		idx[i] = i
+	}
+	for round := 0; len(pending) > 0; round++ {
+		if round == maxPages {
+			return nil, fmt.Errorf("osv: querybatch: more than %d pages", maxPages)
+		}
+		var nextQ []batchQuery
+		var nextIdx []int
+		for start := 0; start < len(pending); start += maxBatch {
+			end := min(start+maxBatch, len(pending))
+			chunk := pending[start:end]
+			body, err := c.HTTP.PostJSON(ctx, endpoint, batchRequest{Queries: chunk}, maxBody)
+			if err != nil {
+				return nil, fmt.Errorf("osv: querybatch: %w", err)
+			}
+			var resp batchResponse
+			if err := json.Unmarshal(body, &resp); err != nil {
+				return nil, fmt.Errorf("osv: querybatch: decode: %w", err)
+			}
+			if len(resp.Results) != len(chunk) {
+				return nil, fmt.Errorf("osv: querybatch: %d results for %d queries", len(resp.Results), len(chunk))
+			}
+			for j, res := range resp.Results {
+				i := idx[start+j]
+				for _, v := range res.Vulns {
+					if v.ID == "" {
+						return nil, errors.New("osv: querybatch: result without id")
+					}
+					mod, err := parseTime(v.Modified)
+					if err != nil {
+						return nil, fmt.Errorf("osv: querybatch: %s: modified: %w", v.ID, err)
+					}
+					out[i] = append(out[i], Hit{ID: v.ID, Modified: mod})
+				}
+				if res.NextPageToken != "" {
+					q := chunk[j]
+					q.PageToken = res.NextPageToken
+					nextQ = append(nextQ, q)
+					nextIdx = append(nextIdx, i)
+				}
+			}
+		}
+		pending, idx = nextQ, nextIdx
+	}
+	return out, nil
+}
+
+// goQueryVersion spells a Go version as OSV's Go ecosystem has it: no leading "v" (stdlib: no "go" either), no
+// "+incompatible".
+func goQueryVersion(name, v string) string {
+	if name == "stdlib" || name == "toolchain" {
+		v = strings.TrimPrefix(v, "go")
+	}
+	return goVersion(strings.TrimPrefix(v, "v"))
+}
+
+// Vuln fetches one record; pass the result to Convert.
+func (c Client) Vuln(ctx context.Context, id string) (json.RawMessage, error) {
+	if id == "" || strings.ContainsAny(id, "/\\") || strings.IndexFunc(id, unicode.IsSpace) >= 0 {
+		return nil, fmt.Errorf("osv: bad vulnerability id %q", id)
+	}
+	if c.HTTP == nil {
+		return nil, errors.New("osv: no HTTP client")
+	}
+	body, err := c.HTTP.Get(ctx, c.base()+"/v1/vulns/"+url.PathEscape(id), maxBody)
+	if err != nil {
+		return nil, fmt.Errorf("osv: vuln %s: %w", id, err)
+	}
+	if !json.Valid(body) {
+		return nil, fmt.Errorf("osv: vuln %s: invalid JSON", id)
+	}
+	return json.RawMessage(body), nil
 }
 
 type record struct {
@@ -203,7 +372,8 @@ func Convert(raw json.RawMessage, pkg source.PackageRef) (a source.Advisory, ok 
 	return a, true, nil
 }
 
-// samePackage reports whether an OSV package (ecosystem, name) is the tracked pkg.
+// samePackage reports whether an OSV package (ecosystem, name) is the tracked pkg. A Debian ecosystem carries its
+// release ("Debian:12"), so another release never matches; Go, npm and Debian names compare exactly.
 func samePackage(ecosystem, name string, pkg source.PackageRef) bool {
 	if !strings.EqualFold(ecosystem, pkg.Ecosystem) {
 		return false
