@@ -21,7 +21,17 @@ const (
 	RoleSelf    = "self"
 	RoleManaged = "managed"
 	RolePlugin  = "plugin"
+	RoleBundled = "bundled"
 )
+
+// Product origins: the watchlist, or a reported own image.
+const (
+	OriginFile  = "file"
+	OriginImage = "image"
+)
+
+// KindImage is the kind of a product made from an own image.
+const KindImage = "image"
 
 // wantComponent is a component as the watchlist asks for it.
 type wantComponent struct {
@@ -102,7 +112,8 @@ func fingerprint(cs []wantComponent) string {
 
 // SyncWatchlist brings the product, component and watchlist running_version rows in step with w, in one
 // transaction. An existing product keeps its first_seen and baseline_at, a version still listed keeps its since; a
-// product no longer listed goes with everything it owns.
+// watchlist product no longer listed goes with everything it owns. Image products stay; one whose id the watchlist
+// now lists becomes that watchlist product (takeImageProduct).
 func (s *Store) SyncWatchlist(ctx context.Context, w watch.Watchlist, now time.Time) (err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -120,9 +131,9 @@ func (s *Store) SyncWatchlist(ctx context.Context, w watch.Watchlist, now time.T
 		}
 		listed = append(listed, p.ID)
 	}
-	del := `DELETE FROM product`
+	del := `DELETE FROM product WHERE origin = '` + OriginFile + `'`
 	if len(listed) > 0 {
-		del += ` WHERE id NOT IN (` + strings.TrimSuffix(strings.Repeat("?,", len(listed)), ",") + `)` //nolint:gosec // G202: only "?" placeholders are concatenated
+		del += ` AND id NOT IN (` + strings.TrimSuffix(strings.Repeat("?,", len(listed)), ",") + `)` //nolint:gosec // G202: only "?" placeholders are concatenated
 	}
 	if _, err := tx.ExecContext(ctx, del, listed...); err != nil {
 		return err
@@ -131,15 +142,19 @@ func (s *Store) SyncWatchlist(ctx context.Context, w watch.Watchlist, now time.T
 }
 
 func syncProduct(ctx context.Context, tx *sql.Tx, p watch.Product, position int, now time.Time) error {
+	if err := takeImageProduct(ctx, tx, p.ID); err != nil {
+		return err
+	}
 	if err := resetNVDOnPackageChange(ctx, tx, p); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO product (id, name, kind, repo, icon, note, eol, cpes, position,
-		first_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		first_seen, origin, image) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')
 		ON CONFLICT (id) DO UPDATE SET name = excluded.name, kind = excluded.kind, repo = excluded.repo,
 			icon = excluded.icon, note = excluded.note, eol = excluded.eol, cpes = excluded.cpes,
-			position = excluded.position`,
-		p.ID, p.Name, string(p.Kind), p.Repo, p.Icon, p.Note, p.EOL, strings.Join(p.CPEs, " "), position, now.Unix())
+			position = excluded.position, origin = excluded.origin, image = ''`,
+		p.ID, p.Name, string(p.Kind), p.Repo, p.Icon, p.Note, p.EOL, strings.Join(p.CPEs, " "), position, now.Unix(),
+		OriginFile)
 	if err != nil {
 		return err
 	}
@@ -147,6 +162,32 @@ func syncProduct(ctx context.Context, tx *sql.Tx, p watch.Product, position int,
 		return err
 	}
 	return syncRunning(ctx, tx, p.ID, p.Running, now)
+}
+
+// takeImageProduct turns an image product holding id into a watchlist product: origin file, no image, and its
+// bundled components (with their baselines), component versions and image scans go. Its findings stay for the judge
+// to resolve. Any other product is left as it is.
+func takeImageProduct(ctx context.Context, tx *sql.Tx, id string) error {
+	res, err := tx.ExecContext(ctx, `UPDATE product SET origin = ?, image = '' WHERE id = ? AND origin = ?`,
+		OriginFile, id, OriginImage)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	for _, q := range []string{
+		`DELETE FROM component_baseline WHERE product_id = ?1
+			AND component IN (SELECT name FROM component WHERE product_id = ?1 AND role = 'bundled')`,
+		`DELETE FROM component WHERE product_id = ? AND role = 'bundled'`,
+		`DELETE FROM component_version WHERE product_id = ?`,
+		`DELETE FROM image_scan WHERE product_id = ?`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // githubPackage is the self package of a github product of repo, as components names it.
@@ -313,10 +354,10 @@ func syncRunning(ctx context.Context, tx *sql.Tx, productID string, versions []s
 	return nil
 }
 
-// Products lists every product in watchlist order.
+// Products lists every product in watchlist order, the image products after it by id.
 func (s *Store) Products(ctx context.Context) ([]Product, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, kind, eol, cpes, nvd_cpes, repo, icon, note, position,
-		first_seen, baseline_at FROM product ORDER BY position`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, kind, origin, image, eol, cpes, nvd_cpes, repo, icon, note,
+		position, first_seen, baseline_at FROM product ORDER BY position, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -330,8 +371,8 @@ func (s *Store) Products(ctx context.Context) ([]Product, error) {
 			firstSeen int64
 			baseline  sql.NullInt64
 		)
-		if err := rows.Scan(&p.ID, &p.Name, &p.Kind, &p.EOL, &cpes, &nvdCPEs, &p.Repo, &p.Icon, &p.Note, &p.Position,
-			&firstSeen, &baseline); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Kind, &p.Origin, &p.Image, &p.EOL, &cpes, &nvdCPEs, &p.Repo, &p.Icon,
+			&p.Note, &p.Position, &firstSeen, &baseline); err != nil {
 			return nil, err
 		}
 		if f := strings.Fields(cpes); len(f) > 0 {

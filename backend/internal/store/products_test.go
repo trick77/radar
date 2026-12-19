@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -191,5 +192,99 @@ func TestSyncWatchlist_packageChangeResetsNVD(t *testing.T) {
 				t.Errorf("old package entries = %v, want dropped %v", got, tc.reset)
 			}
 		})
+	}
+}
+
+// An image product is not the watchlist's: a sync that does not list it keeps it with its findings, mute and
+// baseline, while a watchlist product taken off the list still goes.
+func TestSyncWatchlist_keepsImageProducts(t *testing.T) {
+	s := imageStore(t)
+	ctx := t.Context()
+	const pid = "trick77-radar-agent"
+	if err := s.SetBaseline(ctx, pid, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetBundled(ctx, pid, "1.0", PartSBOM, []Bundled{{Component: "golang.org/x/net", Ecosystem: "Go",
+		Name: "golang.org/x/net", Version: "0.1.0"}}); err != nil {
+		t.Fatal(err)
+	}
+	vulnID, _ := upsert(t, s, source.Advisory{Source: "osv", ID: "GO-2026-1"}, t0)
+	f := Finding{VulnID: vulnID, ProductID: pid, Component: "golang.org/x/net", Running: "1.0", Version: "0.1.0",
+		Verdict: VerdictAffected, Level: LevelSoon, FirstSeen: t0, LastSeen: t0}
+	if _, _, err := s.SaveFinding(ctx, &f); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetMute(ctx, Mute{FindingID: f.ID, MutedAt: t0, Level: LevelSoon}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.SyncWatchlist(ctx, load(t, hostsWatchlist), t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SyncWatchlist(ctx, watch.Watchlist{}, t0.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	ps, err := s.Products(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(ps, func(p Product) string { return p.ID }); !reflect.DeepEqual(got, []string{pid}) {
+		t.Fatalf("products = %v, want only the image product", got)
+	}
+	if p := ps[0]; p.Origin != OriginImage || p.BaselineAt == nil || !p.BaselineAt.Equal(t0) {
+		t.Errorf("image product = %+v", p)
+	}
+	if _, ok, err := s.Mute(ctx, f.ID); err != nil || !ok {
+		t.Errorf("mute = %v, %v", ok, err)
+	}
+	if got, ok, err := s.Finding(ctx, f.ID); err != nil || !ok || got.ResolvedAt != nil {
+		t.Errorf("finding = %+v, %v, %v", got, ok, err)
+	}
+	if comps, cvs := bundledState(t, s, pid); len(comps) != 1 || len(cvs) != 1 {
+		t.Errorf("bundled = %v %v", comps, cvs)
+	}
+}
+
+// A watchlist product whose id an image product holds takes the row over: it is the watchlist's now.
+func TestSyncWatchlist_takesOverImageProduct(t *testing.T) {
+	s := open(t)
+	ctx := t.Context()
+	addImageProduct(t, s, "litellm", "ghcr.io/trick77/litellm")
+	if err := s.SetBundled(ctx, "litellm", "1.0", PartSBOM, []Bundled{{Component: "deb:zlib", Ecosystem: "Debian",
+		Name: "zlib", Version: "1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetComponentBaseline(ctx, "litellm", "deb:zlib", t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutImageScan(ctx, ImageScan{ProductID: "litellm", Digest: "sha256:1", SBOMStatus: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SyncWatchlist(ctx, load(t, hostsWatchlist), t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	ps, err := s.Products(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(ps, func(p Product) string { return p.ID + ":" + p.Origin + ":" + p.Kind + ":" + p.Image }); !reflect.DeepEqual(got,
+		[]string{"litellm:file:pypi:", "php:file:php:"}) {
+		t.Errorf("products = %v", got)
+	}
+	if p := ps[0]; p.Position != 0 || !p.FirstSeen.Equal(t0) {
+		t.Errorf("litellm = %+v, want position 0 and the first_seen of the image product", p)
+	}
+	if got, _ := componentView(t, s, "litellm"); !reflect.DeepEqual(got,
+		[]pkgView{{"litellm", RoleSelf, []string{"PyPI:litellm"}}}) {
+		t.Errorf("components = %v", got)
+	}
+	if n := count(t, s, `SELECT (SELECT count(*) FROM component_version WHERE product_id = 'litellm') +
+		(SELECT count(*) FROM image_scan WHERE product_id = 'litellm') +
+		(SELECT count(*) FROM component_baseline WHERE product_id = 'litellm')`); n != 0 {
+		t.Errorf("%d image rows left", n)
+	}
+	if _, err := s.UpsertImageProduct(ctx, ImageProduct{ID: "litellm", Name: "litellm", Image: "ghcr.io/trick77/litellm"},
+		t0); !errors.Is(err, ErrProductTaken) {
+		t.Errorf("upsert after takeover = %v, want ErrProductTaken", err)
 	}
 }

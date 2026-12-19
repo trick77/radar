@@ -7,14 +7,20 @@ import (
 	"github.com/trick77/radar/internal/source"
 )
 
-// Product is a tracked product as the watchlist last listed it.
+// Product is a tracked product: as the watchlist last listed it, or made from a reported own image.
 //
 // Table: product
 type Product struct {
 	ID   string
 	Name string
-	// Kind is the watchlist kind: pypi, maven-boot, jdk, php, packagist, wordpress, go or github.
+	// Kind is the watchlist kind: pypi, maven-boot, jdk, php, packagist, wordpress, go or github; image for a product
+	// made from an own image.
 	Kind string
+	// Origin is "file" (the watchlist) or "image" (a reported image an own_images pattern covers); the watchlist sync
+	// deletes only "file" products it no longer lists.
+	Origin string
+	// Image is the own image's repository, ghcr.io/trick77/radar-agent; empty for a watchlist product.
+	Image string
 	// EOL is the endoflife.date product slug the watchlist names (kinds go and github), empty when none is given.
 	EOL string
 	// CPEs are the NVD vendor:product pairs the watchlist names (kind github), nil when none are given; stored
@@ -27,9 +33,9 @@ type Product struct {
 	Repo string
 	Icon string
 	Note string
-	// Position is the product's place in the watchlist, from 0.
+	// Position is the product's place in the watchlist, from 0; image products sort after it (1000000).
 	Position int
-	// FirstSeen is when the product was first synced from the watchlist.
+	// FirstSeen is when the product was first synced from the watchlist or first reported.
 	FirstSeen time.Time
 	// BaselineAt is when the first full ingest finished; nil while it is pending, so the findings of the first
 	// ingest do not each fire an alert.
@@ -37,7 +43,7 @@ type Product struct {
 }
 
 // Component is a part of a product looked up on its own. Role is self (the product itself), managed (a library a
-// Spring Boot release manages) or plugin (a WordPress plugin).
+// Spring Boot release manages), plugin (a WordPress plugin) or bundled (a package inside an own image).
 //
 // Table: component
 type Component struct {
@@ -132,6 +138,20 @@ type HostImageProduct struct {
 	VersionSource string
 }
 
+// ReportedImage is one distinct image digest hosts currently report for an own-image product.
+//
+// Table: host_image
+type ReportedImage struct {
+	ProductID string
+	// Repository is the product's image, the repository the digest is looked up in.
+	Repository string
+	Digest     string
+	// Version is the version the containers of the digest map to, "" while unknown.
+	Version string
+	// Arch is the architecture of a host running the digest, "" when no such host reported one.
+	Arch string
+}
+
 // HostPackage is a package a host's agent saw installed.
 //
 // Table: host_package
@@ -162,6 +182,47 @@ type ImageVersion struct {
 	Searched int
 	// CheckedAt is when the registry last answered.
 	CheckedAt time.Time
+}
+
+// ImageScan is what was read of one image digest of an own-image product: its SBOM attestation and the
+// package-lock.json at the release commit.
+//
+// Table: image_scan
+type ImageScan struct {
+	ProductID string
+	Digest    string
+	Version   string
+	// Repo is the GitHub owner/name and Revision the commit, both from the image config; empty when it names none.
+	Repo     string
+	Revision string
+	// SBOMStatus is "ok", "missing" or "error", "" while not tried; SBOMAt is the last attempt.
+	SBOMStatus string
+	SBOMAt     *time.Time
+	SBOMError  string
+	// NPMStatus is "ok", "none" (no lockfile) or "error", "" while not tried; NPMAt is the last attempt.
+	NPMStatus string
+	NPMAt     *time.Time
+	NPMError  string
+}
+
+// HookDelivery is a POST to the configured hook URL, queued together with the alert it goes with.
+//
+// Table: hook_delivery
+type HookDelivery struct {
+	ID int64
+	// AlertID is nil once the alert is gone; the delivery keeps its own payload.
+	AlertID *int64
+	// Payload is the JSON body.
+	Payload   string
+	CreatedAt time.Time
+	// SentAt is nil while the delivery is pending.
+	SentAt    *time.Time
+	Attempts  int
+	LastError string
+	// LastAttempt is when the last failed send was; nil before the first.
+	LastAttempt *time.Time
+	// GaveUpAt is when the delivery was dropped for good; nil while it may still go.
+	GaveUpAt *time.Time
 }
 
 // SourceState is how an upstream source last went: its last success and failure, the failure's text and the
