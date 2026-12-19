@@ -36,6 +36,9 @@ func TestLoad_example(t *testing.T) {
 	if p := w.Products[2]; p.Distribution != DefaultDistribution {
 		t.Errorf("java = %+v, want the default distribution", p)
 	}
+	if want := []string{"ghcr.io/trick77/*"}; !reflect.DeepEqual(w.OwnImages, want) {
+		t.Errorf("own_images = %v, want %v", w.OwnImages, want)
+	}
 }
 
 func TestLoad_fileFaults(t *testing.T) {
@@ -65,6 +68,7 @@ func TestValidate_faults(t *testing.T) {
 	boot := func(cs ...Component) Watchlist {
 		return Watchlist{Products: []Product{{ID: "boot", Name: "Boot", Kind: KindMavenBoot, Components: cs}}}
 	}
+	own := func(pats ...string) Watchlist { return Watchlist{OwnImages: pats} }
 	for _, tc := range []struct {
 		name string
 		w    Watchlist
@@ -104,6 +108,21 @@ func TestValidate_faults(t *testing.T) {
 			{ID: "b", Name: "B", Kind: KindPHP, VersionEnv: "PHP_VERSION", Images: []string{"**/wordpress"}},
 			{ID: "c", Name: "C", Kind: KindPHP, VersionEnv: "PHP_VERSION", Images: []string{"**/wordpress"}},
 		}}, `products b and c read the same variable`},
+		{"own image empty", own(""), `own_images: pattern "" is empty`},
+		{"own image uppercase", own("ghcr.io/Trick77/*"), "must be lowercase"},
+		{"own image digest", own("ghcr.io/trick77/app@sha256:ab"), "must not have a tag or digest"},
+		{"own image tag", own("ghcr.io/trick77/app:1.0"), "must not have a tag or digest"},
+		{"own image host only", own("ghcr.io"), "needs a registry host and a path"},
+		{"own image **", own("ghcr.io/**/app"), "must not contain **"},
+		{"own image leading **", own("**/app"), "must not contain **"},
+		{"own image glob host", own("*.io/trick77/*"), "literal registry host"},
+		{"own image glob host ?", own("ghcr.i?/trick77/*"), "literal registry host"},
+		{"own image no host", own("trick77/*"), `literal registry host, got "trick77"`},
+		{"own image bad port", own("registry:abc/trick77/*"), "literal registry host"},
+		{"own image empty segment", own("ghcr.io//app"), "has an empty segment"},
+		{"own image bad segment", own("ghcr.io/trick77/[a"), `has a bad segment "[a"`},
+		{"own image twice", own("ghcr.io/trick77/*", "ghcr.io/trick77/*"), "listed twice"},
+		{"own image whitespace", own(" ghcr.io/trick77/*"), "surrounding whitespace"},
 		{"short interval", Watchlist{Products: ok(func(*Product) {}).Products, Intervals: map[string]string{"osv": "30s"}},
 			"shorter than 1m0s"},
 	} {
@@ -113,6 +132,48 @@ func TestValidate_faults(t *testing.T) {
 				t.Fatalf("err = %v, want it to mention %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestLoad_ownImages(t *testing.T) {
+	for name, body := range map[string]string{
+		"only own images": "own_images: [\"ghcr.io/trick77/*\", \"localhost:5000/app\", \"localhost/a/b-*\"]\n",
+		"with products":   "own_images: [\"ghcr.io/trick77/*\"]\nproducts:\n  - id: php\n    name: PHP\n    kind: php\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, err := Load(write(t, body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !w.OwnImage("ghcr.io/trick77/radar") {
+				t.Errorf("OwnImages = %v, want ghcr.io/trick77/radar to match", w.OwnImages)
+			}
+		})
+	}
+}
+
+func TestOwnImage(t *testing.T) {
+	w := Watchlist{OwnImages: []string{"ghcr.io/trick77/*", "localhost:5000/team/app-?"}}
+	for repo, want := range map[string]bool{
+		"ghcr.io/trick77/radar":           true,
+		"ghcr.io/trick77/radar-agent":     true,
+		"ghcr.io/trick77/a/b":             false,
+		"ghcr.io/other/radar":             false,
+		"evil.example/trick77/radar":      false,
+		"ghcr.io/trick77":                 false,
+		"ghcr.io/Trick77/radar":           false,
+		"ghcr.io/trick77/radar:1.0":       false,
+		"ghcr.io/trick77/radar@sha256:ab": false,
+		"localhost:5000/team/app-1":       true,
+		"localhost:5001/team/app-1":       false,
+		"":                                false,
+	} {
+		if got := w.OwnImage(repo); got != want {
+			t.Errorf("OwnImage(%q) = %v, want %v", repo, got, want)
+		}
+	}
+	if (Watchlist{}).OwnImage("ghcr.io/trick77/radar") {
+		t.Error("no patterns: want no match")
 	}
 }
 

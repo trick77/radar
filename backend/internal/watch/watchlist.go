@@ -86,6 +86,109 @@ type Watchlist struct {
 	Products []Product `yaml:"products"`
 	// Intervals maps a source name to its poll interval as a Go duration ("15m"), at least MinInterval.
 	Intervals map[string]string `yaml:"intervals,omitempty"`
+	// OwnImages are repository globs of our own images ("ghcr.io/trick77/*"); a reported image matching one becomes a
+	// product of its own. Each starts with a literal registry host: the host of an agent-reported image name is
+	// untrusted, and SBOMs are fetched only from hosts the operator names here.
+	OwnImages []string `yaml:"own_images,omitempty"`
+}
+
+// OwnImage reports whether repository (host/path, no tag or digest, e.g. "ghcr.io/trick77/radar-agent") matches one
+// of the own_images patterns: same segment count, the host equal, every further segment by path.Match.
+func (w Watchlist) OwnImage(repository string) bool {
+	if repository != strings.ToLower(repository) || strings.Contains(repository, "@") {
+		return false
+	}
+	segs := strings.Split(repository, "/")
+	if len(segs) < 2 || strings.Contains(segs[len(segs)-1], ":") {
+		return false
+	}
+	for _, pat := range w.OwnImages {
+		if matchOwn(strings.Split(pat, "/"), segs) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchOwn(pat, segs []string) bool {
+	if len(pat) != len(segs) || pat[0] != segs[0] {
+		return false
+	}
+	for i := 1; i < len(pat); i++ {
+		if ok, err := path.Match(pat[i], segs[i]); err != nil || !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// checkOwnImages checks the own_images patterns; see Watchlist.OwnImages for why the host must be literal.
+func checkOwnImages(pats []string) []error {
+	var errs []error
+	fault := func(pat, format string, args ...any) {
+		errs = append(errs, fmt.Errorf("own_images: pattern %q "+format, append([]any{pat}, args...)...))
+	}
+	seen := map[string]bool{}
+	for _, pat := range pats {
+		switch {
+		case pat == "":
+			fault(pat, "is empty")
+			continue
+		case seen[pat]:
+			fault(pat, "listed twice")
+			continue
+		}
+		seen[pat] = true
+		if strings.TrimSpace(pat) != pat {
+			fault(pat, "has surrounding whitespace")
+		}
+		if pat != strings.ToLower(pat) {
+			fault(pat, "must be lowercase")
+		}
+		segs := strings.Split(pat, "/")
+		if strings.Contains(segs[len(segs)-1], ":") || strings.Contains(pat, "@") {
+			fault(pat, "must not have a tag or digest")
+		}
+		if len(segs) < 2 {
+			fault(pat, "needs a registry host and a path")
+			continue
+		}
+		if strings.Contains(pat, "**") {
+			fault(pat, "must not contain **")
+		}
+		if !literalHost(segs[0]) {
+			fault(pat, "must start with a literal registry host, got %q", segs[0])
+		}
+		for _, seg := range segs[1:] {
+			if seg == "" {
+				fault(pat, "has an empty segment")
+				continue
+			}
+			if _, err := path.Match(seg, ""); errors.Is(err, path.ErrBadPattern) {
+				fault(pat, "has a bad segment %q", seg)
+			}
+		}
+	}
+	return errs
+}
+
+// literalHost reports whether s is a registry host without glob characters: a name with a dot, a name with a
+// ":port", or localhost.
+func literalHost(s string) bool {
+	if s == "" || strings.ContainsAny(s, `*?[\`) {
+		return false
+	}
+	name, port, hasPort := strings.Cut(s, ":")
+	if name == "" {
+		return false
+	}
+	if hasPort {
+		if port == "" || strings.Trim(port, "0123456789") != "" {
+			return false
+		}
+		return true
+	}
+	return strings.Contains(name, ".") || name == "localhost"
 }
 
 var (
@@ -170,9 +273,10 @@ func (w *Watchlist) fillDefaults() {
 // Validate reports every fault at once, each naming the product it is in.
 func (w Watchlist) Validate() error {
 	var errs []error
-	if len(w.Products) == 0 {
+	if len(w.Products) == 0 && len(w.OwnImages) == 0 {
 		errs = append(errs, errors.New("no products"))
 	}
+	errs = append(errs, checkOwnImages(w.OwnImages)...)
 	seen := map[string]bool{}
 	imageOwner := map[string][]imageOwner{}
 	for i, p := range w.Products {

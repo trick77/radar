@@ -99,6 +99,13 @@ products:
     # cpes: NVD vendor:product pairs to ask for CVEs. github only, optional.
     cpes: ["f5:nginx", "f5:nginx_open_source"]
 
+# own_images: repository globs of your own images (host/path, no tag). Every image an agent reports that matches one
+# becomes a product on its own; its contents come from the image's SBOM attestation and the repo's package-lock.json.
+# Each pattern starts with a literal registry host (no glob, no "**/"): SBOMs are fetched only from hosts named here.
+# An image that also matches a product's images: stays with that product. Optional; without products it may stand
+# alone.
+own_images: ["ghcr.io/trick77/*"]
+
 # intervals: poll interval per source as a Go duration, at least 1m. Optional.
 # intervals:
 #   osv: 30m
