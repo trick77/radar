@@ -174,7 +174,7 @@ func TestOwnImageScan(t *testing.T) {
 		"golang.org/x/net bundled v0.22.0 Go/golang.org/x/net 1.0.0",
 		"golang.org/x/text bundled v0.14.0 Go/golang.org/x/text 1.0.0",
 		"npm:left-pad bundled 1.1.0 npm/left-pad 1.0.0",
-		"npm:left-pad@1.3.0 bundled 1.3.0 npm/left-pad 1.0.0",
+		"npm:left-pad#2 bundled 1.3.0 npm/left-pad 1.0.0",
 		"npm:react bundled 19.0.0 npm/react 1.0.0",
 		"stdlib bundled 1.22.1 Go/stdlib 1.0.0",
 	}
@@ -199,7 +199,7 @@ func TestOwnImageScan(t *testing.T) {
 	wantF := []string{
 		"DSA-0001-1 deb:openssl 3.0.11-1~deb12u2 3.0.13-1~deb12u1 1.0.0",
 		"GHSA-PAD1-PAD1-PAD1 npm:left-pad 1.1.0 1.3.1 1.0.0",
-		"GHSA-PAD1-PAD1-PAD1 npm:left-pad@1.3.0 1.3.0 1.3.1 1.0.0",
+		"GHSA-PAD1-PAD1-PAD1 npm:left-pad#2 1.3.0 1.3.1 1.0.0",
 		"GO-2026-0001 golang.org/x/net v0.22.0 0.23.0 1.0.0",
 		"GO-2026-0002 golang.org/x/text v0.14.0  1.0.0",
 		"GO-2026-0003 stdlib 1.22.1 1.22.3 1.0.0",
@@ -537,6 +537,284 @@ func TestOwnImageNewDigest(t *testing.T) {
 	}
 }
 
+// mute mutes the open own-image finding of vuln at running and returns it.
+func (e *env) mute(t *testing.T, vuln, running string) store.Finding {
+	t.Helper()
+	for _, f := range e.findings(t, store.FindingQuery{ProductID: ownID}) {
+		if f.VulnID == vuln && f.Running == running {
+			if err := e.st.SetMute(ctx, store.Mute{FindingID: f.ID, MutedAt: e.clk.Now(), Level: f.Level}); err != nil {
+				t.Fatal(err)
+			}
+			return f
+		}
+	}
+	t.Fatalf("no open finding of %s at %s", vuln, running)
+	return store.Finding{}
+}
+
+func (e *env) muted(t *testing.T, id int64) bool {
+	t.Helper()
+	ms, err := e.st.Mutes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ok := ms[id]
+	return ok
+}
+
+// A new version whose contents cannot be read yet neither resolves nor raises anything: the old version's contents
+// and findings stay until the new version's are stored, then the findings still affecting it carry over.
+func TestOwnImageVersionChangeWhileScanFails(t *testing.T) {
+	e := newOwnEnv(t)
+	e.src.content["sha256:d1"] = image(rev1, baseSBOM[3], baseSBOM[4], baseSBOM[5])
+	e.src.npmNoUI["trick77/radar@"+rev1] = true
+	e.reportOwn(t, "a", "amd64", map[string]string{"sha256:d1": "1.0.0"})
+	e.scan(t)
+	want := []string{
+		"GO-2026-0001 golang.org/x/net v0.22.0 0.23.0 1.0.0",
+		"GO-2026-0002 golang.org/x/text v0.14.0  1.0.0",
+		"GO-2026-0003 stdlib 1.22.1 1.22.3 1.0.0",
+	}
+	if got := e.ownFindings(t); !slices.Equal(got, want) {
+		t.Fatalf("findings = %v", got)
+	}
+	text := e.mute(t, "GO-2026-0002", "1.0.0")
+	news, resolved := len(e.activity(t, "finding-new")), len(e.activity(t, "finding-resolved"))
+	comps := e.components(t)
+
+	// 1.1.0 keeps x/net and x/text affected, moves stdlib past its fix; the registry fails its first read.
+	e.src.mu.Lock()
+	e.src.content["sha256:d2"] = image(rev2, baseSBOM[3], baseSBOM[4],
+		sbom.Package{Ecosystem: "Go", Name: "stdlib", Version: "1.22.3"})
+	e.src.npmNoUI["trick77/radar@"+rev2] = true
+	e.src.inspectErr["sha256:d2"] = errors.New("registry ghcr.io: trick77/radar: status 503")
+	e.src.mu.Unlock()
+	e.reportOwn(t, "a", "amd64", map[string]string{"sha256:d2": "1.1.0"})
+	e.run(t, e.p.PassFast)
+	if got := e.ownFindings(t); !slices.Equal(got, want) {
+		t.Errorf("findings while the scan fails = %v, want %v", got, want)
+	}
+	if got := e.components(t); !slices.Equal(got, comps) {
+		t.Errorf("components while the scan fails = %v, want %v", got, comps)
+	}
+	if !e.muted(t, text.ID) {
+		t.Error("mute lost while the scan fails")
+	}
+	if n, r := len(e.activity(t, "finding-new")), len(e.activity(t, "finding-resolved")); n != news || r != resolved {
+		t.Errorf("activity while the scan fails: %d new, %d resolved; want %d, %d", n, r, news, resolved)
+	}
+
+	// The retry reads it: the still-affected findings continue at 1.1.0, stdlib resolves.
+	e.src.mu.Lock()
+	delete(e.src.inspectErr, "sha256:d2")
+	e.src.mu.Unlock()
+	e.run(t, e.p.PassSlow)
+	want = []string{
+		"GO-2026-0001 golang.org/x/net v0.22.0 0.23.0 1.1.0",
+		"GO-2026-0002 golang.org/x/text v0.14.0  1.1.0",
+	}
+	if got := e.ownFindings(t); !slices.Equal(got, want) {
+		t.Errorf("findings after the retry = %v, want %v", got, want)
+	}
+	if n := len(e.activity(t, "finding-new")); n != news {
+		t.Errorf("finding-new = %d, want %d: the findings carry over", n, news)
+	}
+	for _, f := range e.findings(t, store.FindingQuery{ProductID: ownID}) {
+		if f.VulnID == "GO-2026-0002" && (!e.muted(t, f.ID) || !f.FirstSeen.Equal(text.FirstSeen)) {
+			t.Errorf("x/text at 1.1.0 = %+v (muted %v), want the mute and first_seen of %+v", f, e.muted(t, f.ID), text)
+		}
+	}
+	for _, c := range e.components(t) {
+		if !strings.HasSuffix(c, " 1.1.0") {
+			t.Errorf("component %q kept after the new version's scan", c)
+		}
+	}
+}
+
+// Each part waits on its own: a new version whose SBOM is read but whose package-lock is not moves the SBOM's
+// components and findings over and keeps the npm ones of the version before.
+func TestOwnImageNPMFailsOnNewVersion(t *testing.T) {
+	e := newOwnEnv(t)
+	e.src.content["sha256:d1"] = image(rev1, baseSBOM[3])
+	e.src.npm["trick77/radar@"+rev1] = []repofile.Package{{Name: "left-pad", Version: "1.3.0"}}
+	e.reportOwn(t, "a", "amd64", map[string]string{"sha256:d1": "1.0.0"})
+	e.scan(t)
+	news := len(e.activity(t, "finding-new"))
+
+	e.src.mu.Lock()
+	e.src.content["sha256:d2"] = image(rev2, baseSBOM[3])
+	e.src.npmErr["trick77/radar@"+rev2] = errors.New("repofile: status 502")
+	e.src.npm["trick77/radar@"+rev2] = []repofile.Package{{Name: "left-pad", Version: "1.3.0"}}
+	e.src.mu.Unlock()
+	e.reportOwn(t, "a", "amd64", map[string]string{"sha256:d2": "1.1.0"})
+	e.run(t, e.p.PassFast)
+	wantC := []string{
+		"golang.org/x/net bundled v0.22.0 Go/golang.org/x/net 1.1.0",
+		"npm:left-pad bundled 1.3.0 npm/left-pad 1.0.0",
+	}
+	if got := e.components(t); !slices.Equal(got, wantC) {
+		t.Errorf("components = %v, want %v", got, wantC)
+	}
+	wantF := []string{
+		"GHSA-PAD1-PAD1-PAD1 npm:left-pad 1.3.0 1.3.1 1.0.0",
+		"GO-2026-0001 golang.org/x/net v0.22.0 0.23.0 1.1.0",
+	}
+	if got := e.ownFindings(t); !slices.Equal(got, wantF) {
+		t.Errorf("findings = %v, want %v", got, wantF)
+	}
+
+	e.src.mu.Lock()
+	delete(e.src.npmErr, "trick77/radar@"+rev2)
+	e.src.mu.Unlock()
+	e.run(t, e.p.PassSlow)
+	wantF = []string{
+		"GHSA-PAD1-PAD1-PAD1 npm:left-pad 1.3.0 1.3.1 1.1.0",
+		"GO-2026-0001 golang.org/x/net v0.22.0 0.23.0 1.1.0",
+	}
+	if got := e.ownFindings(t); !slices.Equal(got, wantF) {
+		t.Errorf("healed findings = %v, want %v", got, wantF)
+	}
+	if got := e.components(t); len(got) != 2 || !strings.HasSuffix(got[1], " 1.1.0") {
+		t.Errorf("healed components = %v", got)
+	}
+	if n := len(e.activity(t, "finding-new")); n != news {
+		t.Errorf("finding-new = %d, want %d", n, news)
+	}
+}
+
+// A pass in which no reported digest has a version keeps the product as it is; the next one with the version
+// changes nothing.
+func TestOwnImageVersionUnknownForAPass(t *testing.T) {
+	e := newOwnEnv(t)
+	e.src.content["sha256:d1"] = image(rev1, baseSBOM...)
+	e.src.npmNoUI["trick77/radar@"+rev1] = true
+	e.reportOwn(t, "a", "amd64", map[string]string{"sha256:d1": "1.0.0"})
+	e.scan(t)
+	findings, comps, scans := e.ownFindings(t), e.components(t), e.scans(t)
+	if len(findings) == 0 {
+		t.Fatal("no findings")
+	}
+	m := e.mute(t, "GO-2026-0001", "1.0.0")
+	news, resolved := len(e.activity(t, "finding-new")), len(e.activity(t, "finding-resolved"))
+
+	for _, v := range []string{"", "1.0.0"} {
+		e.reportOwn(t, "a", "amd64", map[string]string{"sha256:d1": v})
+		e.run(t, e.p.PassFast)
+		if got := e.ownFindings(t); !slices.Equal(got, findings) {
+			t.Errorf("version %q: findings = %v, want %v", v, got, findings)
+		}
+		if got := e.components(t); !slices.Equal(got, comps) {
+			t.Errorf("version %q: components = %v", v, got)
+		}
+		if got := e.scans(t); len(got) != len(scans) {
+			t.Errorf("version %q: scans = %+v", v, got)
+		}
+		if !e.muted(t, m.ID) {
+			t.Errorf("version %q: mute lost", v)
+		}
+		if n, r := len(e.activity(t, "finding-new")), len(e.activity(t, "finding-resolved")); n != news || r != resolved {
+			t.Errorf("version %q: %d new, %d resolved; want %d, %d", v, n, r, news, resolved)
+		}
+	}
+	if in, _, _ := e.src.counts(); in != 1 {
+		t.Errorf("inspects = %d, want 1", in)
+	}
+
+	// A scan that says the SBOM was read while no component of its version is stored is read again.
+	if err := e.st.PruneBundled(ctx, ownID, nil); err != nil {
+		t.Fatal(err)
+	}
+	e.run(t, e.p.PassFast)
+	if in, _, _ := e.src.counts(); in != 2 {
+		t.Errorf("inspects after the components went = %d, want 2", in)
+	}
+	if got := e.components(t); !slices.Equal(got, comps) {
+		t.Errorf("components after the re-read = %v", got)
+	}
+}
+
+// A package at several versions in one image: each copy is judged, named by its place in version order.
+func TestOwnImageCopies(t *testing.T) {
+	e := newOwnEnv(t)
+	e.src.bundled = append(e.src.bundled, bundledAdv("GO-2026-0005", source.SeverityHigh, goNet,
+		vercmp.Range{Introduced: "0.20.0", Fixed: "0.22.0"}))
+	e.src.content["sha256:d1"] = image(rev1,
+		sbom.Package{Ecosystem: "Go", Name: "golang.org/x/net", Version: "v0.21.0"},
+		sbom.Package{Ecosystem: "Go", Name: "golang.org/x/net", Version: "v0.17.0"})
+	e.src.npm["trick77/radar@"+rev1] = []repofile.Package{{Name: "left-pad", Version: "1.2.0"},
+		{Name: "left-pad", Version: "1.1.0"}}
+	e.reportOwn(t, "a", "amd64", map[string]string{"sha256:d1": "1.0.0"})
+	e.scan(t)
+	want := []string{
+		"GHSA-PAD1-PAD1-PAD1 npm:left-pad 1.1.0 1.3.1 1.0.0",
+		"GHSA-PAD1-PAD1-PAD1 npm:left-pad#2 1.2.0 1.3.1 1.0.0",
+		"GO-2026-0001 golang.org/x/net v0.17.0 0.23.0 1.0.0",
+		"GO-2026-0001 golang.org/x/net#2 v0.21.0 0.23.0 1.0.0",
+		"GO-2026-0005 golang.org/x/net#2 v0.21.0 0.22.0 1.0.0",
+	}
+	if got := e.ownFindings(t); !slices.Equal(got, want) {
+		t.Fatalf("findings\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	var nested store.Finding
+	for _, f := range e.findings(t, store.FindingQuery{ProductID: ownID}) {
+		if f.Component == "npm:left-pad#2" {
+			nested = f
+		}
+	}
+	if err := e.st.SetMute(ctx, store.Mute{FindingID: nested.ID, MutedAt: e.clk.Now(), Level: nested.Level}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A retag bumps the nested copy, still affected: the same finding, mute kept.
+	e.src.content["sha256:d2"] = image(rev2, baseSBOM[3])
+	e.src.npm["trick77/radar@"+rev2] = []repofile.Package{{Name: "left-pad", Version: "1.1.0"},
+		{Name: "left-pad", Version: "1.2.1"}}
+	e.reportOwn(t, "a", "amd64", map[string]string{"sha256:d2": "1.0.0"})
+	e.run(t, e.p.PassFast)
+	var bumped *store.Finding
+	for _, f := range e.findings(t, store.FindingQuery{ProductID: ownID}) {
+		if f.Component == "npm:left-pad#2" {
+			bumped = &f
+		}
+	}
+	if bumped == nil || bumped.ID != nested.ID || bumped.Version != "1.2.1" || !e.muted(t, nested.ID) {
+		t.Errorf("bumped copy = %+v (muted %v), want finding %d at 1.2.1, muted", bumped, e.muted(t, nested.ID),
+			nested.ID)
+	}
+}
+
+func TestBundledCopies(t *testing.T) {
+	got := sbomBundled([]sbom.Package{
+		{Ecosystem: "Debian:12", Name: "openssl", Version: "3.0.13-1~deb12u1"},
+		{Ecosystem: "Go", Name: "golang.org/x/net", Version: "v0.21.0"},
+		{Ecosystem: "Debian:12", Name: "openssl", Version: "3.0.11-1~deb12u2"},
+		{Ecosystem: "Go", Name: "golang.org/x/net", Version: "v0.17.0"},
+		{Ecosystem: "Go", Name: "golang.org/x/net", Version: "v0.21.0"},
+		{Ecosystem: "Go", Name: "golang.org/x/net", Version: "v0.9.0"},
+		{Ecosystem: "PyPI", Name: "x", Version: "1"},
+	})
+	want := []store.Bundled{
+		{Component: "deb:openssl", Ecosystem: "Debian:12", Name: "openssl", Version: "3.0.11-1~deb12u2"},
+		{Component: "deb:openssl#2", Ecosystem: "Debian:12", Name: "openssl", Version: "3.0.13-1~deb12u1"},
+		{Component: "golang.org/x/net", Ecosystem: "Go", Name: "golang.org/x/net", Version: "v0.9.0"},
+		{Component: "golang.org/x/net#2", Ecosystem: "Go", Name: "golang.org/x/net", Version: "v0.17.0"},
+		{Component: "golang.org/x/net#3", Ecosystem: "Go", Name: "golang.org/x/net", Version: "v0.21.0"},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("sbomBundled =\n%v\nwant\n%v", got, want)
+	}
+	npm := npmBundled([]repofile.Package{{Name: "a", Version: "2.0.0"}, {Name: "a", Version: "10.0.0"},
+		{Name: "b", Version: "1.0.0"}, {Name: "a", Version: "2.0.0"}})
+	wantNPM := []store.Bundled{
+		{Component: "npm:a", Ecosystem: "npm", Name: "a", Version: "2.0.0"},
+		{Component: "npm:a#2", Ecosystem: "npm", Name: "a", Version: "10.0.0"},
+		{Component: "npm:b", Ecosystem: "npm", Name: "b", Version: "1.0.0"},
+	}
+	if !slices.Equal(npm, wantNPM) {
+		t.Errorf("npmBundled =\n%v\nwant\n%v", npm, wantNPM)
+	}
+}
+
 // A digest whose version is not known yet waits: nothing is read, no scan row written, no baseline.
 func TestOwnImageNoVersion(t *testing.T) {
 	e := newOwnEnv(t)
@@ -659,7 +937,7 @@ func osvRecord(id, modified string, fixed map[string]string) string {
 // known is what the store would hold after upserting advs.
 func known(have map[string]KnownRecord, advs []source.Advisory) {
 	for _, a := range advs {
-		k := KnownRecord{Modified: a.Modified, Packages: map[source.PackageRef]bool{}}
+		k := KnownRecord{Modified: a.Modified, Packages: map[source.PackageRef]bool{}, Affected: a.Affected}
 		for _, af := range a.Affected {
 			k.Packages[af.Package] = true
 		}
@@ -735,6 +1013,106 @@ func TestBundledAdvisories(t *testing.T) {
 	}
 	if len(advs) != 2 {
 		t.Errorf("third = %+v", advs)
+	}
+}
+
+// realOSV is the fake's sources with the real BundledAdvisories.
+type realOSV struct {
+	*fake
+	real Sources
+}
+
+func (r realOSV) BundledAdvisories(ctx context.Context, qs []osv.Query, have map[string]KnownRecord) ([]source.Advisory,
+	error) {
+	return r.real.BundledAdvisories(ctx, qs, have)
+}
+
+// A record OSV changes so the installed version is no longer affected drops out of the batch answer: it is read
+// again once and its finding resolves; one OSV no longer has resolves too. Later passes read neither again.
+func TestBundledRecordDropped(t *testing.T) {
+	const m1, m2 = "2026-11-01T00:00:00Z", "2026-11-05T00:00:00Z"
+	rec := func(id, modified, events string) string {
+		return fmt.Sprintf(`{"id":%q,"modified":%q,"published":"2026-01-01T00:00:00Z","affected":[{"package":`+
+			`{"ecosystem":"npm","name":"left-pad"},"ranges":[{"type":"SEMVER","events":[%s]}]}]}`, id, modified, events)
+	}
+	o := &osvServer{reqs: map[string]int{}, hits: map[string][]map[string]string{
+		"left-pad@1.3.0": {{"id": "GHSA-nofx-nofx-nofx", "modified": m1}, {"id": "GHSA-gone-gone-gone", "modified": m1}},
+		"left-pad@1.1.0": {{"id": "GHSA-nofx-nofx-nofx", "modified": m1}},
+	}, records: map[string]string{
+		"GHSA-nofx-nofx-nofx": rec("GHSA-nofx-nofx-nofx", m1, `{"introduced":"0"}`),
+		"GHSA-gone-gone-gone": rec("GHSA-gone-gone-gone", m1, `{"introduced":"1.2.0"}`),
+	}}
+	srv := httptest.NewServer(o)
+	t.Cleanup(srv.Close)
+	e := newOwnEnv(t)
+	e.p = New(Options{Store: e.st, Sources: realOSV{fake: e.src, real: NewSources(nil, SourceConfig{OSVURL: srv.URL})},
+		Now: e.clk.Now})
+	e.src.content["sha256:d1"] = image(rev1)
+	e.src.npm["trick77/radar@"+rev1] = []repofile.Package{{Name: "left-pad", Version: "1.3.0"},
+		{Name: "left-pad", Version: "1.1.0"}}
+	e.reportOwn(t, "a", "amd64", map[string]string{"sha256:d1": "1.0.0"})
+	e.run(t, e.p.PassFast)
+	want := []string{
+		"GHSA-GONE-GONE-GONE npm:left-pad#2 1.3.0  1.0.0",
+		"GHSA-NOFX-NOFX-NOFX npm:left-pad 1.1.0  1.0.0",
+		"GHSA-NOFX-NOFX-NOFX npm:left-pad#2 1.3.0  1.0.0",
+	}
+	if got := e.ownFindings(t); !slices.Equal(got, want) {
+		t.Fatalf("findings = %v, want %v", got, want)
+	}
+	nofx, gone := "/v1/vulns/GHSA-nofx-nofx-nofx", "/v1/vulns/GHSA-gone-gone-gone"
+	if o.count(nofx) != 1 || o.count(gone) != 1 {
+		t.Fatalf("record reads = %v", o.reqs)
+	}
+
+	// Upstream: the no-fix record gets a fix at 1.3.0 (1.1.0 stays affected), the other one is deleted.
+	o.mu.Lock()
+	o.hits["left-pad@1.3.0"] = nil
+	o.records["GHSA-nofx-nofx-nofx"] = rec("GHSA-nofx-nofx-nofx", m2, `{"introduced":"0"},{"fixed":"1.3.0"}`)
+	delete(o.records, "GHSA-gone-gone-gone")
+	o.mu.Unlock()
+	e.run(t, e.p.PassFast)
+	want = []string{"GHSA-NOFX-NOFX-NOFX npm:left-pad 1.1.0 1.3.0 1.0.0"}
+	if got := e.ownFindings(t); !slices.Equal(got, want) {
+		t.Errorf("findings after the change = %v, want %v", got, want)
+	}
+	if o.count(nofx) != 2 || o.count(gone) != 2 {
+		t.Errorf("record reads after the change = %v, want each read once more", o.reqs)
+	}
+
+	// The batch still names the no-fix record for 1.1.0 at its old modified time, nothing else is dropped.
+	e.run(t, e.p.PassFast)
+	e.run(t, e.p.PassFast)
+	if o.count(nofx) != 2 || o.count(gone) != 2 || o.count("/v1/querybatch") != 4 {
+		t.Errorf("later record reads = %v, want none", o.reqs)
+	}
+	if got := e.ownFindings(t); !slices.Equal(got, want) {
+		t.Errorf("later findings = %v, want %v", got, want)
+	}
+}
+
+// Debian names the CVE in upstream: the Debian record and another ecosystem's record of that CVE are one vuln.
+func TestOSVUpstreamJoinsCVE(t *testing.T) {
+	e := newEnv(t)
+	raw := `{"id":"DEBIAN-CVE-2024-45490","modified":"2024-11-18T12:37:15Z","upstream":["CVE-2024-45490"],` +
+		`"affected":[{"package":{"name":"expat","ecosystem":"Debian:12"},"ranges":[{"type":"ECOSYSTEM",` +
+		`"events":[{"introduced":"0"},{"fixed":"2.5.0-1+deb12u1"}]}]}]}`
+	deb, ok, err := osv.Convert(json.RawMessage(raw), source.PackageRef{Ecosystem: "Debian:12", Name: "expat"})
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	other := source.Advisory{Source: "ghsa", ID: "GHSA-aaaa-bbbb-cccc", Aliases: []string{"CVE-2024-45490"},
+		Affected: []source.Affected{{Package: source.PackageRef{Ecosystem: "PyPI", Name: "x"}}}}
+	var ids []string
+	for _, a := range []source.Advisory{deb, other} {
+		id, _, err := e.st.UpsertAdvisory(ctx, a, e.clk.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	if ids[0] != "CVE-2024-45490" || ids[1] != ids[0] {
+		t.Errorf("vulns = %v, want both CVE-2024-45490", ids)
 	}
 }
 

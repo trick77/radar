@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/trick77/ship/kit/logging"
@@ -35,7 +37,7 @@ const (
 const maxReason = 300
 
 // ownImages scans the reported digests of every own-image product (scanImage), prunes the scans and bundled
-// component versions of digests and versions no host reports any more, fetches the bundled advisories (every fast
+// component versions of digests and versions no host reports any more (scanProduct), fetches the bundled advisories (every fast
 // pass; in a slow pass only when a scan changed the content) and records per product whether its scan is complete
 // (imageOK). retry is the slow pass: parts that failed are read again.
 func (p *Poller) ownImages(ctx context.Context, ps *pass, retry bool) error {
@@ -87,8 +89,11 @@ func (p *Poller) ownImages(ctx context.Context, ps *pass, retry bool) error {
 }
 
 // scanProduct scans the reported digests of one own-image product that have a version and returns its scans by
-// digest afterwards. With digests reported, the scans of other digests and the bundled component versions of
-// versions none of them carries go; a product no host reports right now keeps its state.
+// digest afterwards. A product no host reports right now, or whose reported digests all lack a version, keeps its
+// state. Otherwise the scans of other digests go, and the bundled component versions of versions none of them
+// carries go, per part, once every reported version has that part stored (partsStored): until then the contents of
+// the version before stay, and the judge hands its findings over to the new version instead of resolving them and
+// raising them again.
 func (p *Poller) scanProduct(ctx context.Context, ps *pass, prod store.Product, rows []store.ReportedImage,
 	retry bool) (map[string]store.ImageScan, bool, error) {
 	st := p.o.Store
@@ -100,13 +105,25 @@ func (p *Poller) scanProduct(ctx context.Context, ps *pass, prod store.Product, 
 	for _, sc := range stored {
 		have[sc.Digest] = sc
 	}
+	cvs, err := st.ComponentVersions(ctx, prod.ID)
+	if err != nil {
+		return nil, false, err
+	}
+	withRows := map[string]bool{}
+	for _, cv := range cvs {
+		withRows[cv.Running] = true
+	}
 	changed := false
+	var digests, versions []string
 	for _, r := range rows {
+		digests = append(digests, r.Digest)
 		if r.Version == "" {
 			continue // the version is not known yet: nothing to file the content under
 		}
+		versions = append(versions, r.Version)
 		var prev *store.ImageScan
-		if sc, ok := have[r.Digest]; ok {
+		// A scan that read the SBOM of a version no component is stored for any more is read again.
+		if sc, ok := have[r.Digest]; ok && (sc.Version != r.Version || sc.SBOMStatus != scanOK || withRows[r.Version]) {
 			prev = &sc
 		}
 		sc, c, err := p.scanImage(ctx, ps, r, prev, retry)
@@ -115,16 +132,12 @@ func (p *Poller) scanProduct(ctx context.Context, ps *pass, prod store.Product, 
 		}
 		have[r.Digest] = sc
 		changed = changed || c
-	}
-	if len(rows) == 0 {
-		return have, changed, nil
-	}
-	var digests, versions []string
-	for _, r := range rows {
-		digests = append(digests, r.Digest)
-		if r.Version != "" {
-			versions = append(versions, r.Version)
+		if sc.SBOMStatus == scanOK {
+			withRows[r.Version] = true
 		}
+	}
+	if len(versions) == 0 {
+		return have, changed, nil
 	}
 	for d := range have {
 		if !slices.Contains(digests, d) {
@@ -135,17 +148,119 @@ func (p *Poller) scanProduct(ctx context.Context, ps *pass, prod store.Product, 
 	if err := st.PruneImageScans(ctx, prod.ID, digests); err != nil {
 		return nil, false, err
 	}
-	cvs, err := st.ComponentVersions(ctx, prod.ID)
+	c, err := p.pruneBundled(ctx, prod.ID, versions, slices.Collect(maps.Values(have)))
+	return have, changed || c, err
+}
+
+// pruneBundled drops the bundled component versions of versions not in versions (the reported ones), per part and
+// only once every reported version has that part stored: PruneBundled when both parts are, else the stale versions
+// of the one part that is. pruned is true when there was something to drop.
+func (p *Poller) pruneBundled(ctx context.Context, productID string, versions []string,
+	scans []store.ImageScan) (pruned bool, err error) {
+	st := p.o.Store
+	cvs, err := st.ComponentVersions(ctx, productID)
 	if err != nil {
-		return nil, false, err
+		return false, err
 	}
-	if slices.ContainsFunc(cvs, func(cv store.ComponentVersion) bool { return !slices.Contains(versions, cv.Running) }) {
-		if err := st.PruneBundled(ctx, prod.ID, versions); err != nil {
-			return nil, false, err
+	stale := map[string][]string{} // part → versions
+	for _, cv := range cvs {
+		part := bundledPart(cv.Component)
+		if !slices.Contains(versions, cv.Running) && !slices.Contains(stale[part], cv.Running) {
+			stale[part] = append(stale[part], cv.Running)
 		}
-		changed = true
 	}
-	return have, changed, nil
+	sbomOK, npmOK := true, true
+	for _, v := range versions {
+		s, n := partsStored(scans, v)
+		sbomOK, npmOK = sbomOK && s, npmOK && n
+	}
+	switch {
+	case len(stale) == 0:
+		return false, nil
+	case sbomOK && npmOK:
+		return true, st.PruneBundled(ctx, productID, versions)
+	}
+	ok := map[string]bool{store.PartSBOM: sbomOK, store.PartNPM: npmOK}
+	for _, part := range []string{store.PartSBOM, store.PartNPM} {
+		if !ok[part] {
+			continue
+		}
+		for _, v := range stale[part] {
+			if err := st.SetBundled(ctx, productID, v, part, nil); err != nil {
+				return pruned, err
+			}
+			pruned = true
+		}
+	}
+	return pruned, nil
+}
+
+// bundledPart is the image_scan part a bundled component comes from: store.PartNPM for "npm:" names.
+func bundledPart(component string) string {
+	if strings.HasPrefix(component, "npm:") {
+		return store.PartNPM
+	}
+	return store.PartSBOM
+}
+
+// partsStored reports per part whether a scan of version stored its contents: the SBOM read (ok), package-lock.json
+// read or not needed (ok, none). A part in error, missing or not tried yet stored nothing for version.
+func partsStored(scans []store.ImageScan, version string) (sbom, npm bool) {
+	for _, sc := range scans {
+		if sc.Version != version {
+			continue
+		}
+		sbom = sbom || sc.SBOMStatus == scanOK
+		npm = npm || sc.NPMStatus == scanOK || sc.NPMStatus == scanNone
+	}
+	return sbom, npm
+}
+
+// bundledHold is, for an own-image product, which of its findings the judge neither produces nor resolves in this
+// run, by running version and component: those of a running version whose part (bundledPart) is not stored yet
+// (partsStored), and those of a version no longer running while a running version lacks that part or while every
+// reported digest of the product lacks a version. Held findings stay as they are, so once the contents are stored
+// the judge hands them over to the new version (predecessors). nil for any other product.
+func (p *Poller) bundledHold(ctx context.Context, prod store.Product) (func(running, component string) bool, error) {
+	if prod.Kind != store.KindImage {
+		return nil, nil
+	}
+	st := p.o.Store
+	running, err := p.runningVersions(ctx, prod.ID)
+	if err != nil {
+		return nil, err
+	}
+	scans, err := st.ImageScans(ctx, prod.ID)
+	if err != nil {
+		return nil, err
+	}
+	reported, err := st.ReportedOwnImages(ctx)
+	if err != nil {
+		return nil, err
+	}
+	digests, versioned := 0, false
+	for _, r := range reported {
+		if r.ProductID == prod.ID {
+			digests++
+			versioned = versioned || r.Version != ""
+		}
+	}
+	unknown := digests > 0 && !versioned
+	type key struct{ running, part string }
+	ready := map[key]bool{}
+	all := map[string]bool{store.PartSBOM: true, store.PartNPM: true}
+	for _, v := range running {
+		s, n := partsStored(scans, v)
+		ready[key{v, store.PartSBOM}], ready[key{v, store.PartNPM}] = s, n
+		all[store.PartSBOM], all[store.PartNPM] = all[store.PartSBOM] && s, all[store.PartNPM] && n
+	}
+	return func(run, component string) bool {
+		part := bundledPart(component)
+		if slices.Contains(running, run) {
+			return !ready[key{run, part}]
+		}
+		return unknown || !all[part]
+	}, nil
 }
 
 // due reports whether a part in state status is read in this pass: never tried, or failed and retry.
@@ -302,11 +417,10 @@ func ociArch(arch string) string {
 }
 
 // sbomBundled maps an SBOM's packages to bundled components: a Go module (or "stdlib") by its path, a Debian source
-// package as "deb:<name>". A name listed at several versions (two binaries built with different module versions)
-// keeps its lowest: a component has one version per running version.
+// package as "deb:<name>"; a package at several versions (two binaries built with different module versions) gets
+// a component per version (copies).
 func sbomBundled(pkgs []sbom.Package) []store.Bundled {
-	var out []store.Bundled
-	at := map[string]int{}
+	var all []store.Bundled
 	for _, pk := range pkgs {
 		var comp string
 		switch {
@@ -317,15 +431,46 @@ func sbomBundled(pkgs []sbom.Package) []store.Bundled {
 		default:
 			continue
 		}
-		b := store.Bundled{Component: comp, Ecosystem: pk.Ecosystem, Name: pk.Name, Version: pk.Version}
-		i, seen := at[comp]
-		if !seen {
-			at[comp] = len(out)
-			out = append(out, b)
-			continue
+		all = append(all, store.Bundled{Component: comp, Ecosystem: pk.Ecosystem, Name: pk.Name, Version: pk.Version})
+	}
+	return copies(all)
+}
+
+// copies names the components of one package found at several versions in one image, the same rule for every
+// ecosystem: sorted ascending under the bundled scheme, the first keeps its plain name, every further one is
+// "<name>#2", "<name>#3", …. The name does not carry the version, so bumping one copy keeps its findings and mutes.
+// Repeated (ecosystem, version) pairs collapse; components come in the order their plain names first appear.
+func copies(all []store.Bundled) []store.Bundled {
+	byComp := map[string][]store.Bundled{}
+	var names []string
+	for _, b := range all {
+		cur, ok := byComp[b.Component]
+		if !ok {
+			names = append(names, b.Component)
 		}
-		if cur := out[i]; cur.Ecosystem == b.Ecosystem && bundledLower(b.Ecosystem, b.Version, cur.Version) {
-			out[i] = b
+		if !slices.ContainsFunc(cur, func(c store.Bundled) bool { return c.Ecosystem == b.Ecosystem && c.Version == b.Version }) {
+			byComp[b.Component] = append(cur, b)
+		}
+	}
+	var out []store.Bundled
+	for _, name := range names {
+		bs := byComp[name]
+		slices.SortFunc(bs, func(a, b store.Bundled) int {
+			switch {
+			case a.Ecosystem != b.Ecosystem:
+				return cmp.Compare(a.Ecosystem, b.Ecosystem)
+			case bundledLower(a.Ecosystem, a.Version, b.Version):
+				return -1
+			case bundledLower(a.Ecosystem, b.Version, a.Version):
+				return 1
+			}
+			return cmp.Compare(a.Version, b.Version)
+		})
+		for i, b := range bs {
+			if i > 0 {
+				b.Component = name + "#" + strconv.Itoa(i+1)
+			}
+			out = append(out, b)
 		}
 	}
 	return out
@@ -348,41 +493,14 @@ func bundledLower(ecosystem, a, b string) bool {
 	return a < b
 }
 
-// npmBundled maps a lockfile's packages to bundled components "npm:<name>". A lockfile holds one package at several
-// versions (nested node_modules), a component one version per running version: the lowest is "npm:<name>", every
-// further one its own "npm:<name>@<version>", so none goes unjudged.
+// npmBundled maps a lockfile's packages to bundled components "npm:<name>"; a package at several versions (nested
+// node_modules) gets a component per version (copies).
 func npmBundled(pkgs []repofile.Package) []store.Bundled {
-	byName := map[string][]string{}
-	var names []string
+	all := make([]store.Bundled, 0, len(pkgs))
 	for _, pk := range pkgs {
-		if _, ok := byName[pk.Name]; !ok {
-			names = append(names, pk.Name)
-		}
-		if !slices.Contains(byName[pk.Name], pk.Version) {
-			byName[pk.Name] = append(byName[pk.Name], pk.Version)
-		}
+		all = append(all, store.Bundled{Component: "npm:" + pk.Name, Ecosystem: "npm", Name: pk.Name, Version: pk.Version})
 	}
-	var out []store.Bundled
-	for _, name := range names {
-		vs := byName[name]
-		slices.SortFunc(vs, func(a, b string) int {
-			switch {
-			case bundledLower("npm", a, b):
-				return -1
-			case bundledLower("npm", b, a):
-				return 1
-			}
-			return cmp.Compare(a, b)
-		})
-		for i, v := range vs {
-			comp := "npm:" + name
-			if i > 0 {
-				comp += "@" + v
-			}
-			out = append(out, store.Bundled{Component: comp, Ecosystem: "npm", Name: name, Version: v})
-		}
-	}
-	return out
+	return copies(all)
 }
 
 // ingestBundled asks OSV once about every (package, version) bundled in the own images and stores the advisories
@@ -470,7 +588,8 @@ func (p *Poller) osvKnown(ctx context.Context) (map[string]KnownRecord, error) {
 			if r.Source != SrcOSV {
 				continue
 			}
-			k := KnownRecord{Modified: r.Modified, Packages: map[source.PackageRef]bool{}}
+			k := KnownRecord{Modified: r.Modified, Packages: map[source.PackageRef]bool{}, Affected: r.Affected,
+				Withdrawn: r.Withdrawn}
 			for _, af := range r.Affected {
 				k.Packages[af.Package] = true
 			}

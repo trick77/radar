@@ -183,7 +183,8 @@ type judged struct {
 // missing from it are saved as baseline findings without activity, so the alerter summarises them once.
 // A component bundled in an own image is judged at its version per running version (none stored: skipped), under
 // its ecosystem's bundled scheme, with the fixed version the advisories name and nothing searched in releases; it
-// is never returned (no component baseline) and is quiet only while the product has no baseline.
+// is never returned (no component baseline) and is quiet only while the product has no baseline. Where the image's
+// contents are not stored yet (bundledHold) its findings are neither produced nor resolved.
 // A new finding of a vuln and component whose finding at another running version is resolved in the same run (the
 // running version changed) inherits that finding's baseline, first_seen, alerts and mute, without activity.
 func (p *Poller) judgeProduct(ctx context.Context, ps *pass, idx recordIndex, prod store.Product,
@@ -210,6 +211,15 @@ func (p *Poller) judgeProduct(ctx context.Context, ps *pass, idx recordIndex, pr
 		open[findingKey{f.VulnID, f.Component, f.Running}] = f
 	}
 	produced := map[findingKey]bool{}
+	hold, err := p.bundledHold(ctx, prod)
+	if err != nil {
+		return nil, err
+	}
+	for key := range open {
+		if hold != nil && hold(key.running, key.component) {
+			produced[key] = true // contents not stored yet: the finding stays as it is
+		}
+	}
 	ck := newChecker(idx)
 	// A clean upgrade target is searched in the self component's releases only where those are what gets
 	// installed: not for a Boot product (its managed libraries move with it), not for WordPress (its core advisories
@@ -238,6 +248,9 @@ func (p *Poller) judgeProduct(ctx context.Context, ps *pass, idx recordIndex, pr
 		}
 		judgedAny := false
 		for _, run := range t.Running {
+			if bundled && hold != nil && hold(run, t.Component.Name) {
+				continue
+			}
 			ver, ok := compVer[[2]string{run, t.Component.Name}]
 			switch {
 			case t.Component.Role == store.RolePlugin:

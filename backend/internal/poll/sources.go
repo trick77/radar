@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"path"
 	"slices"
 	"strconv"
@@ -80,8 +81,10 @@ type Sources interface {
 	NPMPackages(ctx context.Context, repo, revision string) (pkgs []repofile.Package, hasUI bool, err error)
 	// BundledAdvisories asks OSV in one batch which advisories affect each query and returns the records to upsert:
 	// those of ids have does not know, whose modified time changed, or whose stored record does not cover a queried
-	// package yet; one advisory per id, with the Affected entries of every queried package it hits. Advisories got
-	// before a failure come with the error.
+	// package yet; one advisory per id, with the Affected entries of every queried package it hits. A stored record
+	// that still matches a query's version but the batch no longer names for it is read again once per modified time
+	// (OSV narrowed or fixed it): its entries of those packages are replaced, a record OSV no longer has comes back
+	// withdrawn. Advisories got before a failure come with the error.
 	BundledAdvisories(ctx context.Context, qs []osv.Query, have map[string]KnownRecord) ([]source.Advisory, error)
 }
 
@@ -100,10 +103,13 @@ type ImageContent struct {
 	Packages []sbom.Package
 }
 
-// KnownRecord is what the store holds of one OSV record: its modified time and the packages its affected list names.
+// KnownRecord is what the store holds of one OSV record: its modified time, the packages its affected list names,
+// that list and whether it is withdrawn.
 type KnownRecord struct {
-	Modified time.Time
-	Packages map[source.PackageRef]bool
+	Modified  time.Time
+	Packages  map[source.PackageRef]bool
+	Affected  []source.Affected
+	Withdrawn bool
 }
 
 // ImageInspector reads an own image's labels and SBOM attestation; *registry.Client is one.
@@ -294,6 +300,16 @@ type realSources struct {
 	// absent remembers the (OSV id, modified, package) whose fetched record had no entry for the package: asking
 	// again would fetch it every pass.
 	absent map[absentKey]bool
+	// refetched remembers the (OSV id, modified) read again because the batch no longer named it: a record that
+	// still lists a version the batch does not would be read every pass. Entries whose id the store no longer holds
+	// at that modified time go at the next call.
+	refetched map[refetchKey]bool
+}
+
+// refetchKey is one (OSV id, modified) read again.
+type refetchKey struct {
+	id       string
+	modified int64
 }
 
 // absentKey is one (OSV id, modified, package) without an affected entry.
@@ -350,6 +366,7 @@ func NewSources(c *source.Client, cfg SourceConfig) Sources {
 		ownImage:  cfg.OwnImage,
 		repoFiles: repofile.Client{HTTP: c, BaseURL: cfg.GitHubURL, Token: cfg.GitHubToken},
 		absent:    map[absentKey]bool{},
+		refetched: map[refetchKey]bool{},
 	}
 }
 
@@ -409,41 +426,144 @@ func (s *realSources) BundledAdvisories(ctx context.Context, qs []osv.Query,
 		return nil, s.scrub(err)
 	}
 	ids, hits := groupHits(qs, res)
+	s.mu.Lock()
+	stale := s.dropped(qs, res, have)
+	s.mu.Unlock()
 	var out []source.Advisory
 	for _, id := range ids {
 		h := hits[id]
 		s.mu.Lock()
 		need := needDetails(id, h, have, s.absent)
 		s.mu.Unlock()
-		if !need {
+		extra := stale[id]
+		delete(stale, id)
+		if !need && len(extra) == 0 {
 			continue
 		}
 		raw, err := s.osv.Vuln(ctx, id)
 		if err != nil {
 			return out, s.scrub(err)
 		}
-		a, ok, err := mergeConverted(raw, h.pkgs)
+		pkgs := slices.Clone(h.pkgs)
+		for _, pkg := range extra {
+			if !slices.Contains(pkgs, pkg) {
+				pkgs = append(pkgs, pkg)
+			}
+		}
+		a, ok, err := mergeConverted(raw, pkgs)
 		if err != nil {
 			return out, err
 		}
-		if !ok {
-			s.mu.Lock()
-			for _, pkg := range h.pkgs {
-				s.absent[absentKey{id, h.modified.Unix(), pkg}] = true
-			}
-			s.mu.Unlock()
-			continue
-		}
 		s.mu.Lock()
 		for _, pkg := range h.pkgs {
-			if !slices.ContainsFunc(a.Affected, func(e source.Affected) bool { return e.Package == pkg }) {
+			if !ok || !slices.ContainsFunc(a.Affected, func(e source.Affected) bool { return e.Package == pkg }) {
 				s.absent[absentKey{id, h.modified.Unix(), pkg}] = true
 			}
 		}
 		s.mu.Unlock()
+		if !ok && len(extra) > 0 {
+			// The stored entries of the dropped packages go: the record names none of them any more.
+			if a, err = osv.Header(raw); err != nil {
+				return out, err
+			}
+			a.Complete, ok = pkgs, true
+		}
+		if len(extra) > 0 {
+			s.noteRefetched(id, have[id].Modified, a.Modified)
+		}
+		if ok {
+			out = append(out, a)
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(stale)) {
+		a, err := s.refetch(ctx, id, stale[id], have[id])
+		if err != nil {
+			return out, err
+		}
 		out = append(out, a)
 	}
 	return out, nil
+}
+
+// dropped lists, by OSV id, the queried packages whose stored record (have, not withdrawn) still matches the
+// queried version under the bundled scheme but the batch answer res no longer names for that query, leaving out
+// the (id, modified) read again before; entries of refetched for ids have holds at another modified time, or not at
+// all, go. Callers hold s.mu.
+func (s *realSources) dropped(qs []osv.Query, res [][]osv.Hit, have map[string]KnownRecord) map[string][]source.PackageRef {
+	for k := range s.refetched {
+		if h, ok := have[k.id]; !ok || h.Modified.Unix() != k.modified {
+			delete(s.refetched, k)
+		}
+	}
+	byPkg := map[source.PackageRef][]string{}
+	for id, k := range have {
+		if k.Withdrawn || s.refetched[refetchKey{id, k.Modified.Unix()}] {
+			continue
+		}
+		for pkg := range k.Packages {
+			byPkg[pkg] = append(byPkg[pkg], id)
+		}
+	}
+	out := map[string][]source.PackageRef{}
+	for i, q := range qs {
+		ids := byPkg[q.Package]
+		if len(ids) == 0 {
+			continue
+		}
+		var named []osv.Hit
+		if i < len(res) {
+			named = res[i]
+		}
+		sc, _ := vercmp.ForBundled(q.Package.Ecosystem)
+		for _, id := range ids {
+			if slices.Contains(out[id], q.Package) ||
+				slices.ContainsFunc(named, func(h osv.Hit) bool { return strings.EqualFold(h.ID, id) }) {
+				continue
+			}
+			if v, _ := source.MatchScheme(source.Advisory{Affected: have[id].Affected}, q.Package, q.Version,
+				sc); v == source.NotAffected {
+				continue
+			}
+			out[id] = append(out[id], q.Package)
+		}
+	}
+	return out
+}
+
+// refetch reads a stored record the batch no longer names for pkgs again: its current entries of pkgs replace the
+// stored ones (none left: they go), and a record OSV no longer has (404) is stored withdrawn, so the judge skips it.
+func (s *realSources) refetch(ctx context.Context, id string, pkgs []source.PackageRef,
+	k KnownRecord) (source.Advisory, error) {
+	raw, err := s.osv.Vuln(ctx, id)
+	var se *source.StatusError
+	switch {
+	case errors.As(err, &se) && se.Code == http.StatusNotFound:
+		s.noteRefetched(id, k.Modified, k.Modified)
+		return source.Advisory{Source: SrcOSV, ID: id, Modified: k.Modified, Withdrawn: true,
+			Affected: k.Affected}, nil
+	case err != nil:
+		return source.Advisory{}, s.scrub(err)
+	}
+	a, ok, err := mergeConverted(raw, pkgs)
+	if err != nil {
+		return source.Advisory{}, err
+	}
+	if !ok {
+		if a, err = osv.Header(raw); err != nil {
+			return source.Advisory{}, err
+		}
+		a.Complete = slices.Clone(pkgs)
+	}
+	s.noteRefetched(id, k.Modified, a.Modified)
+	return a, nil
+}
+
+// noteRefetched records id as read again at the stored modified time and at the one read.
+func (s *realSources) noteRefetched(id string, stored, read time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refetched[refetchKey{id, stored.Unix()}] = true
+	s.refetched[refetchKey{id, read.Unix()}] = true
 }
 
 // bundledHit is one OSV id of a batch answer: its modified time and the queried packages it hits, in query order.

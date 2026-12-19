@@ -265,8 +265,11 @@ func (c Client) Vuln(ctx context.Context, id string) (json.RawMessage, error) {
 }
 
 type record struct {
-	ID               string     `json:"id"`
-	Aliases          []string   `json:"aliases"`
+	ID      string   `json:"id"`
+	Aliases []string `json:"aliases"`
+	// Upstream names the ids a record derives from: Debian's records (DEBIAN-CVE-…, DSA-…, DLA-…) name their CVEs
+	// here, not in aliases.
+	Upstream         []string   `json:"upstream"`
 	Summary          string     `json:"summary"`
 	Details          string     `json:"details"`
 	Published        string     `json:"published"`
@@ -336,18 +339,41 @@ func Convert(raw json.RawMessage, pkg source.PackageRef) (a source.Advisory, ok 
 	if len(affs) == 0 {
 		return source.Advisory{}, false, nil
 	}
+	a, err = advisory(r, raw)
+	if err != nil {
+		return source.Advisory{}, false, err
+	}
+	a.Affected = affs
+	return a, true, nil
+}
+
+// Header is one OSV record as an Advisory without any affected entry: what a record that no longer names a package
+// is stored as for it.
+func Header(raw json.RawMessage) (source.Advisory, error) {
+	var r record
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return source.Advisory{}, fmt.Errorf("osv: decode record: %w", err)
+	}
+	if r.ID == "" {
+		return source.Advisory{}, errors.New("osv: record without id")
+	}
+	return advisory(r, raw)
+}
+
+// advisory is r's fields as an Advisory, Affected left empty.
+func advisory(r record, raw json.RawMessage) (source.Advisory, error) {
 	published, err := parseTime(r.Published)
 	if err != nil {
-		return source.Advisory{}, false, fmt.Errorf("osv: %s: published: %w", r.ID, err)
+		return source.Advisory{}, fmt.Errorf("osv: %s: published: %w", r.ID, err)
 	}
 	modified, err := parseTime(r.Modified)
 	if err != nil {
-		return source.Advisory{}, false, fmt.Errorf("osv: %s: modified: %w", r.ID, err)
+		return source.Advisory{}, fmt.Errorf("osv: %s: modified: %w", r.ID, err)
 	}
-	a = source.Advisory{
+	a := source.Advisory{
 		Source:     "osv",
 		ID:         r.ID,
-		Aliases:    aliases(r.ID, r.Aliases),
+		Aliases:    aliases(r.ID, append(append([]string(nil), r.Aliases...), r.Upstream...)),
 		Summary:    r.Summary,
 		Details:    r.Details,
 		URL:        "https://osv.dev/vulnerability/" + r.ID,
@@ -356,7 +382,6 @@ func Convert(raw json.RawMessage, pkg source.PackageRef) (a source.Advisory, ok 
 		Severity:   source.ParseSeverity(r.DatabaseSpecific.Severity),
 		CVSSVector: cvssVector(r.Severity),
 		Withdrawn:  r.Withdrawn != nil,
-		Affected:   affs,
 		Raw:        append(json.RawMessage(nil), raw...),
 	}
 	// A record rated only by its vector (no database_specific.severity) gets the score's band.
@@ -369,7 +394,7 @@ func Convert(raw json.RawMessage, pkg source.PackageRef) (a source.Advisory, ok 
 	if len(r.DatabaseSpecific.CWEIDs) > 0 {
 		a.CWEs = append([]string(nil), r.DatabaseSpecific.CWEIDs...)
 	}
-	return a, true, nil
+	return a, nil
 }
 
 // samePackage reports whether an OSV package (ecosystem, name) is the tracked pkg. A Debian ecosystem carries its

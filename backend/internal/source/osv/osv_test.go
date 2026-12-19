@@ -264,6 +264,24 @@ func TestConvertDebian(t *testing.T) {
 		if got := a.Affected[0].Ranges; !slices.Equal(got, []vercmp.Range{{Fixed: want}}) {
 			t.Errorf("%s: ranges = %v", eco, got)
 		}
+		// Debian names the CVE in upstream: it is an alias, so the CVE's signals and records join it.
+		if !slices.Equal(a.Aliases, []string{"CVE-2024-45490"}) {
+			t.Errorf("%s: aliases = %v", eco, a.Aliases)
+		}
+	}
+	// Header: the same fields, no affected entry.
+	if h, err := Header(raw); err != nil || h.ID != "DEBIAN-CVE-2024-45490" || len(h.Affected) != 0 ||
+		!slices.Equal(h.Aliases, []string{"CVE-2024-45490"}) || h.Modified.IsZero() {
+		t.Errorf("header = %+v, %v", h, err)
+	}
+	if _, err := Header(json.RawMessage(`{"modified":"2024-01-01T00:00:00Z"}`)); err == nil {
+		t.Error("header of a record without id")
+	}
+	// A DSA names its CVEs in upstream too; related ids are other advisories, no aliases.
+	dsa := conv(t, string(readFile(t, "osv-debian-dsa.json")), source.PackageRef{Ecosystem: "Debian:12", Name: "expat"})
+	if want := []string{"CVE-2024-45490", "CVE-2024-45491", "CVE-2024-45492"}; dsa.ID != "DSA-5770-1" ||
+		!slices.Equal(dsa.Aliases, want) {
+		t.Errorf("dsa: %q aliases = %v, want %v", dsa.ID, dsa.Aliases, want)
 	}
 	for _, pkg := range []source.PackageRef{{Ecosystem: "Debian:10", Name: "expat"}, {Ecosystem: "Debian", Name: "expat"}, {Ecosystem: "Debian:12", Name: "Expat"}} {
 		if _, ok, err := Convert(raw, pkg); ok || err != nil {
