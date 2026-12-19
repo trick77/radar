@@ -90,6 +90,11 @@ test("ProductIcon picks by icon, kind, id, then the initial", () => {
     iconFor({ ...base, icon: "moodle" }),
   );
   expect(iconFor(base)).toBeUndefined();
+  // An own image gets the container glyph; a watchlist icon still wins.
+  expect(iconFor({ ...base, kind: "image" })).toMatch(/Container%20image/);
+  expect(iconFor({ ...base, kind: "image", icon: "php" })).toBe(
+    iconFor({ ...base, icon: "php" }),
+  );
   render(<ProductIcon product={base} size="sm" />);
   expect(screen.getByText("L")).toHaveClass("ico-sm", "ico-letter");
 });

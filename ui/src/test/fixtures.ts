@@ -1,11 +1,14 @@
 // Builders for API rows in tests; each takes overrides for the fields a test cares about.
 import type {
+  ComponentRow,
+  Counts,
   FindingRow,
   HostImageRow,
   HostRow,
   Overview,
   ProductRow,
   RunningRow,
+  ScanState,
 } from "../api/types";
 
 // hoursAgo is a time h hours before now. Relative times floor to their unit,
@@ -54,9 +57,125 @@ export function product(over: Partial<ProductRow> = {}): ProductRow {
     baselined: true,
     latestCheck: null,
     checkScope: "full",
+    origin: "file",
+    repo: "",
+    image: "",
+    scan: null,
     ...over,
   };
 }
+
+// ownImage is a product made from one of our own images: no release lines,
+// no upgrade targets, contents from its SBOM and package-lock.
+export function ownImage(over: Partial<ProductRow> = {}): ProductRow {
+  return product({
+    id: "trick77-radar",
+    name: "radar",
+    kind: "image",
+    note: "",
+    origin: "image",
+    repo: "trick77/radar",
+    image: "ghcr.io/trick77/radar",
+    running: [
+      running({
+        version: "0.9.0",
+        line: "0.9",
+        support: "unknown",
+        eol: null,
+        latestInLine: "",
+        latest: "",
+        behind: false,
+        reported: true,
+      }),
+    ],
+    latest: "",
+    counts: { now: 1, soon: 2, nofix: 1, watch: 3 },
+    level: "now",
+    newest: {
+      vulnId: "GO-2026-1",
+      summary: "Request smuggling in golang.org/x/net",
+      level: "now",
+      firstSeen: hoursAgo(30),
+    },
+    scan: { complete: true, issues: [] },
+    ...over,
+  });
+}
+
+const zero: Counts = { now: 0, soon: 0, nofix: 0, watch: 0 };
+
+function bundled(
+  ecosystem: string,
+  name: string,
+  version: string,
+  counts: Partial<Counts> = {},
+): ComponentRow {
+  return {
+    name,
+    role: "bundled",
+    ecosystem,
+    packages: [name],
+    versions: [{ running: "0.9.0", version }],
+    counts: { ...zero, ...counts },
+  };
+}
+
+// ownComponents are an own image's 300 bundled components: 212 Go, 48 npm,
+// 40 Debian:12; six of them have open findings.
+export function ownComponents(): ComponentRow[] {
+  const go = [
+    bundled("Go", "golang.org/x/net", "v0.30.0", { now: 1 }),
+    bundled("Go", "stdlib", "1.25.1", { soon: 1, watch: 1 }),
+    bundled("Go", "golang.org/x/crypto", "v0.28.0", { watch: 1 }),
+    ...Array.from({ length: 209 }, (_, i) =>
+      bundled(
+        "Go",
+        `github.com/example/mod${String(i).padStart(3, "0")}`,
+        `v1.${i}.0`,
+      ),
+    ),
+  ];
+  const npm = [
+    bundled("npm", "npm:vite", "8.4.1", { nofix: 1 }),
+    ...Array.from({ length: 47 }, (_, i) =>
+      bundled("npm", `npm:pkg${String(i).padStart(2, "0")}`, `2.${i}.0`),
+    ),
+  ];
+  const deb = [
+    bundled("Debian:12", "deb:openssl", "3.0.17-1~deb12u2", { soon: 1 }),
+    bundled("Debian:12", "deb:zlib1g", "1:1.2.13.dfsg-1", { watch: 1 }),
+    ...Array.from({ length: 38 }, (_, i) =>
+      bundled("Debian:12", `deb:lib${String(i).padStart(2, "0")}`, `1.${i}-1`),
+    ),
+  ];
+  return [...deb, ...npm, ...go];
+}
+
+// scanNpmError: the SBOM is read, the package-lock could not be.
+export const scanNpmError: ScanState = {
+  complete: false,
+  issues: [
+    {
+      part: "npm",
+      status: "error",
+      version: "0.9.0",
+      reason: "package-lock.json: 404 Not Found",
+    },
+  ],
+};
+
+// scanSbomMissing: the image carries no SBOM attestation.
+export const scanSbomMissing: ScanState = {
+  complete: false,
+  issues: [
+    {
+      part: "sbom",
+      status: "missing",
+      version: "0.9.0",
+      reason: "no SBOM attestation in the image",
+    },
+  ],
+};
 
 // bazarr runs the latest stable release; its critical is fixed only in a
 // beta, so there is nothing to patch to yet.
@@ -116,6 +235,8 @@ export function finding(over: Partial<FindingRow> = {}): FindingRow {
     productId: "php",
     productName: "PHP",
     component: "php",
+    ecosystem: "",
+    package: "",
     version: "8.3.30",
     running: "8.3.30",
     verdict: "affected",

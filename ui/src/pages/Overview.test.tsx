@@ -2,7 +2,15 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 
 import type { Overview } from "../api/types";
 import type { ApiState } from "../data";
-import { bazarr, overview, product, running } from "../test/fixtures";
+import {
+  bazarr,
+  overview,
+  ownImage,
+  product,
+  running,
+  scanNpmError,
+  scanSbomMissing,
+} from "../test/fixtures";
 import { clip, OverviewPage } from "./Overview";
 
 function state(over: Partial<ApiState<Overview>> = {}): ApiState<Overview> {
@@ -104,6 +112,53 @@ test("findings by urgency, then updates, then idle by name", () => {
   // Radar cannot know there is nothing to do before the first scan.
   expect(rowOf("Fresh")).not.toHaveClass("idle");
   expect(within(rowOf("Fresh")).getByText("First scan running")).toBeVisible();
+});
+
+test("an own image not fully read is marked and never idle", () => {
+  const clear = {
+    level: "clear" as const,
+    newest: null,
+    counts: { now: 0, soon: 0, nofix: 0, watch: 0 },
+  };
+  const products = [
+    ownImage({ id: "partial", name: "partial", scan: scanNpmError, ...clear }),
+    ownImage({ id: "found", name: "found", scan: scanSbomMissing }),
+    ownImage({ id: "done", name: "done", ...clear }),
+    product({
+      id: "aa",
+      name: "Ace",
+      ...clear,
+      running: [running({ behind: false })],
+    }),
+  ];
+  render(<OverviewPage state={state({ data: overview({ products }) })} />);
+
+  const partial = rowOf("partial");
+  expect(partial).not.toHaveClass("idle");
+  const mark = within(partial).getByText("scan incomplete");
+  expect(mark).toHaveClass("warn-t");
+  expect(mark).toHaveAttribute(
+    "title",
+    "npm unknown: package-lock.json: 404 Not Found",
+  );
+  expect(mark).toHaveTextContent(
+    "scan incomplete: npm unknown: package-lock.json: 404 Not Found",
+  );
+  expect(within(partial).queryByText("Nothing to do")).toBeNull();
+
+  // Findings found so far keep their badge, with the mark.
+  const found = rowOf("found");
+  expect(within(found).getByText("Patch now")).toHaveClass("do-now");
+  expect(within(found).getByText("scan incomplete")).toHaveAttribute(
+    "title",
+    "Contents unknown: no SBOM attestation in the image",
+  );
+
+  // A complete own image and a watchlist product idle as before.
+  expect(rowOf("done")).toHaveClass("idle");
+  expect(within(rowOf("done")).queryByText("scan incomplete")).toBeNull();
+  expect(rowOf("Ace")).toHaveClass("idle");
+  expect(within(rowOf("Ace")).queryByText("scan incomplete")).toBeNull();
 });
 
 test("activity, sources and trend", () => {

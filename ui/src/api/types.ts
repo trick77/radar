@@ -40,6 +40,9 @@ export type FindingRow = {
   productId: string;
   productName: string;
   component: string;
+  // ecosystem and package name the affected package ("Go", "golang.org/x/net").
+  ecosystem: string;
+  package: string;
   version: string;
   running: string;
   verdict: "affected" | "unknown";
@@ -118,6 +121,28 @@ export type ProductRow = {
   // latestCheck is the check of latest; null when not checked.
   latestCheck: TargetCheck | null;
   checkScope: CheckScope;
+  // origin "image": made from one of our own container images, not from the
+  // watchlist file. repo is its GitHub repository ("trick77/radar", "" when
+  // unknown), image its image repository.
+  origin: "file" | "image";
+  repo: string;
+  image: string;
+  // scan is how far the image's contents were read; null for watchlist products.
+  scan: ScanState | null;
+};
+
+// ScanState: complete is false while a part of the contents is not read.
+export type ScanState = {
+  complete: boolean;
+  issues: ScanIssue[];
+};
+
+// ScanIssue is a part of an image's contents not read (yet) for a version.
+export type ScanIssue = {
+  part: "sbom" | "npm";
+  status: "pending" | "missing" | "error";
+  version: string;
+  reason: string;
 };
 
 // TrendPoint.week is the Monday of an ISO week, 2006-01-02.
@@ -158,7 +183,9 @@ export type FindingList = { findings: FindingRow[] };
 
 export type ComponentRow = {
   name: string;
-  role: "self" | "managed" | "plugin";
+  role: "self" | "managed" | "plugin" | "bundled";
+  // ecosystem: "Go", "npm", "Debian:12"; "" for others.
+  ecosystem: string;
   packages: string[];
   versions: { running: string; version: string }[];
   counts: Counts;

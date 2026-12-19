@@ -15,13 +15,7 @@ import { Empty, SkeletonRows } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
 import { FindingsTable } from "../components/FindingsTable";
 import { HostLinks } from "../components/HostLinks";
-import {
-  ActionBadge,
-  actions,
-  countsKnown,
-  levelLabel,
-  updateOnly,
-} from "../components/LevelBadge";
+import { actions, countsKnown, levelLabel } from "../components/LevelBadge";
 import { isNotFound, NotFound } from "../components/NotFound";
 import { ProductIcon } from "../components/ProductIcon";
 import { Count, SupportText } from "../components/Support";
@@ -31,11 +25,13 @@ import { compareVersions } from "../components/VersionBar";
 import { hostsOn, VersionsTable } from "../components/VersionsTable";
 import { useApi } from "../data";
 import { Link, sep, usePageTitle } from "../router";
+import { ProductAction, scanIncomplete, scanNotes } from "./Overview";
 
 const dash = <span className="text-faint">{"—"}</span>;
 
 function Header({ d }: { d: ProductDetail }) {
   const p = d.product;
+  const own = p.origin === "image";
   return (
     <div className="phead">
       <div className="prod min-w-0">
@@ -43,15 +39,25 @@ function Header({ d }: { d: ProductDetail }) {
         <div className="min-w-0">
           <h1 className="title my-0">{p.name}</h1>
           {p.note && <span className="l2">{p.note}</span>}
+          {own && p.image && <span className="l2 code">{p.image}</span>}
+          {own && p.repo && (
+            <span className="l2">
+              <a
+                className="ext"
+                href={`https://github.com/${p.repo}`}
+                target="_blank"
+                rel="noreferrer noopener"
+              >
+                {p.repo}
+              </a>
+            </span>
+          )}
         </div>
       </div>
       <div className="phead-side">
-        <ActionBadge
-          level={p.level}
-          baselined={p.baselined}
-          update={updateOnly(p)}
-        />
+        <ProductAction p={p} />
         {countsKnown(p) &&
+          !(scanIncomplete(p) && p.level === "clear") &&
           actions.map((lv) => (
             <span key={lv} className="phead-cnt">
               <Count n={p.counts[lv]} level={lv} />
@@ -136,7 +142,9 @@ function RunningTable({
                   {r.latest && <Known p={p} c={r.latestCheck} />}
                 </Cell>
                 <Cell label="Status">
-                  {r.behind ? (
+                  {p.origin === "image" && !r.latest ? (
+                    dash
+                  ) : r.behind ? (
                     <span className="warn-t">update available</span>
                   ) : (
                     <span className="text-muted">up to date</span>
@@ -209,6 +217,7 @@ const roleLabel: Record<ComponentRow["role"], string> = {
   self: "the product itself",
   managed: "managed dependency",
   plugin: "plugin",
+  bundled: "bundled",
 };
 
 function ComponentsTable({
@@ -239,9 +248,13 @@ function ComponentsTable({
               <Cell className="cell-head">
                 {c.name}
                 <span className="l2">{roleLabel[c.role] ?? c.role}</span>
-                {c.packages.length > 0 && (
-                  <span className="l2 code">{c.packages.join(", ")}</span>
-                )}
+                {c.role === "bundled"
+                  ? c.ecosystem && (
+                      <span className="l2 code">{c.ecosystem}</span>
+                    )
+                  : c.packages.length > 0 && (
+                      <span className="l2 code">{c.packages.join(", ")}</span>
+                    )}
               </Cell>
               <Cell label="Version" className="ver">
                 {c.versions.length === 0
@@ -268,6 +281,114 @@ function ComponentsTable({
   );
 }
 
+// topAction is the index in actions of a component's most urgent open count,
+// -1 when nothing is open.
+function topAction(c: ComponentRow): number {
+  return actions.findIndex((lv) => c.counts[lv] > 0);
+}
+
+const byName = (a: string, b: string) =>
+  a.localeCompare(b, undefined, { sensitivity: "base" });
+
+function versionsText(c: ComponentRow, several: boolean): string {
+  return c.versions
+    .map((v) =>
+      several ? `${v.version || "—"} in ${v.running}` : v.version || "—",
+    )
+    .join(", ");
+}
+
+// ImageComponents lists an own image's affected components in the table,
+// most urgent first; the rest, often hundreds, fold away by ecosystem.
+function ImageComponents({
+  components,
+  running,
+  partial,
+}: {
+  components: ComponentRow[];
+  running: RunningRow[];
+  partial: boolean;
+}) {
+  if (components.length === 0) {
+    return (
+      <div className="panel">
+        <Empty>No contents read yet.</Empty>
+      </div>
+    );
+  }
+  const affected = components
+    .filter((c) => topAction(c) >= 0)
+    .sort((a, b) => topAction(a) - topAction(b) || byName(a.name, b.name));
+  const rest = components.filter((c) => topAction(c) < 0);
+  const groups = new Map<string, ComponentRow[]>();
+  for (const c of rest) {
+    const eco = c.ecosystem || "Other";
+    groups.set(eco, [...(groups.get(eco) ?? []), c]);
+  }
+  const sorted = [...groups.entries()].sort(
+    ([a, ac], [b, bc]) => bc.length - ac.length || byName(a, b),
+  );
+  const several = running.length > 1;
+  const gap = String.fromCharCode(0x2002);
+  return (
+    <>
+      {affected.length > 0 ? (
+        <ComponentsTable components={affected} running={running} />
+      ) : (
+        <div className="panel">
+          <Empty>
+            {partial
+              ? "No component with findings in the contents read so far."
+              : "No component with findings."}
+          </Empty>
+        </div>
+      )}
+      {rest.length > 0 && (
+        <details className="fold comp-more">
+          <summary>{rest.length} more without findings</summary>
+          <div className="panel">
+            {sorted.map(([eco, list]) => (
+              <section key={eco} className="comp-group">
+                <h3 className="comp-eco">
+                  {eco}
+                  {gap}·{gap}
+                  {list.length}
+                </h3>
+                <ul className="comp-list">
+                  {list
+                    .slice()
+                    .sort((a, b) => byName(a.name, b.name))
+                    .map((c) => (
+                      <li key={c.name}>
+                        <span className="comp-name">{c.name}</span>{" "}
+                        <span className="ver text-muted">
+                          {versionsText(c, several)}
+                        </span>
+                      </li>
+                    ))}
+                </ul>
+              </section>
+            ))}
+          </div>
+        </details>
+      )}
+    </>
+  );
+}
+
+// ScanNotes says which parts of an own image's contents are not read.
+function ScanNotes({ p }: { p: ProductRow }) {
+  const notes = scanNotes(p.scan);
+  if (notes.length === 0) return null;
+  return (
+    <ul className="scan-note" aria-label="Scan state">
+      {notes.map((n) => (
+        <li key={n}>{n}</li>
+      ))}
+    </ul>
+  );
+}
+
 function Loading() {
   return (
     <div className="panel">
@@ -288,6 +409,8 @@ export function ProductPage({ id }: { id: string }) {
 
   const running = data?.product.running ?? [];
   const against = running.map((r) => r.version).join(", ");
+  const own = data?.product.origin === "image";
+  const partial = data ? scanIncomplete(data.product) : false;
   return (
     <>
       <div className="crumb">
@@ -295,6 +418,7 @@ export function ProductPage({ id }: { id: string }) {
       </div>
       {error && <ErrorNote error={error} onRetry={reload} stale={!!data} />}
       {data ? <Header d={data} /> : <h1 className="title">{id}</h1>}
+      {data && <ScanNotes p={data.product} />}
 
       <h2 className="h2">
         Running <small>your versions against the releases</small>
@@ -305,7 +429,7 @@ export function ProductPage({ id }: { id: string }) {
         <Loading />
       )}
 
-      {data?.product.baselined && (
+      {data?.product.baselined && !own && (
         <VersionsTable
           product={data.product}
           rows={data.versions}
@@ -314,12 +438,33 @@ export function ProductPage({ id }: { id: string }) {
         />
       )}
 
-      <h2 className="h2">
-        Release lines <small>newest first</small>
-      </h2>
-      {data ? <LinesTable lines={data.lines} running={running} /> : <Loading />}
+      {!own && (
+        <>
+          <h2 className="h2">
+            Release lines <small>newest first</small>
+          </h2>
+          {data ? (
+            <LinesTable lines={data.lines} running={running} />
+          ) : (
+            <Loading />
+          )}
+        </>
+      )}
 
-      {data && data.components.length > 1 && (
+      {data && own && (
+        <>
+          <h2 className="h2">
+            Components <small>read from the image, with findings first</small>
+          </h2>
+          <ImageComponents
+            components={data.components}
+            running={running}
+            partial={partial}
+          />
+        </>
+      )}
+
+      {data && !own && data.components.length > 1 && (
         <>
           <h2 className="h2">
             Components{" "}
@@ -341,7 +486,11 @@ export function ProductPage({ id }: { id: string }) {
         findings={data?.findings}
         showProduct={false}
         skeletonRows={3}
-        empty="Nothing open against your versions."
+        empty={
+          partial
+            ? "Nothing open in the contents read so far."
+            : "Nothing open against your versions."
+        }
       />
 
       <h2 className="h2">
