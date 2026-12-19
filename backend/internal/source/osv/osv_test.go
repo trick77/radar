@@ -457,7 +457,7 @@ func TestQueryBatchPaging(t *testing.T) {
 }
 
 func TestQueryBatchPagingBounded(t *testing.T) {
-	srv, reqs := batchServer(t, func(req batchRequest) any {
+	srv, reqs := batchServer(t, func(_ batchRequest) any {
 		return map[string]any{"results": []resultJSON{{NextPageToken: "again"}}}
 	})
 	c := Client{HTTP: source.NewClient(srv.Client()), BaseURL: srv.URL}

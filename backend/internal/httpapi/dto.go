@@ -819,7 +819,7 @@ func (r *reader) productFacts(p store.Product) (*productFacts, error) {
 		return pf, nil
 	}
 	pf := &productFacts{scheme: patch.Scheme(p.Kind), published: map[string]time.Time{}}
-	pf.fix = patch.Product{Scheme: pf.scheme}
+	pf.fix = patch.ForProduct(p)
 	var err error
 	if pf.comps, err = r.st.Components(r.ctx, p.ID); err != nil {
 		return nil, err

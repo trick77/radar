@@ -36,6 +36,13 @@ func (v Verdict) String() string {
 // Fixed bound of ver's own release line is at or below ver. A range with a lower bound always holds what it
 // contains: "introduced 0, fixed 2.4.1" plus "introduced 2.4.5, fixed 2.4.7" affects 2.4.6.
 func Match(a Advisory, pkg PackageRef, ver string) (v Verdict, fixed string) {
+	scheme, _ := vercmp.ForEcosystem(pkg.Ecosystem) // "" for an unknown ecosystem: MatchScheme says unknown
+	return MatchScheme(a, pkg, ver, scheme)
+}
+
+// MatchScheme is Match with the version scheme given instead of taken from pkg's ecosystem (a package bundled in
+// an own image: vercmp.ForBundled). scheme "" judges every version unknown.
+func MatchScheme(a Advisory, pkg PackageRef, ver string, scheme vercmp.Scheme) (v Verdict, fixed string) {
 	var entries []Affected
 	for _, e := range a.Affected {
 		if e.Package == pkg {
@@ -45,8 +52,7 @@ func Match(a Advisory, pkg PackageRef, ver string) (v Verdict, fixed string) {
 	if len(entries) == 0 {
 		return NotAffected, ""
 	}
-	scheme, ok := vercmp.ForEcosystem(pkg.Ecosystem)
-	if !ok || !vercmp.Valid(scheme, ver) {
+	if scheme == "" || !vercmp.Valid(scheme, ver) {
 		return AffectedUnknown, ""
 	}
 	line, _ := vercmp.Line(scheme, ver) // ver is valid

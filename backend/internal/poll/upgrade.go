@@ -31,7 +31,8 @@ const (
 // both sorted.
 type check struct{ affected, unknown []string }
 
-// checkVersion judges ver of a component with packages pkgs against every record of idx.
+// checkVersion judges ver of a component with packages pkgs against every record of idx; never run for a bundled
+// component (no release to check).
 func checkVersion(idx recordIndex, pkgs []source.PackageRef, ver string) check {
 	var c check
 	for id, vd := range judgeComponent(idx, pkgs, ver) {
@@ -65,12 +66,13 @@ func (c *checker) version(t Target, ver string) check {
 	return r
 }
 
-// schemeOf is the version scheme of a target's packages; ok is false without a package of a known ecosystem.
+// schemeOf is the version scheme of a target's packages (pkgScheme); ok is false without a package of a known
+// ecosystem.
 func schemeOf(t Target) (vercmp.Scheme, bool) {
 	if len(t.Packages) == 0 {
 		return "", false
 	}
-	return vercmp.ForEcosystem(t.Packages[0].Ecosystem)
+	return pkgScheme(t.Packages[0].Ecosystem, isBundled(t))
 }
 
 // lineGroup is one release line of a sorted version list: its versions, ascending.

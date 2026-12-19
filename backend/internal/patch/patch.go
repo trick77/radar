@@ -41,6 +41,10 @@ func ActionRank(action string) int {
 
 // Scheme is the version scheme of a product kind's releases.
 func Scheme(kind string) vercmp.Scheme {
+	if kind == store.KindImage {
+		// An own image's versions are its release tags, semver.
+		return vercmp.Semver
+	}
 	switch watch.Kind(kind) {
 	case watch.KindPyPI:
 		return vercmp.PEP440
@@ -76,6 +80,9 @@ func Stable(sc vercmp.Scheme, rels []store.Release) []string {
 // Product is what patchability needs of a product: its self component and that component's stable releases.
 type Product struct {
 	Scheme vercmp.Scheme
+	// Bundled marks an own image (kind image): every component is a package bundled in it, without a release list;
+	// a finding is patchable when its fixed version is known, and that version is its release.
+	Bundled bool
 	// Self is the self component's name, "" without one.
 	Self string
 	// Stable is Stable of the self component's releases.
@@ -142,8 +149,16 @@ func (p Product) Reason(f store.Finding) string {
 	return ReasonUnknown
 }
 
+// ForProduct is the Product of p before its self component is read: its scheme, and Bundled for an own image.
+func ForProduct(p store.Product) Product {
+	return Product{Scheme: Scheme(p.Kind), Bundled: p.Kind == store.KindImage}
+}
+
 // Load reads a product's self component and its releases.
 func Load(ctx context.Context, st *store.Store, p store.Product) (Product, error) {
+	if p.Kind == store.KindImage {
+		return ForProduct(p), nil
+	}
 	sc := Scheme(p.Kind)
 	comps, err := st.Components(ctx, p.ID)
 	if err != nil {
@@ -165,7 +180,12 @@ func Load(ctx context.Context, st *store.Store, p store.Product) (Product, error
 // Patchable reports whether f can be patched. A finding of another component than the self one (a managed library,
 // whose fixed version is a component version, not a product release) or of a product whose self releases are not
 // known at all is patchable, as nothing tells otherwise. A self finding is patchable when Release finds a version.
+// A finding of an own image (Bundled) is patchable when its fixed version is known: the judge stores one only above
+// the component's version.
 func (p Product) Patchable(f store.Finding) bool {
+	if p.Bundled {
+		return f.FixedIn != ""
+	}
 	if p.Self == "" || f.Component != p.Self || !p.known {
 		return true
 	}
@@ -184,8 +204,11 @@ func (p Product) FixedBelow(f store.Finding) bool {
 // parse, and when it cannot be decided (f is not of the self component, no self release is stored). Also "" when the
 // fix shipped on an older line only (FixedBelow): a newer release is no evidence of a fix, and neither is f's clean
 // version (its check ignores f's own vuln). Once upstream fixes the running line, the advisory's fixed version moves
-// above the running one and the search below applies.
+// above the running one and the search below applies. Of an own image (Bundled) it is f's fixed version.
 func (p Product) Release(f store.Finding) string {
+	if p.Bundled {
+		return f.FixedIn
+	}
 	if p.Self == "" || f.Component != p.Self || !p.known {
 		return ""
 	}

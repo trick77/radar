@@ -95,6 +95,11 @@ type Poller struct {
 	// Run's fast → slow → daily runs the sequence again.
 	seq, slowAt, dailyAt int64
 	ingestAt             map[string]int64
+	// imageOK records per own-image product whether every reported digest with a version has both parts of its
+	// content scan in a state and the latest bundled-advisory batch succeeded (ownimage.go); in memory like the rest.
+	imageOK map[string]bool
+	// bundledOK is whether the latest bundled-advisory batch succeeded.
+	bundledOK bool
 	// kick wakes Run for a kicked pass; one slot, so kicks coalesce. kickFull, under kickMu, asks for all three
 	// passes and stays set until a kicked pass serves it.
 	kick     chan struct{}
@@ -123,7 +128,7 @@ func New(o Options) *Poller {
 		o.KickFloor = DefaultKickFloor
 	}
 	return &Poller{o: o, fastOK: map[string]bool{}, slowOK: map[string]bool{}, ingestAt: map[string]int64{},
-		kick: make(chan struct{}, 1)}
+		imageOK: map[string]bool{}, kick: make(chan struct{}, 1)}
 }
 
 // Kick asks for an early pass because a running version changed outside a pass: a fast pass, or all three when
@@ -316,11 +321,15 @@ func (ps *pass) finish(ctx context.Context) error {
 	return nil
 }
 
-// PassFast fetches the fast advisory sources and the releases of every product (and the Boot BOMs), then judges.
+// PassFast scans the own images not read yet and fetches their bundled advisories, fetches the fast advisory
+// sources and the releases of every product (and the Boot BOMs), then judges.
 func (p *Poller) PassFast(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	ps := p.begin()
+	if err := p.ownImages(ctx, ps, false); err != nil {
+		return err
+	}
 	prods, err := p.o.Store.Products(ctx)
 	if err != nil {
 		return err
@@ -351,12 +360,15 @@ func (p *Poller) PassFast(ctx context.Context) error {
 	return ps.finish(ctx)
 }
 
-// PassSlow fetches NVD, then refreshes KEV and nuclei (after NVD, so the vulns NVD brought in get their flags in the
-// same pass), then judges.
+// PassSlow retries the own-image scans that failed, fetches NVD, then refreshes KEV and nuclei (after NVD, so the
+// vulns NVD brought in get their flags in the same pass), then judges.
 func (p *Poller) PassSlow(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	ps := p.begin()
+	if err := p.ownImages(ctx, ps, true); err != nil {
+		return err
+	}
 	if err := p.ingestNVD(ctx, ps); err != nil {
 		return err
 	}

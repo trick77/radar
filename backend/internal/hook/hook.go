@@ -99,7 +99,7 @@ func (d *Deliverer) Run(ctx context.Context) error {
 	attempted, failed := 0, 0
 	lastErr := ""
 	for _, h := range pending {
-		if ctx.Err() != nil {
+		if cancelled(ctx) {
 			return nil
 		}
 		if now.Sub(h.CreatedAt) >= MaxAge {
@@ -112,7 +112,7 @@ func (d *Deliverer) Run(ctx context.Context) error {
 			continue
 		}
 		transport, postErr := d.post(ctx, h)
-		if postErr != nil && ctx.Err() != nil {
+		if cutShort(ctx, postErr) {
 			return nil
 		}
 		attempted++
@@ -154,6 +154,12 @@ func (d *Deliverer) Run(ctx context.Context) error {
 	return st.SourceOK(ctx, Source, now, "")
 }
 
+// cancelled reports whether ctx has ended: Run then stops without an error, the next pass picks up the rest.
+func cancelled(ctx context.Context) bool { return ctx.Err() != nil }
+
+// cutShort reports whether a delivery failed because ctx ended: it is no failed attempt, so it is not counted.
+func cutShort(ctx context.Context, postErr error) bool { return postErr != nil && cancelled(ctx) }
+
 // post sends one delivery; nil on a 2xx. transport reports a failure below HTTP (endpoint down, timeout). The error
 // text is one line and carries neither the token nor the URL's query.
 func (d *Deliverer) post(ctx context.Context, h store.HookDelivery) (transport bool, err error) {
@@ -171,7 +177,7 @@ func (d *Deliverer) post(ctx context.Context, h store.HookDelivery) (transport b
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
-		return true, fmt.Errorf("POST %s: %v", redact(d.o.URL), err)
+		return true, fmt.Errorf("POST %s: %w", redact(d.o.URL), err)
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxDrain))
 	_ = resp.Body.Close()

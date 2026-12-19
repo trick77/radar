@@ -3,10 +3,12 @@ package poll
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +17,8 @@ import (
 
 	"github.com/trick77/ship/kit/logging"
 
+	"github.com/trick77/radar/internal/registry"
+	"github.com/trick77/radar/internal/sbom"
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/source/bom"
 	"github.com/trick77/radar/internal/source/ghsa"
@@ -22,6 +26,7 @@ import (
 	"github.com/trick77/radar/internal/source/openjdk"
 	"github.com/trick77/radar/internal/source/osv"
 	"github.com/trick77/radar/internal/source/release"
+	"github.com/trick77/radar/internal/source/repofile"
 	"github.com/trick77/radar/internal/source/signal"
 	"github.com/trick77/radar/internal/source/wpvuln"
 	"github.com/trick77/radar/internal/store"
@@ -66,6 +71,44 @@ type Sources interface {
 	// ImageVersions lists the stable versions, under sc, the product's image repository (watchlist registry) has a
 	// tag for. configured is false when the product names none; a missing repository is an error.
 	ImageVersions(ctx context.Context, p store.Product, sc vercmp.Scheme) (versions []string, configured bool, err error)
+	// InspectImage reads an own image's config labels and SBOM packages for one digest (arch an OCI name, ""
+	// amd64). The error is a hard failure: the config was not read, the labels are unknown. A repository the
+	// operator's own_images do not cover is refused with ErrNotOwnImage.
+	InspectImage(ctx context.Context, repository, digest, arch string) (ImageContent, error)
+	// NPMPackages lists the npm production packages of package-lock.json in ship.yaml's ui.dir of repo
+	// ("owner/name") at revision; hasUI is false when ship.yaml has no ui section.
+	NPMPackages(ctx context.Context, repo, revision string) (pkgs []repofile.Package, hasUI bool, err error)
+	// BundledAdvisories asks OSV in one batch which advisories affect each query and returns the records to upsert:
+	// those of ids have does not know, whose modified time changed, or whose stored record does not cover a queried
+	// package yet; one advisory per id, with the Affected entries of every queried package it hits. Advisories got
+	// before a failure come with the error.
+	BundledAdvisories(ctx context.Context, qs []osv.Query, have map[string]KnownRecord) ([]source.Advisory, error)
+}
+
+// ErrNotOwnImage refuses an image repository the operator's own_images do not cover: its registry host comes from
+// an agent report, so it is never asked.
+var ErrNotOwnImage = errors.New("not an own image")
+
+// ImageContent is what InspectImage read of one own image.
+type ImageContent struct {
+	// Labels are the image config's labels; nil when none.
+	Labels map[string]string
+	// HasSBOM is false when the image carries no SBOM attestation; SBOMErr is set when it carries one that could
+	// not be read or parsed. Packages is the SBOM's packages when HasSBOM and SBOMErr is nil.
+	HasSBOM  bool
+	SBOMErr  error
+	Packages []sbom.Package
+}
+
+// KnownRecord is what the store holds of one OSV record: its modified time and the packages its affected list names.
+type KnownRecord struct {
+	Modified time.Time
+	Packages map[source.PackageRef]bool
+}
+
+// ImageInspector reads an own image's labels and SBOM attestation; *registry.Client is one.
+type ImageInspector interface {
+	Inspect(ctx context.Context, repository, digest, arch string) (registry.Image, error)
 }
 
 // Target is one component with its package names.
@@ -121,6 +164,11 @@ type SourceConfig struct {
 	// Registries maps a product id to the image repository its watchlist names (registry): only a release with a
 	// tag there counts as stable.
 	Registries map[string]string
+
+	// Inspector reads own images' configs and SBOMs; nil = no own image is inspected.
+	Inspector ImageInspector
+	// OwnImage is the watchlist's own_images matcher: a repository it rejects is never inspected; nil rejects all.
+	OwnImage func(repository string) bool
 }
 
 // ImageLister lists the versions an image repository has a tag for, newest first; found is false for a missing
@@ -238,6 +286,21 @@ type realSources struct {
 	// images and imageRepo are SourceConfig.Registry and Registries.
 	images    ImageLister
 	imageRepo map[string]string
+	// inspector, ownImage and repoFiles serve the own images: SourceConfig.Inspector and OwnImage, and the GitHub
+	// contents reader.
+	inspector ImageInspector
+	ownImage  func(string) bool
+	repoFiles repofile.Client
+	// absent remembers the (OSV id, modified, package) whose fetched record had no entry for the package: asking
+	// again would fetch it every pass.
+	absent map[absentKey]bool
+}
+
+// absentKey is one (OSV id, modified, package) without an affected entry.
+type absentKey struct {
+	id       string
+	modified int64
+	pkg      source.PackageRef
 }
 
 // NewSources builds the real Sources over c (nil = source.NewClient(nil)).
@@ -283,7 +346,179 @@ func NewSources(c *source.Client, cfg SourceConfig) Sources {
 		badPages:  map[string]bool{},
 		images:    cfg.Registry,
 		imageRepo: maps.Clone(cfg.Registries),
+		inspector: cfg.Inspector,
+		ownImage:  cfg.OwnImage,
+		repoFiles: repofile.Client{HTTP: c, BaseURL: cfg.GitHubURL, Token: cfg.GitHubToken},
+		absent:    map[absentKey]bool{},
 	}
+}
+
+// InspectImage implements Sources.
+func (s *realSources) InspectImage(ctx context.Context, repository, digest, arch string) (ImageContent, error) {
+	if s.ownImage == nil || !s.ownImage(repository) {
+		return ImageContent{}, fmt.Errorf("registry: %s: %w", repository, ErrNotOwnImage)
+	}
+	if s.inspector == nil {
+		return ImageContent{}, errors.New("registry: no client configured")
+	}
+	img, err := s.inspector.Inspect(ctx, repository, digest, arch)
+	if err != nil {
+		return ImageContent{}, s.scrub(err)
+	}
+	out := ImageContent{Labels: img.Labels}
+	switch {
+	case img.SBOMErr != nil:
+		out.HasSBOM, out.SBOMErr = true, s.scrub(img.SBOMErr)
+	case img.SBOM == nil:
+	default:
+		out.HasSBOM = true
+		out.Packages, out.SBOMErr = sbom.Parse(img.SBOM)
+	}
+	return out, nil
+}
+
+// NPMPackages implements Sources.
+func (s *realSources) NPMPackages(ctx context.Context, repo, revision string) ([]repofile.Package, bool, error) {
+	ship, err := s.repoFiles.File(ctx, repo, "ship.yaml", revision)
+	if err != nil {
+		return nil, false, s.scrub(err)
+	}
+	dir, ok, err := repofile.UIDir(ship)
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	lock, err := s.repoFiles.File(ctx, repo, path.Join(dir, "package-lock.json"), revision)
+	if err != nil {
+		return nil, false, s.scrub(err)
+	}
+	pkgs, err := repofile.LockPackages(lock)
+	if err != nil {
+		return nil, false, err
+	}
+	return pkgs, true, nil
+}
+
+// BundledAdvisories implements Sources.
+func (s *realSources) BundledAdvisories(ctx context.Context, qs []osv.Query,
+	have map[string]KnownRecord) ([]source.Advisory, error) {
+	if len(qs) == 0 {
+		return nil, nil
+	}
+	res, err := s.osv.QueryBatch(ctx, qs)
+	if err != nil {
+		return nil, s.scrub(err)
+	}
+	ids, hits := groupHits(qs, res)
+	var out []source.Advisory
+	for _, id := range ids {
+		h := hits[id]
+		s.mu.Lock()
+		need := needDetails(id, h, have, s.absent)
+		s.mu.Unlock()
+		if !need {
+			continue
+		}
+		raw, err := s.osv.Vuln(ctx, id)
+		if err != nil {
+			return out, s.scrub(err)
+		}
+		a, ok, err := mergeConverted(raw, h.pkgs)
+		if err != nil {
+			return out, err
+		}
+		if !ok {
+			s.mu.Lock()
+			for _, pkg := range h.pkgs {
+				s.absent[absentKey{id, h.modified.Unix(), pkg}] = true
+			}
+			s.mu.Unlock()
+			continue
+		}
+		s.mu.Lock()
+		for _, pkg := range h.pkgs {
+			if !slices.ContainsFunc(a.Affected, func(e source.Affected) bool { return e.Package == pkg }) {
+				s.absent[absentKey{id, h.modified.Unix(), pkg}] = true
+			}
+		}
+		s.mu.Unlock()
+		out = append(out, a)
+	}
+	return out, nil
+}
+
+// bundledHit is one OSV id of a batch answer: its modified time and the queried packages it hits, in query order.
+type bundledHit struct {
+	modified time.Time
+	pkgs     []source.PackageRef
+}
+
+// groupHits groups a batch answer by id: ids in first-seen order, each with the distinct packages it hit.
+func groupHits(qs []osv.Query, res [][]osv.Hit) (ids []string, hits map[string]*bundledHit) {
+	hits = map[string]*bundledHit{}
+	for i, hs := range res {
+		if i >= len(qs) {
+			break
+		}
+		for _, h := range hs {
+			b, ok := hits[h.ID]
+			if !ok {
+				b = &bundledHit{modified: h.Modified}
+				hits[h.ID] = b
+				ids = append(ids, h.ID)
+			}
+			if h.Modified.After(b.modified) {
+				b.modified = h.Modified
+			}
+			if !slices.Contains(b.pkgs, qs[i].Package) {
+				b.pkgs = append(b.pkgs, qs[i].Package)
+			}
+		}
+	}
+	return ids, hits
+}
+
+// needDetails reports whether the record of id must be fetched: the store does not hold it, the batch names a later
+// modified time (compared in seconds, as stored), or its stored affected list misses a package the batch hit and
+// the record was not seen without that package at this modified time (absent).
+func needDetails(id string, h *bundledHit, have map[string]KnownRecord, absent map[absentKey]bool) bool {
+	k, ok := have[id]
+	if ok && h.modified.Unix() > k.Modified.Unix() {
+		return true
+	}
+	for _, pkg := range h.pkgs {
+		if !k.Packages[pkg] && !absent[absentKey{id, h.modified.Unix(), pkg}] {
+			return true
+		}
+	}
+	return false
+}
+
+// mergeConverted is osv.Convert of raw for each of pkgs merged into one advisory carrying the Affected entries of
+// all of them, Complete for every one of pkgs (their stored entries are replaced); ok is false when the record
+// names none of them.
+func mergeConverted(raw json.RawMessage, pkgs []source.PackageRef) (source.Advisory, bool, error) {
+	var (
+		out   source.Advisory
+		found bool
+	)
+	for _, pkg := range pkgs {
+		a, ok, err := osv.Convert(raw, pkg)
+		if err != nil {
+			return source.Advisory{}, false, err
+		}
+		if !ok {
+			continue
+		}
+		if !found {
+			out, found = a, true
+			continue
+		}
+		out.Affected = append(out.Affected, a.Affected...)
+	}
+	if found {
+		out.Complete = slices.Clone(pkgs)
+	}
+	return out, found, nil
 }
 
 // scrub keeps credentials out of an error's text; the adapters already drop query strings, this is the backstop.
