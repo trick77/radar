@@ -21,6 +21,10 @@ const (
 	Dotted Scheme = "dotted"
 	// JDK is the OpenJDK scheme: up to five numeric fields, "+build" and "-suffix" ignored.
 	JDK Scheme = "jdk"
+	// Semver is SemVer 2.0 as Go modules (pseudo-versions included) and npm use it; "1.22" reads as 1.22.0.
+	Semver Scheme = "semver"
+	// Dpkg is the Debian package scheme, [epoch:]upstream[-revision].
+	Dpkg Scheme = "dpkg"
 )
 
 // ErrInvalid is wrapped by every error about a version that does not parse under its scheme.
@@ -45,6 +49,19 @@ func ForEcosystem(ecosystem string) (s Scheme, ok bool) {
 	return s, ok
 }
 
+// ForBundled maps the OSV ecosystem of a package bundled in one of our own images to its scheme: Go and npm to
+// Semver, Debian and Debian:<release> to Dpkg; ok is false for anything else.
+func ForBundled(ecosystem string) (s Scheme, ok bool) {
+	e := strings.ToLower(ecosystem)
+	switch {
+	case e == "go", e == "npm":
+		return Semver, true
+	case e == "debian", strings.HasPrefix(e, "debian:"):
+		return Dpkg, true
+	}
+	return "", false
+}
+
 // parsed is a version parsed under one scheme; cmp is only called with a value of the same scheme.
 type parsed interface {
 	cmp(other parsed) int
@@ -66,6 +83,10 @@ func parse(s Scheme, v string) (parsed, error) {
 		p, ok = parseDotted(v)
 	case JDK:
 		p, ok = parseJDK(v)
+	case Semver:
+		p, ok = parseSemver(v)
+	case Dpkg:
+		p, ok = parseDpkg(v)
 	default:
 		return nil, fmt.Errorf("vercmp: unknown scheme %q", s)
 	}
@@ -102,7 +123,8 @@ func Prerelease(s Scheme, v string) bool {
 }
 
 // Line is the release line a version belongs to: "3.4" for Spring Boot 3.4.0, "8.3" for PHP 8.3.30, "25" for JDK
-// 25.0.5.1, "1.98" for litellm 1.98.4. It is major.minor for every scheme except JDK, where it is the major alone.
+// 25.0.5.1, "1.98" for litellm 1.98.4. It is major.minor for every scheme except JDK, where it is the major alone,
+// and Dpkg, where it is the leading digits of the first two upstream fields (best effort).
 func Line(s Scheme, v string) (string, error) {
 	p, err := parse(s, v)
 	if err != nil {

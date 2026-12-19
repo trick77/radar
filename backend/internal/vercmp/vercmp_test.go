@@ -247,3 +247,16 @@ func TestGoModuleVersions(t *testing.T) {
 		}
 	}
 }
+
+func TestForBundled(t *testing.T) {
+	for name, want := range map[string]Scheme{"Go": Semver, "npm": Semver, "NPM": Semver, "Debian": Dpkg, "Debian:12": Dpkg, "debian:13": Dpkg} {
+		if got, ok := ForBundled(name); got != want || !ok {
+			t.Errorf("ForBundled(%q) = %q, %v; want %q", name, got, ok, want)
+		}
+	}
+	for _, name := range []string{"", "PyPI", "Debianx", "Alpine:v3.20"} {
+		if got, ok := ForBundled(name); ok {
+			t.Errorf("ForBundled(%q) = %q, true", name, got)
+		}
+	}
+}
