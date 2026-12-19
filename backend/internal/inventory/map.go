@@ -93,12 +93,15 @@ type product struct {
 	versionEnv string
 }
 
-// Mapper assigns observations to the products of one watchlist.
-type Mapper struct{ products []product }
+// Mapper assigns observations to the products of one watchlist and to the image products of its own_images.
+type Mapper struct {
+	products []product
+	own      watch.Watchlist // only OwnImages set
+}
 
-// NewMapper prepares wl's image patterns and self packages.
+// NewMapper prepares wl's image patterns, self packages and own_images.
 func NewMapper(wl watch.Watchlist) *Mapper {
-	m := &Mapper{}
+	m := &Mapper{own: watch.Watchlist{OwnImages: wl.OwnImages}}
 	for _, p := range wl.Products {
 		mp := product{id: p.ID, kind: p.Kind, self: store.SelfPackages(p), majors: p.ImageMajors(), versionEnv: p.VersionEnv}
 		for _, pat := range p.Images {
@@ -126,22 +129,107 @@ func (m *Mapper) Image(image string, repoDigests []string, label string, env map
 
 // ImageDigest is Image that also tells which repo digest gave a bare image id its product: its index, -1 when the
 // image has a normal reference or nothing matched. A bare id tries every parsable repo digest in order, as the
-// first may name a mirror or cache no pattern lists.
+// first may name a mirror or cache no pattern lists. An image no watchlist product matches goes to its own image
+// product (OwnProduct) when own_images covers its repository; a bare id only after no repo digest matched a watchlist
+// product.
 func (m *Mapper) ImageDigest(image string, repoDigests []string, label string, env map[string]string) (Assignment, int) {
 	if ref, ok := ParseRef(image); ok {
-		return m.assign(ref, label, env), -1
+		if a := m.assign(ref, label, env); a.ProductID != "" {
+			return a, -1
+		}
+		return m.ownAssign(ref, label), -1
 	}
+	refs := make([]*Ref, len(repoDigests))
 	for i, d := range repoDigests {
 		ref, ok := ParseRef(d)
 		if !ok {
 			continue
 		}
 		ref.Tag = ""
+		refs[i] = &ref
 		if a := m.assign(ref, label, env); a.ProductID != "" {
 			return a, i
 		}
 	}
+	for i, ref := range refs {
+		if ref == nil {
+			continue
+		}
+		if a := m.ownAssign(*ref, label); a.ProductID != "" {
+			return a, i
+		}
+	}
 	return Assignment{}, -1
+}
+
+// ownAssign is ref's image product when no watchlist product's pattern matches ref and own_images covers it, with
+// its version from the label, else the tag (semver, three release fields at least); zero otherwise. The label comes
+// first: our images carry the release version there, while a tag may float.
+func (m *Mapper) ownAssign(ref Ref, label string) Assignment {
+	repo := ref.Repository()
+	if !m.ownRepository(repo) {
+		return Assignment{}
+	}
+	a := Assignment{ProductID: OwnProduct(repo).ID}
+	if v := versionFrom(vercmp.Semver, label); v != "" {
+		a.Version, a.Source = v, SourceLabel
+	} else if v := versionFrom(vercmp.Semver, ref.Tag); v != "" {
+		a.Version, a.Source = v, SourceTag
+	}
+	return a
+}
+
+// ownRepository reports whether repository (registry/path) becomes an image product: own_images covers it and no
+// watchlist product's pattern matches it (a watchlist product always wins).
+func (m *Mapper) ownRepository(repository string) bool {
+	if !m.own.OwnImage(repository) {
+		return false
+	}
+	segs := strings.Split(repository, "/")
+	for _, p := range m.products {
+		if p.matches(segs) {
+			return false
+		}
+	}
+	return true
+}
+
+// ownOf is the image product a (ImageDigest's assignment of an image from repository) points to; false when a is a
+// watchlist product's or none. The id may be taken (by a watchlist product or an image product of another image):
+// the Service finds out when it creates the row, and then drops the assignment.
+func (m *Mapper) ownOf(repository string, a Assignment) (store.ImageProduct, bool) {
+	if a.ProductID == "" || !m.ownRepository(repository) {
+		return store.ImageProduct{}, false
+	}
+	p := OwnProduct(repository)
+	return p, p.ID == a.ProductID
+}
+
+// imageProduct reports whether productID is one of an image product: not a watchlist product's, while own_images is
+// set. Stateless on purpose, so it holds across restarts; a stored image points to such an id only while the product
+// row exists (host_image.product_id is ON DELETE SET NULL, and Remap drops uncovered ones).
+func (m *Mapper) imageProduct(productID string) bool {
+	if productID == "" || len(m.own.OwnImages) == 0 {
+		return false
+	}
+	_, found := m.product(productID)
+	return !found
+}
+
+// ownIDInvalid is what OwnProduct turns into "-" in an id.
+var ownIDInvalid = regexp.MustCompile(`[^a-z0-9-]`)
+
+// OwnProduct is the image product of an own image's repository (registry/path, lowercase): id = the path without
+// the registry host, "/" and any character outside [a-z0-9-] turned into "-" ("ghcr.io/trick77/radar-agent" →
+// "trick77-radar-agent"), name = the path's last segment, image = the repository.
+func OwnProduct(repository string) store.ImageProduct {
+	_, p, _ := strings.Cut(repository, "/")
+	name := p
+	if i := strings.LastIndex(p, "/"); i >= 0 {
+		name = p[i+1:]
+	}
+	return store.ImageProduct{ID: ownIDInvalid.ReplaceAllString(strings.ToLower(p), "-"), Name: name,
+		Image: repository}
 }
 
 // Also is the image's secondary assignments: every product other than the primary one (ImageDigest) whose pattern
@@ -311,9 +399,12 @@ func (m *Mapper) product(id string) (product, bool) {
 
 // TagRule is the rule an image tag of productID is read with (as for a tag on the image itself) and the order of that
 // product's versions: valid gives a tag's normalised version, less reports whether version a is older than b. ok is
-// false for an unknown product or one without a version scheme.
+// false for an unknown product or one without a version scheme. An image product's tags are read as semver.
 func (m *Mapper) TagRule(productID string) (valid func(tag string) (string, bool), less func(a, b string) bool, ok bool) {
 	p, found := m.product(productID)
+	if !found && m.imageProduct(productID) {
+		p, found = product{id: productID, scheme: vercmp.Semver, hasSch: true}, true
+	}
 	if !found || !p.hasSch {
 		return nil, nil, false
 	}

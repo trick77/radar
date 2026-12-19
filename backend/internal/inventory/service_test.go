@@ -3,6 +3,7 @@ package inventory
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -507,5 +508,173 @@ func TestRemap_secondaryFollowsWatchlist(t *testing.T) {
 	}
 	if len(e.kicks) != 1 || e.kicks[0] {
 		t.Errorf("kicks = %v, want one fast kick for the version that went", e.kicks)
+	}
+}
+
+var ownWatchlist = watch.Watchlist{Products: testWatchlist.Products, OwnImages: []string{"ghcr.io/trick77/*"}}
+
+// product is the stored product id; false when there is none.
+func (e *svcEnv) product(t *testing.T, id string) (store.Product, bool) {
+	t.Helper()
+	ps, err := e.st.Products(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range ps {
+		if p.ID == id {
+			return p, true
+		}
+	}
+	return store.Product{}, false
+}
+
+func (e *svcEnv) productCount(t *testing.T) int {
+	t.Helper()
+	ps, err := e.st.Products(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(ps)
+}
+
+func TestIngest_ownImageBecomesProduct(t *testing.T) {
+	e := newSvcEnv(t, ownWatchlist)
+	h := e.host(t, "web1")
+	before := e.productCount(t)
+	e.ingest(t, h, report([]agentwire.Container{ctr("radar", "ghcr.io/trick77/radar:1.4.2")}, nil))
+
+	p, ok := e.product(t, "trick77-radar")
+	if !ok || p.Kind != store.KindImage || p.Origin != store.OriginImage || p.Image != "ghcr.io/trick77/radar" ||
+		p.Name != "radar" {
+		t.Fatalf("product = %+v, %v", p, ok)
+	}
+	if ims := e.images(t); len(ims) != 1 || ims[0].ProductID != "trick77-radar" || ims[0].Version != "1.4.2" ||
+		ims[0].VersionSource != SourceTag {
+		t.Errorf("images = %+v", ims)
+	}
+	if rvs := e.running(t, "trick77-radar"); len(rvs) != 1 || rvs[0].Version != "1.4.2" ||
+		rvs[0].Source != store.SourceAgent {
+		t.Errorf("running = %+v", rvs)
+	}
+	if len(e.kicks) != 1 || !e.kicks[0] {
+		t.Errorf("kicks = %v, want one full kick", e.kicks)
+	}
+
+	// The label wins over the tag; a second report creates nothing new.
+	c := ctr("radar", "ghcr.io/trick77/radar:1.4.2")
+	c.VersionLabel = "1.4.3"
+	e.ingest(t, h, report([]agentwire.Container{c}, nil))
+	if n := e.productCount(t); n != before+1 {
+		t.Errorf("products = %d, want %d", n, before+1)
+	}
+	if ims := e.images(t); len(ims) != 1 || ims[0].Version != "1.4.3" || ims[0].VersionSource != SourceLabel {
+		t.Errorf("images after the label = %+v", ims)
+	}
+}
+
+func TestIngest_ownImageListedByWatchlistProduct(t *testing.T) {
+	wl := watch.Watchlist{Products: []watch.Product{{ID: "litellm", Name: "LiteLLM", Kind: watch.KindPyPI,
+		Package: "litellm", Images: []string{"**/litellm"}}}, OwnImages: []string{"ghcr.io/trick77/*"}}
+	e := newSvcEnv(t, wl)
+	h := e.host(t, "web1")
+	e.ingest(t, h, report([]agentwire.Container{ctr("proxy", "ghcr.io/trick77/litellm:1.98.4")}, nil))
+	if ims := e.images(t); len(ims) != 1 || ims[0].ProductID != "litellm" || ims[0].Version != "1.98.4" {
+		t.Errorf("images = %+v", ims)
+	}
+	if _, ok := e.product(t, "trick77-litellm"); ok {
+		t.Error("an image product for a watchlist product's image")
+	}
+}
+
+func TestIngest_ownImageIDTaken(t *testing.T) {
+	wl := watch.Watchlist{Products: []watch.Product{{ID: "trick77-radar", Name: "Taken", Kind: watch.KindPyPI,
+		Package: "taken", Images: []string{"**/nothing"}}}, OwnImages: []string{"ghcr.io/trick77/*"}}
+	e := newSvcEnv(t, wl)
+	var buf strings.Builder
+	e.svc.o.Log = slog.New(slog.NewTextHandler(&buf, nil))
+	h := e.host(t, "web1")
+	e.ingest(t, h, report([]agentwire.Container{ctr("radar", "ghcr.io/trick77/radar:1.4.2"),
+		ctr("radar2", "ghcr.io/trick77/radar:1.4.2")}, nil))
+	for _, im := range e.images(t) {
+		if im.ProductID != "" || im.Version != "" {
+			t.Errorf("image = %+v, want unassigned", im)
+		}
+	}
+	if p, ok := e.product(t, "trick77-radar"); !ok || p.Origin != store.OriginFile || p.Name != "Taken" ||
+		p.Image != "" {
+		t.Errorf("product = %+v, %v", p, ok)
+	}
+	if n := strings.Count(buf.String(), "product id taken"); n != 1 {
+		t.Errorf("log lines = %d, want 1:\n%s", n, buf.String())
+	}
+}
+
+func TestIngest_notOwnImageUnassigned(t *testing.T) {
+	e := newSvcEnv(t, ownWatchlist)
+	h := e.host(t, "web1")
+	before := e.productCount(t)
+	e.ingest(t, h, report([]agentwire.Container{ctr("x", "ghcr.io/someone/radar:1.4.2")}, nil))
+	if ims := e.images(t); len(ims) != 1 || ims[0].ProductID != "" {
+		t.Errorf("images = %+v", ims)
+	}
+	if n := e.productCount(t); n != before {
+		t.Errorf("products = %d, want %d", n, before)
+	}
+}
+
+func TestRemap_ownImages(t *testing.T) {
+	// Stored before own_images was set: unassigned.
+	e := newSvcEnv(t, testWatchlist)
+	h := e.host(t, "web1")
+	e.ingest(t, h, report([]agentwire.Container{ctr("radar", "ghcr.io/trick77/radar:1.4.2")}, nil))
+	if ims := e.images(t); len(ims) != 1 || ims[0].ProductID != "" {
+		t.Fatalf("images = %+v", ims)
+	}
+
+	// own_images added: the remap creates the product and assigns the image.
+	e.svc = e.service(ownWatchlist)
+	e.kicks = nil
+	if err := e.svc.Remap(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := e.product(t, "trick77-radar"); !ok {
+		t.Fatal("no image product after remap")
+	}
+	if ims := e.images(t); len(ims) != 1 || ims[0].ProductID != "trick77-radar" || ims[0].Version != "1.4.2" {
+		t.Errorf("images after remap = %+v", ims)
+	}
+	if len(e.kicks) != 1 || !e.kicks[0] {
+		t.Errorf("kicks = %v, want one full kick", e.kicks)
+	}
+
+	// A restart with the same watchlist keeps product, version and assignment.
+	e.svc = e.service(ownWatchlist)
+	e.kicks = nil
+	if err := e.svc.Remap(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ims := e.images(t); len(ims) != 1 || ims[0].ProductID != "trick77-radar" || ims[0].Version != "1.4.2" {
+		t.Errorf("images after restart = %+v", ims)
+	}
+	if rvs := e.running(t, "trick77-radar"); len(rvs) != 1 || rvs[0].Version != "1.4.2" {
+		t.Errorf("running after restart = %+v", rvs)
+	}
+	if len(e.kicks) != 0 {
+		t.Errorf("kicks = %v after an unchanged remap", e.kicks)
+	}
+
+	// own_images removed: the product is deleted at start, the remap leaves the image unassigned.
+	if _, err := e.st.DeleteUncoveredImageProducts(ctx, testWatchlist.OwnImage); err != nil {
+		t.Fatal(err)
+	}
+	e.svc = e.service(testWatchlist)
+	if err := e.svc.Remap(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ims := e.images(t); len(ims) != 1 || ims[0].ProductID != "" {
+		t.Errorf("images after own_images went = %+v", ims)
+	}
+	if _, ok := e.product(t, "trick77-radar"); ok {
+		t.Error("image product still there")
 	}
 }
