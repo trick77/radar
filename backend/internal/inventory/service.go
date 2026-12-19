@@ -2,8 +2,10 @@ package inventory
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -263,8 +265,11 @@ func cut(s string, n int) string {
 // mapReport turns a report validate passed into the stored shape. Odd entries are skipped and over-long optional
 // fields cleared (both noted in CollectError), over-long host fields cut; a repeated container or package keeps its
 // first entry. stored holds the host's stored images by (socket, container): a container reported without version
-// variables keeps the stored ones while its image id is unchanged (see keptEnv).
-func (s *Service) mapReport(rep agentwire.Report, stored map[[2]string]store.HostImage) store.HostReport {
+// variables keeps the stored ones while its image id is unchanged (see keptEnv). own holds the image product of every
+// image assigned to one, by index in Images; ensureOwn makes sure their rows exist.
+func (s *Service) mapReport(rep agentwire.Report, stored map[[2]string]store.HostImage) (store.HostReport,
+	map[int]store.ImageProduct) {
+	var own map[int]store.ImageProduct
 	out := store.HostReport{
 		AgentVersion: cut(rep.AgentVersion, maxString), ReportedName: cut(rep.Host.Hostname, maxString),
 		OSID: cut(rep.Host.OSID, maxString), OSVersion: cut(rep.Host.OSVersion, maxString),
@@ -295,6 +300,14 @@ func (s *Service) mapReport(rep agentwire.Report, stored map[[2]string]store.Hos
 		// The stored digest is the one of the repo digest that gave the product (for an assigned image reference the
 		// one of its own repository, the digest its registry knows), else the first.
 		a, matched := s.o.Mapper.ImageDigest(c.Image, c.RepoDigests, c.VersionLabel, env)
+		if repo, ok := assignedRepository(c.Image, c.RepoDigests, matched); ok {
+			if p, ok := s.o.Mapper.ownOf(repo, a); ok {
+				if own == nil {
+					own = map[int]store.ImageProduct{}
+				}
+				own[len(out.Images)] = p
+			}
+		}
 		if ref, ok := ParseRef(c.Image); ok && a.ProductID != "" {
 			matched = ownDigest(c.RepoDigests, ref.Repository())
 		}
@@ -318,7 +331,57 @@ func (s *Service) mapReport(rep agentwire.Report, stored map[[2]string]store.Hos
 			Version: p.Version, ProductID: s.packageProduct(p.Ecosystem, p.Name, p.Version)})
 	}
 	out.CollectError = collectError(rep.Errors, sk)
-	return out
+	return out, own
+}
+
+// assignedRepository is the repository that gave an image its product: its reference's, for a bare image id that
+// of the repo digest at matched (ImageDigest); false when there is none.
+func assignedRepository(image string, repoDigests []string, matched int) (string, bool) {
+	if repo, ok := imageRepository(image); ok {
+		return repo, true
+	}
+	if matched < 0 || matched >= len(repoDigests) {
+		return "", false
+	}
+	return imageRepository(repoDigests[matched])
+}
+
+// ensureOwn makes sure p's product row exists, once per id in done (which records the outcome); false when the id is
+// taken by a watchlist product or by an image product of another image, which leaves the image unassigned.
+func (s *Service) ensureOwn(ctx context.Context, done map[string]bool, p store.ImageProduct) (bool, error) {
+	if ok, seen := done[p.ID]; seen {
+		return ok, nil
+	}
+	created, err := s.o.Store.UpsertImageProduct(ctx, p, s.o.Now())
+	switch {
+	case errors.Is(err, store.ErrProductTaken):
+		s.o.Log.Warn("own image left unassigned: product id taken", "image", p.Image, "id", p.ID)
+		done[p.ID] = false
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	if created {
+		s.o.Log.Info("image product created", "image", p.Image, "id", p.ID)
+	}
+	done[p.ID] = true
+	return true, nil
+}
+
+// ensureOwnImages makes sure the image products of images exist (own as mapReport gives it) and unassigns the images
+// whose product id is taken.
+func (s *Service) ensureOwnImages(ctx context.Context, images []store.HostImage, own map[int]store.ImageProduct) error {
+	done := map[string]bool{}
+	for _, i := range slices.Sorted(maps.Keys(own)) {
+		ok, err := s.ensureOwn(ctx, done, own[i])
+		if err != nil {
+			return err
+		}
+		if !ok {
+			images[i].ProductID, images[i].Version, images[i].VersionSource, images[i].Extra = "", "", "", nil
+		}
+	}
+	return nil
 }
 
 // extra is the stored shape of an image's secondary assignments (Mapper.Also); nil when none.
@@ -397,7 +460,10 @@ func (s *Service) Ingest(ctx context.Context, h store.Host, rep agentwire.Report
 			return err
 		}
 	}
-	r := s.mapReport(rep, stored)
+	r, own := s.mapReport(rep, stored)
+	if err := s.ensureOwnImages(ctx, r.Images, own); err != nil {
+		return err
+	}
 	if err := s.applyDigestVersions(ctx, r.Images); err != nil {
 		return err
 	}
@@ -441,6 +507,7 @@ func (s *Service) Remap(ctx context.Context) error {
 		rePkgs   []store.HostPackage
 		full     bool
 		checked  = map[string]bool{}
+		own      = map[string]bool{}
 	)
 	first := func(productID, version string) error {
 		if full || productID == "" || version == "" || checked[productID] {
@@ -457,6 +524,17 @@ func (s *Service) Remap(ctx context.Context) error {
 			continue
 		}
 		a := s.o.Mapper.Image(im.Image, nil, im.VersionLabel, im.VersionEnv)
+		if repo, _ := imageRepository(im.Image); repo != "" {
+			if p, ok := s.o.Mapper.ownOf(repo, a); ok {
+				ok, err := s.ensureOwn(ctx, own, p)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					a = Assignment{}
+				}
+			}
+		}
 		if a.ProductID != "" && a.Version == "" {
 			next := im
 			next.ProductID, next.Version = a.ProductID, ""

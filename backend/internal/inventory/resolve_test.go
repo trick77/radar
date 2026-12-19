@@ -438,3 +438,58 @@ func TestResolve_ignoresSecondaries(t *testing.T) {
 		}
 	}
 }
+
+func TestMapper_TagRuleImageProduct(t *testing.T) {
+	m := NewMapper(watch.Watchlist{Products: resolveWatchlist.Products, OwnImages: []string{"ghcr.io/trick77/*"}})
+	valid, less, ok := m.TagRule("trick77-radar")
+	if !ok {
+		t.Fatal("no rule for an image product")
+	}
+	for tag, want := range map[string]string{"v1.4.2": "1.4.2", "1.4.2": "1.4.2", "1.5.0-rc.1": "1.5.0-rc.1",
+		"latest": "", "1.4": ""} {
+		if v, ok := valid(tag); v != want || ok != (want != "") {
+			t.Errorf("valid(%q) = %q, %v; want %q", tag, v, ok, want)
+		}
+	}
+	if !less("1.9.0", "1.10.0") || !less("1.5.0-rc.1", "1.5.0") || less("1.10.0", "1.9.0") {
+		t.Error("less does not order by semver")
+	}
+	if _, _, ok := NewMapper(resolveWatchlist).TagRule("trick77-radar"); ok {
+		t.Error("rule for an unknown id without own_images")
+	}
+}
+
+func TestResolve_imageProduct(t *testing.T) {
+	const radarRepo = "ghcr.io/trick77/radar"
+	wl := watch.Watchlist{Products: resolveWatchlist.Products, OwnImages: []string{"ghcr.io/trick77/*"}}
+	e := newSvcEnv(t, wl)
+	r := &fakeResolver{version: "1.4.2"}
+	e.svc.o.Resolver = r
+	h := e.host(t, "web1")
+	e.ingest(t, h, report([]agentwire.Container{latest("radar", radarRepo+":latest", radarRepo)}, nil))
+	if im := onlyImage(t, e, h.ID); im.ProductID != "trick77-radar" || im.Version != "" || im.Digest != digest {
+		t.Fatalf("before the lookup: %+v", im)
+	}
+	e.kicks = nil
+	e.svc.resolvePass(ctx)
+	if r.count() != 1 || r.calls[0] != (resolveCall{radarRepo, digest, 0}) {
+		t.Fatalf("calls = %+v", r.calls)
+	}
+	if im := onlyImage(t, e, h.ID); im.Version != "1.4.2" || im.VersionSource != SourceDigest {
+		t.Errorf("after the hit: %+v", im)
+	}
+	if rvs := e.running(t, "trick77-radar"); len(rvs) != 1 || rvs[0].Version != "1.4.2" {
+		t.Errorf("running = %+v", rvs)
+	}
+	if len(e.kicks) != 1 || !e.kicks[0] {
+		t.Errorf("kicks = %v, want one full kick", e.kicks)
+	}
+	// A restart keeps the digest's version.
+	e.svc = e.service(wl)
+	if err := e.svc.Remap(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if im := onlyImage(t, e, h.ID); im.ProductID != "trick77-radar" || im.Version != "1.4.2" {
+		t.Errorf("after remap: %+v", im)
+	}
+}

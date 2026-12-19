@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/trick77/radar/internal/store"
 	"github.com/trick77/radar/internal/vercmp"
 	"github.com/trick77/radar/internal/watch"
 )
@@ -279,5 +280,54 @@ func TestMapper_AlsoOfBareImageID(t *testing.T) {
 	got := m.Also(digest, []string{"wordpress@" + digest}, "", map[string]string{"PHP_VERSION": "8.3.37"})
 	if !slices.Equal(got, []Assignment{{"php", "8.3.37", SourceEnv}}) {
 		t.Errorf("Also = %+v", got)
+	}
+}
+
+func TestOwnProduct(t *testing.T) {
+	for repo, want := range map[string]store.ImageProduct{
+		"ghcr.io/trick77/radar-agent": {ID: "trick77-radar-agent", Name: "radar-agent", Image: "ghcr.io/trick77/radar-agent"},
+		"ghcr.io/trick77/radar":       {ID: "trick77-radar", Name: "radar", Image: "ghcr.io/trick77/radar"},
+		"ghcr.io/a/b/c.d_e":           {ID: "a-b-c-d-e", Name: "c.d_e", Image: "ghcr.io/a/b/c.d_e"},
+		"registry.local:5000/x":       {ID: "x", Name: "x", Image: "registry.local:5000/x"},
+	} {
+		if got := OwnProduct(repo); got != want {
+			t.Errorf("OwnProduct(%q) = %+v, want %+v", repo, got, want)
+		}
+	}
+}
+
+func TestMapper_ImageOwn(t *testing.T) {
+	m := NewMapper(watch.Watchlist{Products: []watch.Product{litellm("**/litellm")},
+		OwnImages: []string{"ghcr.io/trick77/*"}})
+	for _, tc := range []struct {
+		name, image, label string
+		want               Assignment
+	}{
+		{"tag", "ghcr.io/trick77/radar:v1.4.2", "", Assignment{"trick77-radar", "1.4.2", SourceTag}},
+		{"label over tag", "ghcr.io/trick77/radar:1.4.1", "1.4.2", Assignment{"trick77-radar", "1.4.2", SourceLabel}},
+		{"latest", "ghcr.io/trick77/radar:latest", "", Assignment{"trick77-radar", "", ""}},
+		{"floating tag", "ghcr.io/trick77/radar:1.4", "", Assignment{"trick77-radar", "", ""}},
+		{"watchlist wins", "ghcr.io/trick77/litellm:1.98.4", "", Assignment{"litellm", "1.98.4", SourceTag}},
+		{"other owner", "ghcr.io/other/radar:1.4.2", "", Assignment{}},
+		{"nested path", "ghcr.io/trick77/a/b:1.0.0", "", Assignment{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := m.Image(tc.image, nil, tc.label, nil); got != tc.want {
+				t.Errorf("Image = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+	// A bare image id: a repo digest of a watchlist product wins over an earlier own one.
+	own, lite := "ghcr.io/trick77/radar@"+digest, "ghcr.io/org/litellm@"+digest
+	if a, i := m.ImageDigest(digest, []string{own, lite}, "1.98.4", nil); a.ProductID != "litellm" || i != 1 {
+		t.Errorf("bare id with both = %+v, %d", a, i)
+	}
+	if a, i := m.ImageDigest(digest, []string{"mirror.local/x@" + digest, own}, "1.4.2", nil); a !=
+		(Assignment{"trick77-radar", "1.4.2", SourceLabel}) || i != 1 {
+		t.Errorf("bare id own = %+v, %d", a, i)
+	}
+	// Without own_images nothing changes.
+	if a := NewMapper(watch.Watchlist{}).Image("ghcr.io/trick77/radar:1.4.2", nil, "", nil); a != (Assignment{}) {
+		t.Errorf("without own_images = %+v", a)
 	}
 }
