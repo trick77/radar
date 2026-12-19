@@ -1,0 +1,301 @@
+{
+  "_type": "https://in-toto.io/Statement/v0.1",
+  "predicateType": "https://spdx.dev/Document",
+  "subject": [
+    {
+      "name": "pkg:docker/ghcr.io/trick77/radar@1.4.0?platform=linux%2Famd64",
+      "digest": {
+        "sha256": "3f1c2a8e9b0d4c5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6"
+      }
+    }
+  ],
+  "predicate": {
+    "spdxVersion": "SPDX-2.3",
+    "dataLicense": "CC0-1.0",
+    "SPDXID": "SPDXRef-DOCUMENT",
+    "name": "sbom",
+    "documentNamespace": "https://anchore.com/syft/dir/sbom-5c0d7a7e-1b2f-4d5e-9c3a-0f1e2d3c4b5a",
+    "creationInfo": {
+      "licenseListVersion": "3.25",
+      "creators": [
+        "Organization: Anchore, Inc",
+        "Tool: syft-v1.18.1",
+        "Tool: buildkit-v0.18.2"
+      ],
+      "created": "2026-12-10T09:12:44Z"
+    },
+    "packages": [
+      {
+        "name": "github.com/trick77/radar",
+        "SPDXID": "SPDXRef-Package-go-module-github.com-trick77-radar-1a2b",
+        "versionInfo": "(devel)",
+        "supplier": "NOASSERTION",
+        "downloadLocation": "NOASSERTION",
+        "filesAnalyzed": false,
+        "sourceInfo": "acquired package info from go module information: /radar",
+        "externalRefs": [
+          {
+            "referenceCategory": "PACKAGE-MANAGER",
+            "referenceType": "purl",
+            "referenceLocator": "pkg:golang/github.com/trick77/radar@%28devel%29"
+          }
+        ]
+      },
+      {
+        "name": "golang.org/x/net",
+        "SPDXID": "SPDXRef-Package-go-module-golang.org-x-net-2c3d",
+        "versionInfo": "v0.33.0",
+        "supplier": "NOASSERTION",
+        "downloadLocation": "NOASSERTION",
+        "filesAnalyzed": false,
+        "checksums": [
+          {
+            "algorithm": "SHA256",
+            "checksumValue": "2b7a4d6e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a"
+          }
+        ],
+        "sourceInfo": "acquired package info from go module information: /radar",
+        "externalRefs": [
+          {
+            "referenceCategory": "SECURITY",
+            "referenceType": "cpe23Type",
+            "referenceLocator": "cpe:2.3:a:golang:net:v0.33.0:*:*:*:*:*:*:*"
+          },
+          {
+            "referenceCategory": "PACKAGE-MANAGER",
+            "referenceType": "purl",
+            "referenceLocator": "pkg:golang/golang.org/x/net@v0.33.0"
+          }
+        ]
+      },
+      {
+        "name": "github.com/BurntSushi/toml",
+        "SPDXID": "SPDXRef-Package-go-module-github.com-BurntSushi-toml-3d4e",
+        "versionInfo": "v1.4.0",
+        "supplier": "NOASSERTION",
+        "downloadLocation": "NOASSERTION",
+        "filesAnalyzed": false,
+        "externalRefs": [
+          {
+            "referenceCategory": "PACKAGE-MANAGER",
+            "referenceType": "purl",
+            "referenceLocator": "pkg:golang/github.com/BurntSushi/toml@v1.4.0?type=module#internal"
+          }
+        ]
+      },
+      {
+        "name": "golang.org/x/net",
+        "SPDXID": "SPDXRef-Package-go-module-golang.org-x-net-4e5f",
+        "versionInfo": "v0.33.0",
+        "supplier": "NOASSERTION",
+        "downloadLocation": "NOASSERTION",
+        "filesAnalyzed": false,
+        "sourceInfo": "acquired package info from go module information: /radar-agent",
+        "externalRefs": [
+          {
+            "referenceCategory": "PACKAGE-MANAGER",
+            "referenceType": "purl",
+            "referenceLocator": "pkg:golang/golang.org/x/net@v0.33.0"
+          }
+        ]
+      },
+      {
+        "name": "stdlib",
+        "SPDXID": "SPDXRef-Package-go-module-stdlib-5f60",
+        "versionInfo": "go1.23.4",
+        "supplier": "NOASSERTION",
+        "downloadLocation": "NOASSERTION",
+        "filesAnalyzed": false,
+        "licenseDeclared": "BSD-3-Clause",
+        "externalRefs": [
+          {
+            "referenceCategory": "SECURITY",
+            "referenceType": "cpe23Type",
+            "referenceLocator": "cpe:2.3:a:golang:go:1.23.4:-:*:*:*:*:*:*"
+          },
+          {
+            "referenceCategory": "PACKAGE-MANAGER",
+            "referenceType": "purl",
+            "referenceLocator": "pkg:golang/stdlib@go1.23.4"
+          }
+        ]
+      },
+      {
+        "name": "libssl3",
+        "SPDXID": "SPDXRef-Package-deb-libssl3-6071",
+        "versionInfo": "3.0.15-1~deb12u1",
+        "supplier": "Person: Debian OpenSSL Team <pkg-openssl-devel@alioth-lists.debian.net>",
+        "downloadLocation": "NOASSERTION",
+        "filesAnalyzed": false,
+        "sourceInfo": "acquired package info from DPKG DB: /var/lib/dpkg/status",
+        "externalRefs": [
+          {
+            "referenceCategory": "SECURITY",
+            "referenceType": "cpe23Type",
+            "referenceLocator": "cpe:2.3:a:libssl3:libssl3:3.0.15-1\\~deb12u1:*:*:*:*:*:*:*"
+          },
+          {
+            "referenceCategory": "PACKAGE-MANAGER",
+            "referenceType": "purl",
+            "referenceLocator": "pkg:deb/debian/libssl3@3.0.15-1~deb12u1?arch=amd64&upstream=openssl&distro=debian-12"
+          }
+        ]
+      },
+      {
+        "name": "libc6",
+        "SPDXID": "SPDXRef-Package-deb-libc6-7182",
+        "versionInfo": "2.36-9+deb12u9",
+        "supplier": "Person: GNU Libc Maintainers <debian-glibc@lists.debian.org>",
+        "downloadLocation": "NOASSERTION",
+        "filesAnalyzed": false,
+        "externalRefs": [
+          {
+            "referenceCategory": "PACKAGE-MANAGER",
+            "referenceType": "purl",
+            "referenceLocator": "pkg:deb/debian/libc6@2.36-9%2Bdeb12u9?arch=amd64&upstream=glibc&distro=debian-12.8"
+          }
+        ]
+      },
+      {
+        "name": "tzdata",
+        "SPDXID": "SPDXRef-Package-deb-tzdata-8293",
+        "versionInfo": "2024b-0+deb12u1",
+        "supplier": "Person: GNU Libc Maintainers <debian-glibc@lists.debian.org>",
+        "downloadLocation": "NOASSERTION",
+        "filesAnalyzed": false,
+        "externalRefs": [
+          {
+            "referenceCategory": "PACKAGE-MANAGER",
+            "referenceType": "purl",
+            "referenceLocator": "pkg:deb/debian/tzdata@2024b-0%2Bdeb12u1?arch=all&distro=debian-12"
+          }
+        ]
+      },
+      {
+        "name": "libgcc-s1",
+        "SPDXID": "SPDXRef-Package-deb-libgcc-s1-93a4",
+        "versionInfo": "12.2.0-14+deb12u1",
+        "supplier": "Person: Debian GCC Maintainers <debian-gcc@lists.debian.org>",
+        "downloadLocation": "NOASSERTION",
+        "filesAnalyzed": false,
+        "externalRefs": [
+          {
+            "referenceCategory": "PACKAGE-MANAGER",
+            "referenceType": "purl",
+            "referenceLocator": "pkg:deb/debian/libgcc-s1@12.2.0-14%2Bdeb12u1?arch=amd64&upstream=gcc-12%4012.2.0-14%2Bdeb12u1&distro=debian-12"
+          }
+        ]
+      },
+      {
+        "name": "libzstd1",
+        "SPDXID": "SPDXRef-Package-deb-libzstd1-a4b5",
+        "versionInfo": "1.5.4+dfsg2-5",
+        "supplier": "Person: Debian Med Packaging Team <debian-med-packaging@lists.alioth.debian.org>",
+        "downloadLocation": "NOASSERTION",
+        "filesAnalyzed": false,
+        "externalRefs": [
+          {
+            "referenceCategory": "PACKAGE-MANAGER",
+            "referenceType": "purl",
+            "referenceLocator": "pkg:deb/debian/libzstd1@1.5.4%2Bdfsg2-5?arch=amd64&upstream=libzstd&distro=debian-12"
+          }
+        ]
+      },
+      {
+        "name": "zlib1g",
+        "SPDXID": "SPDXRef-Package-deb-zlib1g-b5c6",
+        "versionInfo": "1:1.2.13.dfsg-1",
+        "supplier": "Person: Mark Brown <broonie@debian.org>",
+        "downloadLocation": "NOASSERTION",
+        "filesAnalyzed": false,
+        "externalRefs": [
+          {
+            "referenceCategory": "PACKAGE-MANAGER",
+            "referenceType": "purl",
+            "referenceLocator": "pkg:deb/debian/zlib1g@1%3A1.2.13.dfsg-1?arch=amd64&upstream=zlib&distro=debian-12"
+          }
+        ]
+      },
+      {
+        "name": "base-files",
+        "SPDXID": "SPDXRef-Package-deb-base-files-c6d7",
+        "versionInfo": "12.4+deb12u8",
+        "supplier": "Person: Santiago Vila <sanvila@debian.org>",
+        "downloadLocation": "NOASSERTION",
+        "filesAnalyzed": false,
+        "externalRefs": [
+          {
+            "referenceCategory": "PACKAGE-MANAGER",
+            "referenceType": "purl",
+            "referenceLocator": "pkg:deb/debian/base-files@12.4%2Bdeb12u8?arch=amd64&distro=bookworm"
+          }
+        ]
+      },
+      {
+        "name": "libtinfo6",
+        "SPDXID": "SPDXRef-Package-deb-libtinfo6-d7e8",
+        "versionInfo": "6.4-4",
+        "supplier": "NOASSERTION",
+        "downloadLocation": "NOASSERTION",
+        "filesAnalyzed": false,
+        "externalRefs": [
+          {
+            "referenceCategory": "PACKAGE-MANAGER",
+            "referenceType": "purl",
+            "referenceLocator": "pkg:deb/ubuntu/libtinfo6@6.4-4?arch=amd64&upstream=ncurses&distro=ubuntu-24.04"
+          }
+        ]
+      },
+      {
+        "name": "ca-certificates",
+        "SPDXID": "SPDXRef-Package-deb-ca-certificates-e8f9",
+        "versionInfo": "20230311",
+        "supplier": "NOASSERTION",
+        "downloadLocation": "NOASSERTION",
+        "filesAnalyzed": false,
+        "externalRefs": [
+          {
+            "referenceCategory": "PACKAGE-MANAGER",
+            "referenceType": "purl",
+            "referenceLocator": "pkg:deb/debian/ca-certificates@20230311?arch=all&distro=debian-12"
+          },
+          {
+            "referenceCategory": "PACKAGE-MANAGER",
+            "referenceType": "purl",
+            "referenceLocator": "pkg:deb/debian/ca-certificates@20230311?arch=all&distro=debian-12"
+          }
+        ]
+      },
+      {
+        "name": "react",
+        "SPDXID": "SPDXRef-Package-npm-react-f90a",
+        "versionInfo": "19.0.0",
+        "supplier": "NOASSERTION",
+        "downloadLocation": "NOASSERTION",
+        "filesAnalyzed": false,
+        "externalRefs": [
+          {
+            "referenceCategory": "PACKAGE-MANAGER",
+            "referenceType": "purl",
+            "referenceLocator": "pkg:npm/react@19.0.0"
+          }
+        ]
+      },
+      {
+        "name": "/usr/share/zoneinfo",
+        "SPDXID": "SPDXRef-Package-binary-0a1b",
+        "versionInfo": "",
+        "supplier": "NOASSERTION",
+        "downloadLocation": "NOASSERTION",
+        "filesAnalyzed": false
+      }
+    ],
+    "relationships": [
+      {
+        "spdxElementId": "SPDXRef-DOCUMENT",
+        "relatedSpdxElement": "SPDXRef-Package-deb-libssl3-6071",
+        "relationshipType": "DESCRIBES"
+      }
+    ]
+  }
+}
