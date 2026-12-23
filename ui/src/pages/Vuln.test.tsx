@@ -289,6 +289,26 @@ test("several findings: a track each, and a table", async () => {
   expect(window.location.pathname).toBe("/p/spring-boot");
 });
 
+test("a single finding in a library names the library", async () => {
+  const v = java();
+  v.level = "watch";
+  v.findings = [
+    finding({
+      productName: "myapp",
+      component: "golang.org/x/net",
+      version: "v0.22.0",
+      running: "1.2.0",
+      action: "watch",
+    }),
+  ];
+  getVulnMock.mockResolvedValue(v);
+  render(<VulnPage id="CVE-2026-114938" />);
+  await screen.findByRole("img", { name: /which you run/ });
+  expect(document.querySelector(".track-name")).toHaveTextContent(
+    "myapp, golang.org/x/net",
+  );
+});
+
 test("verdictTitle names the library whose version the fix is", () => {
   const v = java();
   v.findings = [

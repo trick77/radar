@@ -8,6 +8,7 @@ import type {
   Overview,
   ProductRow,
   RunningRow,
+  RunningUpgrade,
   ScanState,
 } from "../api/types";
 
@@ -17,6 +18,19 @@ import type {
 // floors to the unit below.
 export const hoursAgo = (h: number) =>
   new Date(Date.now() - h * 3_600_000).toISOString();
+
+export function upgrade(over: Partial<RunningUpgrade> = {}): RunningUpgrade {
+  return {
+    version: "8.3.37",
+    level: "now",
+    closes: 1,
+    open: 1,
+    components: [],
+    componentsFirst: false,
+    check: null,
+    ...over,
+  };
+}
 
 export function running(over: Partial<RunningRow> = {}): RunningRow {
   return {
@@ -46,13 +60,7 @@ export function product(over: Partial<ProductRow> = {}): ProductRow {
     note: "runtime",
     running: [
       running({
-        upgrade: {
-          version: "8.3.37",
-          level: "now",
-          closes: 3,
-          open: 3,
-          components: [],
-        },
+        upgrade: upgrade({ closes: 3, open: 3 }),
       }),
     ],
     latest: "8.6.0",

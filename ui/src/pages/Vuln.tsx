@@ -303,7 +303,11 @@ function Verdict({ v }: { v: VulnDetail }) {
         )}
       </div>
       {tracks.slice(0, maxTracks).map((f) => (
-        <FixTrack key={f.id} f={f} named={tracks.length > 1} />
+        <FixTrack
+          key={f.id}
+          f={f}
+          named={tracks.length > 1 || partOf(f) !== f.productName}
+        />
       ))}
     </section>
   );

@@ -12,9 +12,11 @@ import {
   hoursAgo,
   product,
   running,
+  upgrade,
 } from "../test/fixtures";
 import { ExposureBars, maxOpenBars, months, position } from "./Exposure";
 import { FixTrack } from "./FixTrack";
+import { nofixReason } from "./Upgrade";
 import { openText, stepsFor, UpgradeSteps } from "./UpgradeSteps";
 
 const now = Date.now();
@@ -86,13 +88,7 @@ const line: LineRow = {
 const r = running({
   latestInLine: "8.3.37",
   latest: "8.6.0",
-  upgrade: {
-    version: "8.3.37",
-    level: "now",
-    closes: 1,
-    open: 3,
-    components: ["lib"],
-  },
+  upgrade: upgrade({ open: 3, components: ["lib"] }),
 });
 
 const args = {
@@ -160,6 +156,28 @@ test("UpgradeSteps marks the upgrade to do, green when it closes all", () => {
     "8.3.37Nothing openThe upgrade to do, supported until 31.12.2027",
   );
   expect(screen.getByText("Nothing open")).toHaveClass("text-safe");
+});
+
+test("UpgradeSteps: no green while managed libraries are unchecked", () => {
+  render(
+    <UpgradeSteps
+      {...args}
+      product={product({ running: [r], checkScope: "self" })}
+      findings={[args.findings[0]]}
+      versions={[version({ version: "8.3.37" })]}
+    />,
+  );
+  expect(
+    screen.getByText("Nothing open, managed libraries not checked"),
+  ).not.toHaveClass("text-safe");
+});
+
+test("nofixReason leaves versions with letters to the hub", () => {
+  const f = (version: string, fixedIn: string) =>
+    nofixReason(finding({ component: "lib", version, fixedIn }));
+  expect(f("3.0.0", "3.0.0.SP1")).toBeUndefined();
+  expect(f("1.1.1", "1.1.1k")).toBeUndefined();
+  expect(f("2.5.1", "2.4.9")).toBe("older-line");
 });
 
 test.each<[string, Partial<FindingRow>, string]>([

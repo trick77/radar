@@ -138,10 +138,20 @@ export function headline(
     const ups = upgrades.filter((u) => u.level === level);
     const n = ups.length;
     const title = `${inWords(n)} ${n === 1 ? "upgrade" : "upgrades"} to do ${level}`;
+    // What is most urgent goes first, also when nothing can be installed.
+    const stuck = o.products.filter((p) => p.level === "now");
+    if (level === "soon" && stuck.length > 0) {
+      const who =
+        stuck.length === 1 ? stuck[0].name : `${stuck.length} products`;
+      return {
+        title: `No upgrade known for ${who}`,
+        sub: `${title}. ${openText}`,
+      };
+    }
     const closes = ups.reduce((sum, u) => sum + u.closes, 0);
     // A library's fix is no product release: how many findings the upgrade
     // that brings it closes is not known, so no number is claimed.
-    if (closes === 0 || ups.some((u) => u.version === ""))
+    if (closes === 0 || ups.some((u) => u.version === "" || u.componentsFirst))
       return { title, sub: openText };
     const of =
       closes < total
@@ -212,14 +222,8 @@ function names(xs: string[], max = 3): string {
 }
 
 // TargetNote warns of an upgrade target with known vulnerabilities of its own.
-function TargetNote({ p, r, v }: { p: ProductRow; r: RunningRow; v: string }) {
-  const check =
-    v === r.latest
-      ? r.latestCheck
-      : v === r.latestInLine
-        ? r.latestInLineCheck
-        : null;
-  const known = knownText(check, p.checkScope, p.name);
+function TargetNote({ p, u }: { p: ProductRow; u: RunningUpgrade }) {
+  const known = knownText(u.check, p.checkScope, p.name);
   if (!known?.warn) return null;
   return <span className="l2 warn-t">Has {known.text}</span>;
 }
@@ -240,7 +244,7 @@ function UpgradeTodo({
     </span>
   );
   const libs = u.components;
-  if (u.version === "") {
+  if (u.version === "" || u.componentsFirst) {
     return (
       <div className="todo">
         <div className="todo-act">
@@ -248,6 +252,15 @@ function UpgradeTodo({
         </div>
         {from}
         {libs.length > 1 && <span className="l2">{names(libs)}</span>}
+        {u.version && (
+          <>
+            <span className="l2">
+              <span className="ver">{u.version}</span>{" "}
+              {closesText(u).replace(/^C/, "c")}
+            </span>
+            <TargetNote p={p} u={u} />
+          </>
+        )}
       </div>
     );
   }
@@ -261,7 +274,7 @@ function UpgradeTodo({
       {libs.length > 0 && (
         <span className="l2">Fixes are also out for {names(libs)}</span>
       )}
-      <TargetNote p={p} r={r} v={u.version} />
+      <TargetNote p={p} u={u} />
     </div>
   );
 }
