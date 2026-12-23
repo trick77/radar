@@ -25,13 +25,16 @@ func (a *api) buildOverview(r *http.Request) (Overview, error) {
 	if err != nil {
 		return Overview{}, err
 	}
-	open, err := a.d.Store.Findings(ctx, store.FindingQuery{})
+	all, err := a.d.Store.Findings(ctx, store.FindingQuery{IncludeResolved: true})
 	if err != nil {
 		return Overview{}, err
 	}
 	byProduct := map[string][]store.Finding{}
 	ov := Overview{GeneratedAt: ts(rd.now), Version: version.String(), Products: []ProductRow{}}
-	for _, f := range open {
+	for _, f := range all {
+		if f.ResolvedAt != nil {
+			continue
+		}
 		byProduct[f.ProductID] = append(byProduct[f.ProductID], f)
 		action, err := rd.action(f)
 		if err != nil {
@@ -45,6 +48,9 @@ func (a *api) buildOverview(r *http.Request) (Overview, error) {
 			return Overview{}, err
 		}
 		ov.Products = append(ov.Products, row)
+	}
+	if ov.Exposure, err = rd.exposure(all); err != nil {
+		return Overview{}, err
 	}
 	if ov.Trend, err = rd.trend(""); err != nil {
 		return Overview{}, err

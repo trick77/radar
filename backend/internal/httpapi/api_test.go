@@ -40,7 +40,11 @@ func TestOverview(t *testing.T) {
 	want := RunningRow{Version: "3.4.1", Line: "3.4", Hosts: 0, Since: "2026-10-01T00:00:00Z", Support: "unknown",
 		LatestInLine: "3.4.2", Latest: "3.5.0", Behind: true,
 		LatestInLineCheck: &TargetCheck{Affected: 1, Unknown: 1, Complete: true},
-		LatestCheck:       &TargetCheck{Complete: true}}
+		LatestCheck:       &TargetCheck{Complete: true},
+		Upgrade:           &RunningUpgrade{Open: 1, Components: []string{"spring-framework"}}}
+	if ex := ov.Exposure["php"]; len(ex) != 1 || ex[0].To == nil || len(ov.Exposure["litellm"]) != 2 {
+		t.Errorf("exposure = %+v", ov.Exposure)
+	}
 	if boot.Level != "soon" || len(boot.Running) != 1 || !reflect.DeepEqual(boot.Running[0], want) {
 		t.Errorf("boot running = %+v, want %+v", boot.Running, want)
 	}

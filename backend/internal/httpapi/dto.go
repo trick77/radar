@@ -122,6 +122,8 @@ type RunningRow struct {
 	LatestCheck       *TargetCheck `json:"latestCheck"`
 	// Reported is true when a source other than the watchlist file lists the version.
 	Reported bool `json:"reported"`
+	// Upgrade is what to install for the version's open findings; nil when there is nothing to install.
+	Upgrade *RunningUpgrade `json:"upgrade"`
 }
 
 // TargetCheck is how many stored advisories affect an upgrade target and how many might.
@@ -279,6 +281,8 @@ type Overview struct {
 	Trend       []TrendPoint  `json:"trend"`
 	Activity    []ActivityRow `json:"activity"`
 	Sources     []SourceRow   `json:"sources"`
+	// Exposure is each product's open and recently closed findings over time, by product id.
+	Exposure map[string][]ExposureRow `json:"exposure"`
 }
 
 // FindingList is the findings route's answer.
@@ -995,10 +999,14 @@ func (r *reader) productRow(p store.Product, open []store.Finding) (ProductRow, 
 			n, err := vercmp.Compare(pf.scheme, rv.Version, latest)
 			behind = err == nil && n < 0
 		}
+		up, err := r.upgrade(p, pf, rv.Version, open)
+		if err != nil {
+			return ProductRow{}, err
+		}
 		row.Running = append(row.Running, RunningRow{Version: rv.Version, Line: line, Hosts: rv.Hosts,
 			Since: ts(rv.Since), Support: state, EOL: eol, LatestInLine: inLine, Latest: latest, Behind: behind,
 			LatestInLineCheck: targetCheck(counts, inLine), LatestCheck: targetCheck(counts, latest),
-			Reported: pf.reported[rv.Version]})
+			Reported: pf.reported[rv.Version], Upgrade: up})
 	}
 	for _, f := range open {
 		if f.ResolvedAt == nil {
