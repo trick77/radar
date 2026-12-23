@@ -1,9 +1,17 @@
-import { render, screen } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 
+import { setRunning } from "../api/client";
 import type {
   ExposureRow,
   FindingRow,
   LineRow,
+  ProductDetail,
   VersionRow,
 } from "../api/types";
 import {
@@ -18,6 +26,10 @@ import { ExposureBars, maxOpenBars, months, position } from "./Exposure";
 import { FixTrack } from "./FixTrack";
 import { nofixReason, UpgradeCell } from "./Upgrade";
 import { openText, stepsFor, UpgradeSteps } from "./UpgradeSteps";
+
+vi.mock("../api/client", () => ({ setRunning: vi.fn() }));
+
+const setRunningMock = vi.mocked(setRunning);
 
 const now = Date.now();
 
@@ -156,6 +168,38 @@ test("UpgradeSteps marks the upgrade to do, green when it closes all", () => {
     "8.3.37The upgrade to doNothing opensupported until 31.12.2027",
   );
   expect(screen.getByText("Nothing open")).toHaveClass("text-safe");
+});
+
+test("UpgradeSteps: each release but the running one can be set", async () => {
+  setRunningMock.mockResolvedValue({} as ProductDetail);
+  const onDone = vi.fn();
+  render(
+    <UpgradeSteps
+      {...args}
+      product={product({ running: [r] })}
+      onDone={onDone}
+    />,
+  );
+  const steps = screen.getAllByRole("listitem").map((li) => within(li));
+  const label = { name: "I run this now" };
+  expect(steps.map((s) => s.queryAllByRole("button", label).length)).toEqual([
+    0, 1, 1,
+  ]);
+  fireEvent.click(steps[2].getByRole("button", label));
+  expect(
+    steps[2].getByText("Now running 8.6.0 instead of 8.3.30?"),
+  ).toBeInTheDocument();
+  expect(setRunningMock).not.toHaveBeenCalled();
+  fireEvent.click(steps[2].getByRole("button", { name: "Yes" }));
+  await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
+  expect(setRunningMock.mock.calls).toEqual([["php", "8.3.30", "8.6.0"]]);
+});
+
+test("UpgradeSteps: nothing to set for a version an agent reports", () => {
+  const agent = { ...r, manual: false, reported: true };
+  render(<UpgradeSteps {...args} product={product({ running: [agent] })} />);
+  expect(screen.getAllByRole("listitem")).toHaveLength(3);
+  expect(screen.queryAllByRole("button")).toHaveLength(0);
 });
 
 test("UpgradeSteps: no green while managed libraries are unchecked", () => {

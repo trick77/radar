@@ -27,6 +27,7 @@ import {
 } from "../components/LevelBadge";
 import { ProductIcon } from "../components/ProductIcon";
 import { RelTime, span, useNow } from "../components/RelTime";
+import { ReplaceRunning } from "../components/SetRunning";
 import { supportWarning } from "../components/Support";
 import { knownText, noFixWords } from "../components/Upgrade";
 import type { ApiState } from "../data";
@@ -55,6 +56,12 @@ export function clip(text: string, max = 110): string {
 // open findings then means none found so far, not none.
 export function scanIncomplete(p: Pick<ProductRow, "scan">): boolean {
   return p.scan !== null && !p.scan.complete;
+}
+
+// beingChecked reports a product with a running version not judged yet:
+// nothing open then means nothing looked at, as before the first scan.
+export function beingChecked(p: Pick<ProductRow, "running">): boolean {
+  return p.running.some((r) => r.pending);
 }
 
 function issueText(i: ScanIssue): string {
@@ -146,7 +153,9 @@ export function headline(
     const n = ups.length;
     const title = `${inWords(n)} ${n === 1 ? "upgrade" : "upgrades"} to do ${level}`;
     // What is most urgent goes first, also when nothing can be installed.
-    const stuck = o.products.filter((p) => p.level === "now");
+    const stuck = o.products.filter(
+      (p) => p.level === "now" && !beingChecked(p),
+    );
     if (level === "soon" && stuck.length > 0) {
       const who =
         stuck.length === 1 ? stuck[0].name : `${stuck.length} products`;
@@ -170,9 +179,18 @@ export function headline(
     return { title, sub: `${who} ${of}.${longest}` };
   }
   // A now or soon product without an upgrade: a library whose advisory names
-  // no fixed version.
-  if (o.products.some((p) => ["now", "soon", "nofix"].includes(p.level)))
-    return { title: "Nothing to install yet", sub: openText };
+  // no fixed version. Or its version was just replaced: the open findings are
+  // the old one's until the new one is judged.
+  const urgent = o.products.filter((p) =>
+    ["now", "soon", "nofix"].includes(p.level),
+  );
+  if (urgent.length > 0)
+    return {
+      title: urgent.every(beingChecked)
+        ? "Being checked"
+        : "Nothing to install yet",
+      sub: openText,
+    };
   if (o.products.length === 0)
     return {
       title: "Nothing on the watchlist",
@@ -183,6 +201,11 @@ export function headline(
     return {
       title: "First scan running",
       sub: "Findings show up here as they are found.",
+    };
+  if (o.products.some(beingChecked))
+    return {
+      title: "Being checked",
+      sub: "A running version is new to Radar, its findings show up here as they are found.",
     };
   if (o.products.some(scanIncomplete))
     return {
@@ -262,10 +285,12 @@ function UpgradeTodo({
   p,
   r,
   u,
+  reload,
 }: {
   p: ProductRow;
   r: RunningRow;
   u: RunningUpgrade;
+  reload: () => void;
 }) {
   const from = p.running.length > 1 && (
     <span className="l2">
@@ -305,11 +330,26 @@ function UpgradeTodo({
         <span className="l2">Fixes are also out for {names(libs)}</span>
       )}
       <TargetNote p={p} u={u} />
+      <ReplaceRunning
+        product={p}
+        running={r}
+        to={u.version}
+        label="Done"
+        onDone={reload}
+      />
     </div>
   );
 }
 
-function Todo({ p, level }: { p: ProductRow; level: Action }) {
+function Todo({
+  p,
+  level,
+  reload,
+}: {
+  p: ProductRow;
+  level: Action;
+  reload: () => void;
+}) {
   const n = p.newest;
   if (level === "nofix") {
     const w = noFixWords(n?.nofixReason, n?.fixedIn ?? "", n?.nofixRelease);
@@ -343,16 +383,20 @@ function Todo({ p, level }: { p: ProductRow; level: Action }) {
     <>
       {due.length === 0 && (
         <div className="todo">
-          <div className="todo-act todo-quiet">No upgrade known</div>
+          <div className="todo-act todo-quiet">
+            {beingChecked(p) ? "No upgrade known yet" : "No upgrade known"}
+          </div>
           <span className="l2">
-            {n?.fixedIn
-              ? `The advisory names ${n.fixedIn}`
-              : "No release with the fix known"}
+            {beingChecked(p)
+              ? "The running version is being checked"
+              : n?.fixedIn
+                ? `The advisory names ${n.fixedIn}`
+                : "No release with the fix known"}
           </span>
         </div>
       )}
       {due.map(({ r, u }) => (
-        <UpgradeTodo key={r.version} p={p} r={r} u={u} />
+        <UpgradeTodo key={r.version} p={p} r={r} u={u} reload={reload} />
       ))}
       {ups
         .filter(({ u }) => u.level !== level)
@@ -378,11 +422,13 @@ function Lane({
   level,
   rows,
   now,
+  reload,
 }: {
   p: ProductRow;
   level: Action;
   rows: ExposureRow[];
   now: number;
+  reload: () => void;
 }) {
   const n = p.newest;
   const since =
@@ -406,6 +452,9 @@ function Lane({
             )}
             {p.note && <span className="l2">{p.note}</span>}
             {!p.baselined && <span className="l2">First scan running</span>}
+            {p.baselined && beingChecked(p) && (
+              <span className="l2">Being checked</span>
+            )}
             {scanIncomplete(p) && (
               <span className="l2 warn-t">Scan incomplete: {note}</span>
             )}
@@ -428,7 +477,7 @@ function Lane({
         )}
       </div>
       <div className="min-w-0">
-        <Todo p={p} level={level} />
+        <Todo p={p} level={level} reload={reload} />
         {p.running.map((r) => {
           const s = supportWarning(r);
           return (
@@ -444,7 +493,15 @@ function Lane({
   );
 }
 
-function Lanes({ data, now }: { data: OverviewData; now: number }) {
+function Lanes({
+  data,
+  now,
+  reload,
+}: {
+  data: OverviewData;
+  now: number;
+  reload: () => void;
+}) {
   const groups = actions
     .map((lv) => ({ lv, of: data.products.filter((p) => p.level === lv) }))
     .filter((g) => g.of.length > 0);
@@ -470,6 +527,7 @@ function Lanes({ data, now }: { data: OverviewData; now: number }) {
             level={lv}
             rows={data.exposure[p.id] ?? []}
             now={now}
+            reload={reload}
           />
         ))}
       </div>
@@ -514,18 +572,34 @@ function Tiles({ data }: { data: OverviewData }) {
 
 // quietNote is what is still worth knowing about a product with nothing open,
 // null when that is nothing.
-function quietNote(p: ProductRow): { text: ReactNode; warn: boolean } | null {
+function quietNote(
+  p: ProductRow,
+  reload: () => void,
+): { text: ReactNode; warn: boolean } | null {
   const parts: { text: ReactNode; warn?: boolean }[] = [];
   if (scanIncomplete(p))
     parts.push({
       text: `scan incomplete: ${scanNotes(p.scan)[0]}`,
       warn: true,
     });
-  if (updateOnly(p))
+  if (updateOnly(p) && !beingChecked(p))
     parts.push({
       text: (
         <>
           <span className="ver">{p.latest}</span> is out
+          {/* With several versions it is not clear which one was replaced. */}
+          {p.running.length === 1 && p.running[0].manual && (
+            <>
+              {" "}
+              <ReplaceRunning
+                product={p}
+                running={p.running[0]}
+                to={p.latest}
+                label="Done"
+                onDone={reload}
+              />
+            </>
+          )}
         </>
       ),
     });
@@ -549,11 +623,19 @@ const quietMax = 8;
 
 // Quiet lists the products without an open finding, those with something
 // worth knowing first.
-function Quiet({ title, products }: { title: string; products: ProductRow[] }) {
+function Quiet({
+  title,
+  products,
+  reload,
+}: {
+  title: string;
+  products: ProductRow[];
+  reload: () => void;
+}) {
   const [all, setAll] = useState(false);
   const quiet = products
     .filter((p) => p.level === "clear")
-    .map((p) => ({ p, note: quietNote(p) }))
+    .map((p) => ({ p, note: quietNote(p, reload) }))
     .sort(
       (a, b) =>
         Number(b.note?.warn ?? false) - Number(a.note?.warn ?? false) ||
@@ -569,7 +651,11 @@ function Quiet({ title, products }: { title: string; products: ProductRow[] }) {
           <li key={p.id}>
             <Dot
               tone={
-                note?.warn ? "warn" : p.baselined && !note ? "ok" : undefined
+                note?.warn
+                  ? "warn"
+                  : p.baselined && !beingChecked(p) && !note
+                    ? "ok"
+                    : undefined
               }
             />
             <span>
@@ -714,7 +800,7 @@ function Lately({ data }: { data: OverviewData }) {
   );
 }
 
-function Loaded({ data }: { data: OverviewData }) {
+function Loaded({ data, reload }: { data: OverviewData; reload: () => void }) {
   const now = useNow();
   const { title, sub } = headline(data, now);
   return (
@@ -727,7 +813,7 @@ function Loaded({ data }: { data: OverviewData }) {
           .map((part, i) => (i % 2 ? <b key={i}>{part}</b> : part))}
       </p>
       {data.products.length > 0 && <Tiles data={data} />}
-      <Lanes data={data} now={now} />
+      <Lanes data={data} now={now} reload={reload} />
       <div className="rest">
         <div className="min-w-0">
           <Lately data={data} />
@@ -736,11 +822,22 @@ function Loaded({ data }: { data: OverviewData }) {
         <div className="min-w-0">
           <Quiet
             title="Nothing open"
-            products={data.products.filter((p) => p.baselined)}
+            products={data.products.filter(
+              (p) => p.baselined && !beingChecked(p),
+            )}
+            reload={reload}
+          />
+          <Quiet
+            title="Being checked"
+            products={data.products.filter(
+              (p) => p.baselined && beingChecked(p),
+            )}
+            reload={reload}
           />
           <Quiet
             title="Waiting for the first scan"
             products={data.products.filter((p) => !p.baselined)}
+            reload={reload}
           />
         </div>
       </div>
@@ -755,7 +852,7 @@ export function OverviewPage({ state }: { state: ApiState<OverviewData> }) {
     <>
       {error && <ErrorNote error={error} onRetry={reload} stale={!!data} />}
       {data ? (
-        <Loaded data={data} />
+        <Loaded data={data} reload={reload} />
       ) : (
         <>
           <h1 className="title">Overview</h1>

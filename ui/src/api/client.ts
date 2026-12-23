@@ -92,6 +92,20 @@ export function getProduct(id: string): Promise<ProductDetail> {
   return request<ProductDetail>(`/products/${seg(id)}`);
 }
 
+// setRunning changes the versions set by hand: from "" adds to, to "" removes
+// from, both replace.
+export function setRunning(
+  productId: string,
+  from: string,
+  to: string,
+): Promise<ProductDetail> {
+  return request<ProductDetail>(`/products/${seg(productId)}/running`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ from, to }),
+  });
+}
+
 export function getVuln(id: string): Promise<VulnDetail> {
   return request<VulnDetail>(`/vulns/${seg(id)}`);
 }

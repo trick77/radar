@@ -10,6 +10,7 @@ import type {
   VulnRef,
 } from "../api/types";
 import { actions, findingAction } from "./LevelBadge";
+import { ReplaceRunning } from "./SetRunning";
 import { supportLine } from "./Support";
 import { compareVersions } from "./VersionBar";
 
@@ -154,6 +155,7 @@ export function UpgradeSteps({
   versions,
   vulns,
   lines,
+  onDone,
 }: {
   product: ProductRow;
   self: string;
@@ -161,6 +163,8 @@ export function UpgradeSteps({
   versions: VersionRow[];
   vulns: Record<string, VulnRef>;
   lines: LineRow[];
+  // onDone runs after a step was set as the running version.
+  onDone?: () => void;
 }) {
   const ladders = product.running
     .map((r) => ({
@@ -209,6 +213,15 @@ export function UpgradeSteps({
                   <span className={support.warn ? "l2 warn-t" : "l2"}>
                     {support.text}
                   </span>
+                )}
+                {s.role !== "running" && (
+                  <ReplaceRunning
+                    product={product}
+                    running={r}
+                    to={s.version}
+                    label="I run this now"
+                    onDone={onDone}
+                  />
                 )}
               </li>
             );

@@ -13,6 +13,7 @@ import { Link, sep } from "../router";
 import { Cell } from "./Cell";
 import { HostLinks } from "./HostLinks";
 import { formatDate } from "./RelTime";
+import { replaceChoice, type SetChoice, SetRunning } from "./SetRunning";
 import { SeverityWord } from "./SignalChips";
 import { knownCount } from "./Upgrade";
 import { compareVersions } from "./VersionBar";
@@ -311,26 +312,69 @@ function CompareCell({
   return <>{parts}</>;
 }
 
+// SetVersion changes what runs from a release's row: a release not running can
+// be set, one set by hand removed. Nothing for what only an agent reports.
+function SetVersion({
+  product,
+  row,
+  onDone,
+}: {
+  product: ProductRow;
+  row: VersionRow;
+  onDone?: () => void;
+}) {
+  if (product.origin !== "file") return null;
+  const v = row.version;
+  const manual = product.running.filter((r) => r.manual);
+  let label = "Set as running";
+  let choices: SetChoice[];
+  if (row.running) {
+    if (!manual.some((r) => r.version === v)) return null;
+    label = "Remove";
+    choices = [{ question: `Stop tracking ${v}?`, from: v, to: "" }];
+  } else {
+    const word = product.running.length > 0 ? "Also" : "Now";
+    choices = [
+      ...manual.map((r) => replaceChoice(r.version, v)),
+      { label: "Add", question: `${word} running ${v}?`, from: "", to: v },
+    ];
+  }
+  return (
+    <SetRunning
+      productId={product.id}
+      label={label}
+      choices={choices}
+      onDone={onDone}
+    />
+  );
+}
+
 function VersionLine({
+  product,
   row,
   running,
   vulns,
   hosts,
-  reported,
   none,
   open,
   onToggle,
+  onDone,
 }: {
+  product: ProductRow;
   row: VersionRow;
   running: VersionRow[];
   vulns: Record<string, VulnRef>;
   hosts: ProductHost[];
-  // reported is true when a source other than the watchlist lists the version.
-  reported: boolean;
   none: string;
   open: boolean;
   onToggle: () => void;
+  onDone?: () => void;
 }) {
+  // reported is true when a source other than the hand-set entry lists the
+  // version.
+  const reported = product.running.some(
+    (v) => v.version === row.version && v.reported,
+  );
   const ids = row.affected.length + row.unknown.length;
   const cmp = row.running || compareWithRunning(row, running) !== null;
   const on = row.running ? hostsOn(hosts, row.version) : [];
@@ -343,12 +387,13 @@ function VersionLine({
             {row.running && (
               <span className="pill">
                 in use
-                {on.length === 0 && !reported && " · from watchlist"}
+                {on.length === 0 && !reported && " · set by hand"}
               </span>
             )}
             {row.latestInLine && <span className="pill">latest in line</span>}
             {row.latest && <span className="pill">latest</span>}
           </span>
+          <SetVersion product={product} row={row} onDone={onDone} />
           {on.length > 0 && (
             <span className="l2">
               <HostLinks hosts={on} />
@@ -387,11 +432,14 @@ export function VersionsTable({
   rows,
   vulns,
   hosts = [],
+  onDone,
 }: {
   product: ProductRow;
   rows: VersionRow[];
   vulns: Record<string, VulnRef>;
   hosts?: ProductHost[];
+  // onDone runs after the running versions were changed.
+  onDone?: () => void;
 }) {
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   if (!rows.some((r) => r.checked)) return null;
@@ -424,16 +472,15 @@ export function VersionsTable({
     return (
       <VersionLine
         key={key}
+        product={product}
         row={r}
         running={running}
         vulns={vulns}
         hosts={hosts}
-        reported={product.running.some(
-          (v) => v.version === r.version && v.reported,
-        )}
         none={noneText(product)}
         open={open.has(key)}
         onToggle={() => toggle(key)}
+        onDone={onDone}
       />
     );
   };

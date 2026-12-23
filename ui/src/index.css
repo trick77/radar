@@ -389,6 +389,42 @@ body {
   .textbtn:hover {
     color: var(--color-ink);
   }
+  .textbtn:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
+  /* Changing what runs: a button that turns into its question. */
+  .setrun,
+  .setrun-answers {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    align-items: baseline;
+    max-width: 100%;
+    font: 400 13px var(--font-sans);
+  }
+  /* Room to tap without room on the page. */
+  .setrun button {
+    margin: -5px 0;
+    padding: 5px 0;
+    text-align: left;
+  }
+  .setrun-q {
+    color: var(--color-text);
+    overflow-wrap: anywhere;
+  }
+  .setrun .setrun-yes {
+    color: var(--color-ink);
+  }
+  .setrun-err {
+    flex-basis: 100%;
+    color: var(--color-now);
+    overflow-wrap: anywhere;
+  }
+  .todo > .setrun,
+  .step > .setrun {
+    margin-top: 8px;
+  }
   .error-note,
   .scan-note {
     margin: 18px 0 0;
@@ -1013,6 +1049,16 @@ body {
   }
   .vpills {
     margin-left: 12px;
+  }
+  /* The gap before the control sits here, so it starts flush when it wraps. */
+  .vpills:not(:empty) {
+    margin-right: 12px;
+  }
+  /* The question gets a line of its own and never widens its column. */
+  .vtable .setrun-ask {
+    display: flex;
+    margin: 6px 0 0;
+    contain: inline-size;
   }
   .vtoggle {
     text-align: left;

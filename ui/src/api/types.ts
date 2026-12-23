@@ -86,8 +86,13 @@ export type RunningRow = {
   // The checks of latestInLine and latest; null when not checked.
   latestInLineCheck: TargetCheck | null;
   latestCheck: TargetCheck | null;
-  // reported is true when a source other than the watchlist file lists the version.
+  // reported is true when a source other than the hand-set entry lists the
+  // version, manual when it has a hand-set entry; both can be true.
   reported: boolean;
+  manual: boolean;
+  // pending is true while no pass has judged the version: having no findings
+  // does not mean it is clean yet.
+  pending: boolean;
   // upgrade is what to install for the version's open findings; null when
   // there is nothing to install.
   upgrade: RunningUpgrade | null;

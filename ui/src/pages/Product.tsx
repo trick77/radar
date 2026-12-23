@@ -19,6 +19,7 @@ import { actions, LevelBadge, levelLabel } from "../components/LevelBadge";
 import { isNotFound, NotFound } from "../components/NotFound";
 import { ProductIcon } from "../components/ProductIcon";
 import { useNow } from "../components/RelTime";
+import { ReplaceRunning } from "../components/SetRunning";
 import { Count, supportWarning, SupportText } from "../components/Support";
 import { knownCount } from "../components/Upgrade";
 import { UpgradeSteps } from "../components/UpgradeSteps";
@@ -26,21 +27,30 @@ import { compareVersions } from "../components/VersionBar";
 import { hostsOn, VersionsTable } from "../components/VersionsTable";
 import { useApi } from "../data";
 import { Link, usePageTitle } from "../router";
-import { scanIncomplete, scanNotes } from "./Overview";
+import { beingChecked, scanIncomplete, scanNotes } from "./Overview";
 
 const dash = <span className="text-faint">{"—"}</span>;
 
 // Running is a sentence about one running version: where it runs, what is open
 // against it, whether its line is still supported.
-function Running({ d, r }: { d: ProductDetail; r: RunningRow }) {
+function Running({
+  d,
+  r,
+  reload,
+}: {
+  d: ProductDetail;
+  r: RunningRow;
+  reload: () => void;
+}) {
   const p = d.product;
-  // Only live hosts that report the version count; the watchlist's own row
-  // carries no real host count.
+  // Only live hosts that report the version count; a version set by hand
+  // carries no host count.
   const on = hostsOn(d.hosts, r.version);
   const n = d.findings.filter((f) => f.running === r.version).length;
   let open = "nothing open";
   if (n > 0) open = `with ${n} open ${n === 1 ? "finding" : "findings"}`;
   else if (!p.baselined) open = "first scan running";
+  else if (r.pending) open = "being checked";
   else if (scanIncomplete(p)) open = "nothing found so far";
   const support = supportWarning(r);
   return (
@@ -52,7 +62,7 @@ function Running({ d, r }: { d: ProductDetail; r: RunningRow }) {
           on <HostLinks hosts={on} />
         </>
       ) : (
-        !r.reported && " (from the watchlist)"
+        !r.reported && " (set by hand)"
       )}
       , {open}.{support && <span className="warn-t"> {support}.</span>}
       {n === 0 && r.behind && r.latest && (
@@ -64,14 +74,21 @@ function Running({ d, r }: { d: ProductDetail; r: RunningRow }) {
               , with {knownCount(r.latestCheck.affected)} of its own
             </span>
           )}
-          .
+          .{" "}
+          <ReplaceRunning
+            product={p}
+            running={r}
+            to={r.latest}
+            label="I run this now"
+            onDone={reload}
+          />
         </>
       )}
     </p>
   );
 }
 
-function Header({ d }: { d: ProductDetail }) {
+function Header({ d, reload }: { d: ProductDetail; reload: () => void }) {
   const p = d.product;
   const own = p.origin === "image";
   return (
@@ -98,10 +115,10 @@ function Header({ d }: { d: ProductDetail }) {
         </p>
       )}
       {p.running.map((r) => (
-        <Running key={r.version} d={d} r={r} />
+        <Running key={r.version} d={d} r={r} reload={reload} />
       ))}
       {p.running.length === 0 && (
-        <p className="lead">No running version on the watchlist.</p>
+        <p className="lead">No running version set.</p>
       )}
     </>
   );
@@ -350,16 +367,18 @@ function ScanNotes({ p }: { p: ProductRow }) {
   );
 }
 
-function Body({ d }: { d: ProductDetail }) {
+function Body({ d, reload }: { d: ProductDetail; reload: () => void }) {
   const p = d.product;
   const own = p.origin === "image";
   const partial = scanIncomplete(p);
   let empty = "Nothing open against your versions.";
   if (!p.baselined) empty = "Nothing found yet, the first scan is running.";
+  else if (beingChecked(p))
+    empty = "Nothing found yet, a running version is being checked.";
   else if (partial) empty = "Nothing open in the contents read so far.";
   return (
     <>
-      <Header d={d} />
+      <Header d={d} reload={reload} />
       <ScanNotes p={p} />
       <UpgradeSteps
         product={p}
@@ -368,6 +387,7 @@ function Body({ d }: { d: ProductDetail }) {
         versions={d.versions}
         vulns={d.versionVulns}
         lines={d.lines}
+        onDone={reload}
       />
       <OpenForHowLong d={d} />
 
@@ -403,6 +423,7 @@ function Body({ d }: { d: ProductDetail }) {
           rows={d.versions}
           vulns={d.versionVulns}
           hosts={d.hosts}
+          onDone={reload}
         />
       )}
       {!own && (
@@ -438,7 +459,7 @@ export function ProductPage({ id }: { id: string }) {
       </div>
       {error && <ErrorNote error={error} onRetry={reload} stale={!!data} />}
       {data ? (
-        <Body d={data} />
+        <Body d={data} reload={reload} />
       ) : (
         <>
           <h1 className="title">{id}</h1>
