@@ -23,11 +23,28 @@ type Props = {
   onDone?: () => void;
 };
 
-export const replaceChoice = (from: string, to: string): SetChoice => ({
-  label: `Replace ${from}`,
-  question: `Now running ${to} instead of ${from}?`,
-  from,
+type Entry = Pick<RunningRow, "version" | "reported">;
+
+// A change takes only the entry set by hand: a version a host reports too
+// keeps running, and the questions say so.
+export const replaceChoice = (
+  { version, reported }: Entry,
+  to: string,
+): SetChoice => ({
+  label: `Replace ${version}`,
+  question: reported
+    ? `Also running ${to}? A host still reports ${version}.`
+    : `Now running ${to} instead of ${version}?`,
+  from: version,
   to,
+});
+
+export const removeChoice = ({ version, reported }: Entry): SetChoice => ({
+  question: reported
+    ? `Remove the entry set by hand? A host still reports ${version}.`
+    : `Stop tracking ${version}?`,
+  from: version,
+  to: "",
 });
 
 // SetRunning starts over when what it offers changes: a question reworded by
@@ -134,7 +151,7 @@ export function ReplaceRunning({
   onDone,
 }: {
   product: Pick<ProductRow, "id" | "origin">;
-  running: Pick<RunningRow, "version" | "manual">;
+  running: Pick<RunningRow, "version" | "manual" | "reported">;
   to: string;
   label: string;
   onDone?: () => void;
@@ -144,7 +161,7 @@ export function ReplaceRunning({
     <SetRunning
       productId={product.id}
       label={label}
-      choices={[replaceChoice(running.version, to)]}
+      choices={[replaceChoice(running, to)]}
       onDone={onDone}
     />
   );

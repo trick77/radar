@@ -311,6 +311,17 @@ describe("VersionsTable", () => {
       expect(setRunningMock.mock.calls).toEqual([["php", "3.4.5", "3.5.2"]]);
     });
 
+    test("replace says when a host still reports the old version", () => {
+      show({ running: [{ ...manual, reported: true }] });
+      press("3.5.2", "Set as running");
+      expect(
+        inRow("3.5.2").getByRole("button", { name: "Replace 3.4.5" }),
+      ).toHaveAttribute(
+        "title",
+        "Also running 3.5.2? A host still reports 3.4.5.",
+      );
+    });
+
     test("a choice per version set by hand, none for an agent's", () => {
       show({
         running: [
@@ -349,12 +360,17 @@ describe("VersionsTable", () => {
       ).toBeInTheDocument();
     });
 
-    test("remove a version set by hand, also one an agent reports", async () => {
-      const onDone = show({ running: [{ ...manual, reported: true }] });
+    test.each([
+      ["only set by hand", false, "Stop tracking 3.4.5?"],
+      [
+        "also reported by a host",
+        true,
+        "Remove the entry set by hand? A host still reports 3.4.5.",
+      ],
+    ])("remove a version %s", async (_, reported, question) => {
+      const onDone = show({ running: [{ ...manual, reported }] });
       press("3.4.5", "Remove");
-      expect(
-        inRow("3.4.5").getByText("Stop tracking 3.4.5?"),
-      ).toBeInTheDocument();
+      expect(inRow("3.4.5").getByText(question)).toBeInTheDocument();
       press("3.4.5", "Yes");
       await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
       expect(setRunningMock.mock.calls).toEqual([["php", "3.4.5", ""]]);

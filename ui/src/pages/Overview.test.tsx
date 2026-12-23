@@ -456,6 +456,31 @@ test("just upgraded: the old version's findings ask for nothing more", () => {
   expect(lane("PHP")).not.toHaveTextContent("The advisory names");
 });
 
+test("a judged version's urgent finding stays while another version is checked", () => {
+  const stuck = product({
+    running: [
+      running({ version: "1.0" }),
+      running({ version: "1.1", pending: true }),
+    ],
+  });
+  const soon = product({
+    id: "z",
+    name: "Zed",
+    level: "soon",
+    running: [running({ upgrade: upgrade({ level: "soon" }) })],
+  });
+  expect(headline(overview({ products: [stuck, soon] }), now).title).toBe(
+    "No upgrade known for PHP",
+  );
+  const o = overview({ products: [stuck] });
+  expect(headline(o, now).title).toBe("Nothing to install yet");
+  render(<OverviewPage state={state({ data: o })} />);
+  expect(lane("PHP")).toHaveTextContent(
+    "No upgrade knownThe advisory names 8.3.36",
+  );
+  expect(within(lane("PHP")).getByText("Being checked")).toHaveClass("l2");
+});
+
 test("an own image not fully read says so in its lane", () => {
   const products = [
     ownImage({ id: "found", name: "found", scan: scanSbomMissing }),

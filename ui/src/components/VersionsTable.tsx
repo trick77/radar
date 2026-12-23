@@ -13,7 +13,12 @@ import { Link, sep } from "../router";
 import { Cell } from "./Cell";
 import { HostLinks } from "./HostLinks";
 import { formatDate } from "./RelTime";
-import { replaceChoice, type SetChoice, SetRunning } from "./SetRunning";
+import {
+  removeChoice,
+  replaceChoice,
+  type SetChoice,
+  SetRunning,
+} from "./SetRunning";
 import { SeverityWord } from "./SignalChips";
 import { knownCount } from "./Upgrade";
 import { compareVersions } from "./VersionBar";
@@ -329,13 +334,14 @@ function SetVersion({
   let label = "Set as running";
   let choices: SetChoice[];
   if (row.running) {
-    if (!manual.some((r) => r.version === v)) return null;
+    const own = manual.find((r) => r.version === v);
+    if (!own) return null;
     label = "Remove";
-    choices = [{ question: `Stop tracking ${v}?`, from: v, to: "" }];
+    choices = [removeChoice(own)];
   } else {
     const word = product.running.length > 0 ? "Also" : "Now";
     choices = [
-      ...manual.map((r) => replaceChoice(r.version, v)),
+      ...manual.map((r) => replaceChoice(r, v)),
       { label: "Add", question: `${word} running ${v}?`, from: "", to: v },
     ];
   }

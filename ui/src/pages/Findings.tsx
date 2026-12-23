@@ -10,6 +10,7 @@ import { FindingsTable } from "../components/FindingsTable";
 import { actions, isAction, levelLabel } from "../components/LevelBadge";
 import { useApi, type ApiState } from "../data";
 import { navigate, usePageTitle } from "../router";
+import { beingChecked } from "./Overview";
 
 export { epssText } from "../components/FindingsTable";
 
@@ -152,7 +153,9 @@ export function FindingsPage({
         empty={
           filtered
             ? "No findings match these filters."
-            : `Nothing open. Radar is watching ${products.length} products.`
+            : products.some(beingChecked)
+              ? "Nothing found yet, a running version is still being checked."
+              : `Nothing open. Radar is watching ${products.length} products.`
         }
       />
     </>
