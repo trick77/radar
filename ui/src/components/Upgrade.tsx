@@ -133,7 +133,7 @@ export function UpgradeCell({ f }: { f: FindingRow }) {
         {named && (
           <span className="text-faint text-[0.85em]">
             {sep}
-            {named}
+            <span className="whitespace-nowrap">{named}</span>
           </span>
         )}
       </>

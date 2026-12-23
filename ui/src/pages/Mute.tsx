@@ -48,7 +48,7 @@ function Card({
 
   const inside = f.component !== f.productId || f.version !== f.running;
   return (
-    <div className="slate">
+    <div className="panel slate">
       <div className="min-w-0">
         <span className="pname">{f.productName}</span>{" "}
         <span className="code">{f.running}</span>

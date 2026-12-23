@@ -153,7 +153,7 @@ test("UpgradeSteps marks the upgrade to do, green when it closes all", () => {
   const items = screen.getAllByRole("listitem");
   expect(items[1]).toHaveClass("step-pick");
   expect(items[1]).toHaveTextContent(
-    "8.3.37Nothing openThe upgrade to do, supported until 31.12.2027",
+    "8.3.37The upgrade to doNothing opensupported until 31.12.2027",
   );
   expect(screen.getByText("Nothing open")).toHaveClass("text-safe");
 });

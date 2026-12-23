@@ -15,6 +15,9 @@ import { UpgradeCell } from "./Upgrade";
 
 const nbsp = String.fromCharCode(0xa0);
 
+// epssUrgent is the EPSS score from which the hub calls a finding urgent.
+export const epssUrgent = 0.5;
+
 export function epssText(epss: number | null): string {
   return epss === null ? "—" : `${(epss * 100).toFixed(1)}${nbsp}%`;
 }
@@ -91,6 +94,16 @@ function FindingRowView({
       </Cell>
       <Cell label="EPSS" className="num text-muted whitespace-nowrap">
         {epssText(f.signals.epss)}
+        {f.signals.epss !== null && (
+          <span
+            className={
+              f.signals.epss >= epssUrgent ? "gauge gauge-hot" : "gauge"
+            }
+            aria-hidden="true"
+          >
+            <i style={{ width: `${f.signals.epss * 100}%` }} />
+          </span>
+        )}
       </Cell>
       <Cell label="Upgrade to" className="ver">
         <UpgradeCell f={f} />
@@ -129,7 +142,7 @@ export function FindingsTable({
   const now = useNow();
   const cols = showProduct ? 8 : 7;
   return (
-    <div>
+    <div className="panel">
       <table className="t t-cards">
         <thead>
           <tr>

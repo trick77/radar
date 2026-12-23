@@ -1,4 +1,4 @@
-// The action a level asks for, always as a word behind its colour.
+// The action a level asks for, always as a word on its colour.
 import type { Action, FindingRow, ProductRow } from "../api/types";
 
 // actions are the counters and the findings filter, most urgent first:
@@ -42,7 +42,5 @@ export function findingAction(f: Pick<FindingRow, "level" | "action">): Action {
 // LevelBadge shows a level as its word, never with a bare number: a count
 // beside it reads as nothing in particular.
 export function LevelBadge({ level }: { level: BadgeLevel }) {
-  return (
-    <span className={`do do-${level} lv-${level}`}>{levelLabel[level]}</span>
-  );
+  return <span className={`do do-${level}`}>{levelLabel[level]}</span>;
 }

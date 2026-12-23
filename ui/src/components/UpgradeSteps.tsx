@@ -171,11 +171,13 @@ export function UpgradeSteps({
   if (ladders.length === 0) return null;
   return (
     <>
-      <h2 className="h2">What each upgrade leaves open</h2>
+      <h2 className="h2">
+        What each upgrade leaves open <small>one block per finding</small>
+      </h2>
       {ladders.map(({ r, steps }) => (
         <ul
           key={r.version}
-          className="steps"
+          className="panel steps"
           aria-label={`Upgrades of ${product.name} ${r.version}`}
         >
           {steps.map((s) => {
@@ -193,15 +195,21 @@ export function UpgradeSteps({
                 className={s.role === "pick" ? "step step-pick" : "step"}
               >
                 <Stack blocks={s.blocks} />
-                <div className="step-ver">{s.version}</div>
+                <div className="step-head">
+                  <span className="step-ver">{s.version}</span>
+                  <span className={s.role === "pick" ? "do do-clear" : "do"}>
+                    {roleText[s.role]}
+                  </span>
+                </div>
                 <div className={clean ? "step-open text-safe" : "step-open"}>
                   {openText(s)}
                   {partial && ", managed libraries not checked"}
                 </div>
-                <div className="step-sub">
-                  {roleText[s.role]}
-                  {support && `, ${support.text}`}
-                </div>
+                {support && (
+                  <span className={support.warn ? "l2 warn-t" : "l2"}>
+                    {support.text}
+                  </span>
+                )}
               </li>
             );
           })}

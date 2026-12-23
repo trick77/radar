@@ -83,7 +83,7 @@ function Meta({ d }: { d: HostDetail }) {
   const os = platform(h);
   if (os) parts.push(os);
   return (
-    <span className="l2">
+    <span className="l2 mt-1.5">
       {parts.map((p, i) => (
         <Fragment key={i}>
           {i > 0 && sep}
@@ -121,7 +121,7 @@ function ImageVersion({ im }: { im: HostImageRow }) {
 
 function ImagesTable({ images }: { images: HostImageRow[] }) {
   return (
-    <div>
+    <div className="panel">
       <table className="t t-cards">
         <thead>
           <tr>
@@ -167,7 +167,7 @@ function ImagesTable({ images }: { images: HostImageRow[] }) {
 
 function PackagesTable({ packages }: { packages: HostPackageRow[] }) {
   return (
-    <div>
+    <div className="panel">
       <table className="t t-cards">
         <thead>
           <tr>
@@ -198,7 +198,7 @@ function PackagesTable({ packages }: { packages: HostPackageRow[] }) {
 
 function Loading() {
   return (
-    <div>
+    <div className="panel">
       <table className="t">
         <tbody>
           <SkeletonRows cols={5} rows={3} />

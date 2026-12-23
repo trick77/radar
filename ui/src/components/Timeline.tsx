@@ -6,7 +6,7 @@ import { formatDateTime } from "./RelTime";
 export function Timeline({ rows }: { rows: TimelineRow[] }) {
   if (rows.length === 0) return <Empty>No events yet.</Empty>;
   return (
-    <ul className="tl plainlist">
+    <ul className="tl panel rows plainlist">
       {rows.map((r, i) => (
         <li key={`${r.at}-${i}`}>
           <time dateTime={r.at}>{formatDateTime(r.at)}</time>

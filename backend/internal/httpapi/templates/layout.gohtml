@@ -12,14 +12,15 @@
    it here. The UI's own faces are hashed Vite assets this page cannot link, so each stack's fallback does the work. */
 :root {
   color-scheme: dark;
-  --bg: #1f292c;
-  --raised: #29363a;
-  --border: #3f5055;
-  --line: #6e8288;
-  --ink: #f3f7f6;
-  --muted: #98a9ac;
-  --danger: #ff7a66;
-  --radius: 4px;
+  --bg: #1f1f1e;
+  --panel: #1b1b1a;
+  --raised: #2a2a28;
+  --border: #323230;
+  --line: #4b4a46;
+  --ink: #faf9f5;
+  --muted: #9c9a92;
+  --danger: #f0a09c;
+  --radius: 8px;
   --font-sans: system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --font-serif: Georgia, "Times New Roman", Times, serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -49,8 +50,8 @@ body {
   inset: 0;
   pointer-events: none;
   background:
-    radial-gradient(42% 54% at 50% 50%, rgba(31,41,44,.72) 0%, rgba(31,41,44,.34) 58%, transparent 100%),
-    linear-gradient(90deg, rgba(31,41,44,.5) 0%, rgba(31,41,44,.2) 46%, rgba(31,41,44,.06) 100%);
+    radial-gradient(42% 54% at 50% 50%, rgba(31,31,30,.72) 0%, rgba(31,31,30,.34) 58%, transparent 100%),
+    linear-gradient(90deg, rgba(31,31,30,.5) 0%, rgba(31,31,30,.2) 46%, rgba(31,31,30,.06) 100%);
 }
 /* z-index, because the wash is painted after the card in source order. */
 .card {
@@ -58,7 +59,10 @@ body {
   z-index: 1;
   width: 100%;
   max-width: 380px;
-  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: linear-gradient(#20201e, var(--panel));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.03), 0 12px 30px rgba(0,0,0,.28);
   padding: 36px;
   display: flex;
   flex-direction: column;
@@ -69,7 +73,7 @@ body {
 .brand {
   font-family: var(--font-serif);
   font-size: 32px;
-  font-weight: 400;
+  font-weight: 500;
   line-height: 1;
   letter-spacing: -0.01em;
 }
@@ -155,7 +159,7 @@ details .tokenform { margin-top: 14px; }
 code {
   font-family: var(--font-mono);
   font-size: 0.92em;
-  background: var(--bg);
+  background: var(--raised);
   border-radius: 4px;
   padding: 0.1em 0.35em;
 }
