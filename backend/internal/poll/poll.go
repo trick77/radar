@@ -322,11 +322,17 @@ func (ps *pass) finish(ctx context.Context) error {
 }
 
 // PassFast scans the own images not read yet and fetches their bundled advisories, fetches the fast advisory
-// sources and the releases of every product (and the Boot BOMs), then judges.
+// sources and the releases of every product (and the Boot BOMs), then judges and marks the running versions it
+// ingested as judged. No other pass marks: the per-version sources are fetched only here.
 func (p *Poller) PassFast(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	ps := p.begin()
+	// Read before the ingest: a version appearing during the pass may have missed it and waits for the next one.
+	pending, err := p.unjudgedImages(ctx)
+	if err != nil {
+		return err
+	}
 	if err := p.ownImages(ctx, ps, false); err != nil {
 		return err
 	}
@@ -335,6 +341,11 @@ func (p *Poller) PassFast(ctx context.Context) error {
 		return err
 	}
 	for _, prod := range prods {
+		if prod.Kind != store.KindImage {
+			if pending[prod.ID], err = p.unjudged(ctx, prod.ID); err != nil {
+				return err
+			}
+		}
 		targets, err := p.targets(ctx, prod)
 		if err != nil {
 			return err
@@ -357,7 +368,51 @@ func (p *Poller) PassFast(ctx context.Context) error {
 	if err := p.judgeAll(ctx, ps); err != nil {
 		return err
 	}
+	for _, prod := range prods {
+		versions := pending[prod.ID]
+		if len(versions) == 0 || !p.fastOK[prod.ID] || prod.Kind == store.KindImage && !p.imageOK[prod.ID] {
+			continue
+		}
+		if err := p.o.Store.MarkJudged(ctx, prod.ID, versions, ps.now); err != nil {
+			return err
+		}
+		ps.changed = true
+	}
 	return ps.finish(ctx)
+}
+
+// unjudged lists a product's running versions no fast pass has judged yet.
+func (p *Poller) unjudged(ctx context.Context, productID string) ([]string, error) {
+	rs, err := p.o.Store.Running(ctx, productID)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, r := range rs {
+		if r.JudgedAt == nil {
+			out = append(out, r.Version)
+		}
+	}
+	return out, nil
+}
+
+// unjudgedImages is unjudged for every own-image product, by product id: their contents are read (ownImages) before
+// the pass reaches the products.
+func (p *Poller) unjudgedImages(ctx context.Context) (map[string][]string, error) {
+	prods, err := p.o.Store.Products(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]string{}
+	for _, prod := range prods {
+		if prod.Kind != store.KindImage {
+			continue
+		}
+		if out[prod.ID], err = p.unjudged(ctx, prod.ID); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // PassSlow retries the own-image scans that failed, fetches NVD, then refreshes KEV and nuclei (after NVD, so the
