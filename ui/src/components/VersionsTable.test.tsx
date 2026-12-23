@@ -1,13 +1,34 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 
-import type { VersionRow, VulnRef } from "../api/types";
-import { product } from "../test/fixtures";
+import { setRunning } from "../api/client";
+import type {
+  ProductDetail,
+  ProductRow,
+  VersionRow,
+  VulnRef,
+} from "../api/types";
+import { product, running } from "../test/fixtures";
 import {
   compareWithRunning,
   groupVersions,
   type LineItem,
   VersionsTable,
 } from "./VersionsTable";
+
+vi.mock("../api/client", () => ({ setRunning: vi.fn() }));
+
+const setRunningMock = vi.mocked(setRunning);
+
+beforeEach(() => {
+  setRunningMock.mockReset();
+  setRunningMock.mockResolvedValue({} as ProductDetail);
+});
 
 const ensp = String.fromCharCode(0x2002);
 const sep = `${ensp}·${ensp}`;
@@ -220,7 +241,7 @@ describe("VersionsTable", () => {
   test("the vuln list links each vuln and marks the new ones", () => {
     render(<VersionsTable product={product()} rows={rows} vulns={vulns} />);
     const latest = screen.getByText("3.5.2").closest("tr")!;
-    fireEvent.click(within(latest).getByRole("button"));
+    fireEvent.click(within(latest).getByRole("button", { name: /affected/ }));
     const items = within(
       document.querySelector(".vlist") as HTMLElement,
     ).getAllByRole("listitem");
@@ -251,6 +272,98 @@ describe("VersionsTable", () => {
     expect(document.querySelector(".vfoot")).toHaveTextContent(
       "Checked for Spring Boot itself; managed libraries are checked at your version only.",
     );
+  });
+
+  describe("what runs is set per release", () => {
+    const two = [v("3.5.2", top), v("3.4.5", { running: true })];
+    const show = (over: Partial<ProductRow>, rs = two) => {
+      const onDone = vi.fn();
+      render(
+        <VersionsTable
+          product={product(over)}
+          rows={rs}
+          vulns={{}}
+          onDone={onDone}
+        />,
+      );
+      return onDone;
+    };
+    const manual = running({ version: "3.4.5" });
+    const agent = running({ version: "3.4.5", manual: false, reported: true });
+    const inRow = (version: string) =>
+      within(screen.getByText(version).closest("tr")!);
+    const buttons = (version: string) =>
+      inRow(version)
+        .queryAllByRole("button")
+        .map((b) => b.textContent);
+    const press = (version: string, name: string) =>
+      fireEvent.click(inRow(version).getByRole("button", { name }));
+
+    test("replace the version set by hand", async () => {
+      const onDone = show({ running: [manual] });
+      expect(inRow("3.4.5").getByText(/^in use/)).toHaveTextContent(
+        "in use · set by hand",
+      );
+      press("3.5.2", "Set as running");
+      expect(buttons("3.5.2")).toEqual(["Replace 3.4.5", "Add", "Cancel"]);
+      press("3.5.2", "Replace 3.4.5");
+      await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
+      expect(setRunningMock.mock.calls).toEqual([["php", "3.4.5", "3.5.2"]]);
+    });
+
+    test("a choice per version set by hand, none for an agent's", () => {
+      show({
+        running: [
+          manual,
+          running({ version: "3.3.1" }),
+          { ...agent, version: "3.2.1" },
+        ],
+      });
+      press("3.5.2", "Set as running");
+      expect(buttons("3.5.2")).toEqual([
+        "Replace 3.4.5",
+        "Replace 3.3.1",
+        "Add",
+        "Cancel",
+      ]);
+    });
+
+    test("only an agent's version: it can be added to, not removed", async () => {
+      const onDone = show({ running: [agent] });
+      expect(inRow("3.4.5").getByText(/^in use/)).toHaveTextContent(/^in use$/);
+      expect(buttons("3.4.5")).toEqual([]);
+      press("3.5.2", "Set as running");
+      expect(
+        inRow("3.5.2").getByText("Also running 3.5.2?"),
+      ).toBeInTheDocument();
+      press("3.5.2", "Yes");
+      await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
+      expect(setRunningMock.mock.calls).toEqual([["php", "", "3.5.2"]]);
+    });
+
+    test("nothing running yet", () => {
+      show({ running: [] }, [v("3.5.2", top)]);
+      press("3.5.2", "Set as running");
+      expect(
+        inRow("3.5.2").getByText("Now running 3.5.2?"),
+      ).toBeInTheDocument();
+    });
+
+    test("remove a version set by hand, also one an agent reports", async () => {
+      const onDone = show({ running: [{ ...manual, reported: true }] });
+      press("3.4.5", "Remove");
+      expect(
+        inRow("3.4.5").getByText("Stop tracking 3.4.5?"),
+      ).toBeInTheDocument();
+      press("3.4.5", "Yes");
+      await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
+      expect(setRunningMock.mock.calls).toEqual([["php", "3.4.5", ""]]);
+    });
+
+    test("an own image offers nothing", () => {
+      show({ origin: "image", running: [manual] });
+      expect(screen.queryAllByRole("button")).toHaveLength(0);
+    });
   });
 
   test("no checked row, nothing at all", () => {

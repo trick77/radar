@@ -1,6 +1,13 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 
-import type { Overview } from "../api/types";
+import { setRunning } from "../api/client";
+import type { Overview, ProductDetail } from "../api/types";
 import type { ApiState } from "../data";
 import {
   bazarr,
@@ -14,6 +21,18 @@ import {
   upgrade,
 } from "../test/fixtures";
 import { clip, closesText, headline, OverviewPage } from "./Overview";
+
+vi.mock("../api/client", () => ({
+  setRunning: vi.fn(),
+  subscribe: vi.fn(() => () => {}),
+}));
+
+const setRunningMock = vi.mocked(setRunning);
+
+beforeEach(() => {
+  setRunningMock.mockReset();
+  setRunningMock.mockResolvedValue({} as ProductDetail);
+});
 
 const clear = {
   level: "clear" as const,
@@ -322,7 +341,7 @@ test("groups go by urgency; products with nothing open are listed apart", () => 
       .map((li) => li.textContent),
   ).toEqual([
     "part 8.3.30scan incomplete: npm unknown: package-lock.json: 404 Not Found",
-    "Upper 8.3.308.6.0 is out",
+    "Upper 8.3.308.6.0 is out Done",
     "Risky 8.3.30",
     "Zed 8.3.30",
   ]);
@@ -333,6 +352,108 @@ test("groups go by urgency; products with nothing open are listed apart", () => 
       .getByRole("heading", { name: "Waiting for the first scan" })
       .closest("section"),
   ).toHaveTextContent("Fresh");
+});
+
+const doneButtons = () => screen.queryAllByRole("button", { name: "Done" });
+
+async function confirmDone(reload: () => void) {
+  fireEvent.click(screen.getByRole("button", { name: "Done" }));
+  expect(setRunningMock).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+  await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+}
+
+test("Done moves the running version to the upgrade", async () => {
+  const s = state();
+  render(<OverviewPage state={s} />);
+  await confirmDone(s.reload);
+  expect(setRunningMock.mock.calls).toEqual([["php", "8.3.30", "8.3.37"]]);
+});
+
+test("Done moves a quiet product's version to the latest", async () => {
+  const s = state({ data: overview({ products: [product(clear)] }) });
+  render(<OverviewPage state={s} />);
+  expect(doneButtons()[0].closest("a")).toBeNull();
+  await confirmDone(s.reload);
+  expect(setRunningMock.mock.calls).toEqual([["php", "8.3.30", "8.6.0"]]);
+});
+
+const agentOnly = { manual: false, reported: true };
+
+test.each<[string, Parameters<typeof product>[0], RegExp]>([
+  [
+    "an agent's version with an upgrade",
+    { running: [running({ ...agentOnly, upgrade: upgrade() })] },
+    /Upgrade to 8\.3\.37/,
+  ],
+  [
+    "a library to update",
+    {
+      running: [
+        running({ upgrade: upgrade({ version: "", components: ["zlib"] }) }),
+      ],
+    },
+    /Update zlib/,
+  ],
+  [
+    "an agent's quiet version",
+    { ...clear, running: [running(agentOnly)] },
+    /8\.6\.0 is out/,
+  ],
+  [
+    "two quiet versions",
+    { ...clear, running: [running(), running({ version: "8.4.1" })] },
+    /8\.6\.0 is out/,
+  ],
+  [
+    "an own image",
+    { origin: "image", running: [running({ upgrade: upgrade() })] },
+    /Upgrade to 8\.3\.37/,
+  ],
+])("no Done for %s", (_, over, text) => {
+  const o = overview({ products: [product(over)] });
+  const { container } = render(<OverviewPage state={state({ data: o })} />);
+  expect(container).toHaveTextContent(text);
+  expect(doneButtons()).toHaveLength(0);
+});
+
+test("a version not judged yet is being checked, not clean", () => {
+  const pending = [running({ pending: true })];
+  const o = overview({
+    counts: clear.counts,
+    products: [
+      product({ ...clear, running: pending }),
+      product({ id: "z", name: "Zed", ...clear }),
+    ],
+  });
+  expect(headline(o, now).title).toBe("Being checked");
+  const { rerender } = render(<OverviewPage state={state({ data: o })} />);
+  const section = (name: string) =>
+    screen.getByRole("heading", { name, level: 2 }).closest("section");
+  expect(section("Nothing open")).toHaveTextContent(/^Nothing openZed/);
+  expect(section("Being checked")).toHaveTextContent(
+    /^Being checkedPHP 8\.3\.30$/,
+  );
+  // Not judged is not clean: no green dot.
+  expect(section("Being checked")!.querySelector(".dot-ok")).toBeNull();
+
+  // With something open for another version it says so in its lane.
+  const busy = product({ running: [...product().running, ...pending] });
+  rerender(
+    <OverviewPage state={state({ data: overview({ products: [busy] }) })} />,
+  );
+  expect(within(lane("PHP")).getByText("Being checked")).toHaveClass("l2");
+});
+
+test("just upgraded: the old version's findings ask for nothing more", () => {
+  const p = product({ running: [running({ pending: true })] });
+  const o = overview({ products: [p] });
+  expect(headline(o, now).title).toBe("Being checked");
+  render(<OverviewPage state={state({ data: o })} />);
+  expect(lane("PHP")).toHaveTextContent(
+    "No upgrade known yetThe running version is being checked",
+  );
+  expect(lane("PHP")).not.toHaveTextContent("The advisory names");
 });
 
 test("an own image not fully read says so in its lane", () => {

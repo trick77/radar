@@ -46,6 +46,8 @@ export function running(over: Partial<RunningRow> = {}): RunningRow {
     latestInLineCheck: null,
     latestCheck: null,
     reported: false,
+    manual: true,
+    pending: false,
     upgrade: null,
     ...over,
   };
@@ -107,6 +109,7 @@ export function ownImage(over: Partial<ProductRow> = {}): ProductRow {
         latest: "",
         behind: false,
         reported: true,
+        manual: false,
       }),
     ],
     latest: "",

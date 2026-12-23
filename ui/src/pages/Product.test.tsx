@@ -6,7 +6,7 @@ import {
   within,
 } from "@testing-library/react";
 
-import { getProduct } from "../api/client";
+import { getProduct, setRunning } from "../api/client";
 import type { ProductDetail } from "../api/types";
 import {
   bazarr,
@@ -24,10 +24,12 @@ import { ProductPage } from "./Product";
 
 vi.mock("../api/client", () => ({
   getProduct: vi.fn(),
+  setRunning: vi.fn(),
   subscribe: vi.fn(() => () => {}),
 }));
 
 const getProductMock = vi.mocked(getProduct);
+const setRunningMock = vi.mocked(setRunning);
 const ensp = String.fromCharCode(0x2002);
 
 function detail(over: Partial<ProductDetail> = {}): ProductDetail {
@@ -140,7 +142,7 @@ test("header, running, lines, components, findings", async () => {
     expect(document.title).toBe(`Radar${ensp}·${ensp}Spring Boot`),
   );
   expect(document.querySelector(".lead")).toHaveTextContent(
-    "You run 3.4.0 (from the watchlist), with 1 open finding. Line 3.4 lost support on 31.12.2025.",
+    "You run 3.4.0 (set by hand), with 1 open finding. Line 3.4 lost support on 31.12.2025.",
   );
   expect(
     screen.getByRole("img", { name: /^Spring Boot: 1 open finding/ }),
@@ -195,6 +197,7 @@ test("the intro names only the hosts that report it", async () => {
   // The stored count is not what the row claims: only reporting hosts count.
   d.product.running[0].hosts = 7;
   d.product.running[0].reported = true;
+  d.product.running[0].manual = false;
   getProductMock.mockResolvedValue(d);
   render(<ProductPage id="spring-boot" />);
 
@@ -203,7 +206,7 @@ test("the intro names only the hosts that report it", async () => {
   expect(db1.closest(".lead")).toHaveTextContent(
     "You run 3.4.0 on web1, db1, with 1 open finding.",
   );
-  expect(screen.queryByText(/from the watchlist/)).toBeNull();
+  expect(screen.queryByText(/set by hand/)).toBeNull();
   // A dropped host is not named; another version's host is not listed.
   expect(screen.queryByRole("link", { name: "old1" })).toBeNull();
   expect(screen.queryByRole("link", { name: "other" })).toBeNull();
@@ -234,6 +237,49 @@ test("the first scan running is no all-clear", async () => {
     "first scan running.",
   );
   expect(screen.queryByText("Nothing open against your versions.")).toBeNull();
+});
+
+test("a version not judged yet is being checked", async () => {
+  const p = product({ running: [running({ pending: true })] });
+  getProductMock.mockResolvedValue(detail({ product: p, findings: [] }));
+  render(<ProductPage id="php" />);
+  expect(
+    await screen.findByText(
+      "Nothing found yet, a running version is being checked.",
+    ),
+  ).toBeInTheDocument();
+  expect(document.querySelector(".lead")).toHaveTextContent(
+    "You run 8.3.30 (set by hand), being checked.",
+  );
+});
+
+test("the lead sets the newer release as running and loads again", async () => {
+  getProductMock.mockResolvedValue(
+    detail({ product: product({ running: [running()] }), findings: [] }),
+  );
+  setRunningMock.mockResolvedValue(detail());
+  render(<ProductPage id="php" />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "I run this now" }),
+  );
+  getProductMock.mockResolvedValue(
+    detail({ product: product({ running: [] }), findings: [] }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+  expect(await screen.findByText("No running version set.")).toHaveClass(
+    "lead",
+  );
+  expect(setRunningMock.mock.calls).toEqual([["php", "8.3.30", "8.6.0"]]);
+});
+
+test("nothing to set in the lead for a version an agent reports", async () => {
+  const agent = running({ manual: false, reported: true });
+  getProductMock.mockResolvedValue(
+    detail({ product: product({ running: [agent] }), findings: [] }),
+  );
+  render(<ProductPage id="php" />);
+  await screen.findByText(/is out/, { selector: ".lead" });
+  expect(screen.queryByRole("button", { name: "I run this now" })).toBeNull();
 });
 
 test("a newer release with known vulnerabilities is no plain hint", async () => {

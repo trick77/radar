@@ -8,6 +8,7 @@ import {
   getOverview,
   getProduct,
   postMute,
+  setRunning,
   subscribe,
 } from "./client";
 
@@ -63,6 +64,19 @@ test("posts a mute as JSON", async () => {
   expect(calls[0].url).toBe("/api/v1/mute/tok");
   expect(calls[0].init?.method).toBe("POST");
   expect(calls[0].init?.body).toBe('{"action":"mute","note":"patched"}');
+  expect(new Headers(calls[0].init?.headers).get("Content-Type")).toBe(
+    "application/json",
+  );
+});
+
+test("posts a running version as JSON", async () => {
+  const { calls } = stubFetch(200, '{"product":{"id":"a b"}}');
+  const d = await setRunning("a b", "1.98.1", "");
+  expect(d.product.id).toBe("a b");
+  expect(calls).toHaveLength(1);
+  expect(calls[0].url).toBe("/api/v1/products/a%20b/running");
+  expect(calls[0].init?.method).toBe("POST");
+  expect(calls[0].init?.body).toBe('{"from":"1.98.1","to":""}');
   expect(new Headers(calls[0].init?.headers).get("Content-Type")).toBe(
     "application/json",
   );
