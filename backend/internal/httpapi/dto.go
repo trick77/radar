@@ -147,6 +147,12 @@ type NewestFinding struct {
 	// Level is the finding's action: its level, or nofix.
 	Level     string `json:"level"`
 	FirstSeen string `json:"firstSeen"`
+	// Triggers say why the finding has its level.
+	Triggers []string `json:"triggers"`
+	FixedIn  string   `json:"fixedIn"`
+	// NoFixReason and NoFixRelease are the FindingRow's.
+	NoFixReason  string `json:"nofixReason,omitempty"`
+	NoFixRelease string `json:"nofixRelease,omitempty"`
 }
 
 // ProductRow is a product with its running versions and open findings at a glance.
@@ -352,6 +358,8 @@ type ProductDetail struct {
 	Resolved     []FindingRow       `json:"resolved"`
 	Trend        []TrendPoint       `json:"trend"`
 	Hosts        []ProductHost      `json:"hosts"`
+	// Exposure is the product's open and recently closed findings over time.
+	Exposure []ExposureRow `json:"exposure"`
 }
 
 // RangeRow is an affected version range.
@@ -756,6 +764,22 @@ func (r *reader) action(f store.Finding) (string, error) {
 	return patch.Action(f.Level, pf.fix.Patchable(f)), nil
 }
 
+// noFix is why f, with that action, has no stable fix, and the release still without an image; both "" unless the
+// action is nofix.
+func (r *reader) noFix(f store.Finding, action string) (reason, release string, err error) {
+	if action != patch.ActionNoFix {
+		return "", "", nil
+	}
+	pf, err := r.productFacts(r.byID[f.ProductID]) // known product: only those can be nofix
+	if err != nil {
+		return "", "", err
+	}
+	if reason = pf.fix.Reason(f); reason == patch.ReasonNoImage {
+		release = pf.fix.NoImageRelease(f)
+	}
+	return reason, release, nil
+}
+
 // findingRow builds a FindingRow.
 func (r *reader) findingRow(f store.Finding) (FindingRow, error) {
 	vi, err := r.vuln(f.VulnID)
@@ -766,15 +790,9 @@ func (r *reader) findingRow(f store.Finding) (FindingRow, error) {
 	if err != nil {
 		return FindingRow{}, err
 	}
-	reason, noFixRelease := "", ""
-	if action == patch.ActionNoFix {
-		pf, err := r.productFacts(r.byID[f.ProductID]) // known product: only those can be nofix
-		if err != nil {
-			return FindingRow{}, err
-		}
-		if reason = pf.fix.Reason(f); reason == patch.ReasonNoImage {
-			noFixRelease = pf.fix.NoImageRelease(f)
-		}
+	reason, noFixRelease, err := r.noFix(f, action)
+	if err != nil {
+		return FindingRow{}, err
 	}
 	pkg, _, err := r.firstPackage(f.ProductID, f.Component)
 	if err != nil {
@@ -1022,9 +1040,14 @@ func (r *reader) productRow(p store.Product, open []store.Finding) (ProductRow, 
 		if err != nil {
 			return ProductRow{}, err
 		}
+		reason, release, err := r.noFix(*top, topAction)
+		if err != nil {
+			return ProductRow{}, err
+		}
 		row.Level = topAction
 		row.Newest = &NewestFinding{VulnID: top.VulnID, Summary: vi.vuln.Summary, Level: topAction,
-			FirstSeen: ts(top.FirstSeen)}
+			FirstSeen: ts(top.FirstSeen), Triggers: list(top.Triggers), FixedIn: top.FixedIn, NoFixReason: reason,
+			NoFixRelease: release}
 	}
 	return row, nil
 }
