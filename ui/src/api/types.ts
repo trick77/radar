@@ -103,6 +103,11 @@ export type RunningUpgrade = {
   closes: number;
   open: number;
   components: string[];
+  // componentsFirst: a library's finding is more urgent than all of the
+  // product's own, so version is not known to help with it.
+  componentsFirst: boolean;
+  // check is what is known about version's own vulnerabilities.
+  check: TargetCheck | null;
 };
 
 // ExposureRow is how long a finding has been open, or was (to set).

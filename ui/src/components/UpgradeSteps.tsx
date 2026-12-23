@@ -180,7 +180,13 @@ export function UpgradeSteps({
         >
           {steps.map((s) => {
             const support = s.line ? supportLine(s.line) : null;
-            const clean = s.blocks?.length === 0 && s.complete;
+            // Only the product itself was checked at another version.
+            const partial =
+              product.checkScope === "self" &&
+              s.role !== "running" &&
+              s.blocks !== null &&
+              s.libraries === 0;
+            const clean = s.blocks?.length === 0 && s.complete && !partial;
             return (
               <li
                 key={s.version}
@@ -190,6 +196,7 @@ export function UpgradeSteps({
                 <div className="step-ver">{s.version}</div>
                 <div className={clean ? "step-open text-safe" : "step-open"}>
                   {openText(s)}
+                  {partial && ", managed libraries not checked"}
                 </div>
                 <div className="step-sub">
                   {roleText[s.role]}

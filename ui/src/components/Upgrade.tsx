@@ -47,7 +47,11 @@ export function knownText(
 // word, else "older-line" when the only version named is no upgrade (the hub
 // cannot tell for a library or before it knows the releases).
 export function nofixReason(f: FindingRow): NofixReason | undefined {
-  if (f.nofixReason || f.fixRelease || !f.fixedIn) return f.nofixReason;
+  if (f.nofixReason || f.fixRelease) return f.nofixReason;
+  // Only plain numbers: whether "1.1.1k" or "3.0.0.SP1" is newer than the
+  // release without it depends on the ecosystem.
+  const plain = /^v?\d+(\.\d+)*$/;
+  if (!plain.test(f.fixedIn) || !plain.test(f.version)) return undefined;
   return compareVersions(f.fixedIn, f.version) <= 0 ? "older-line" : undefined;
 }
 

@@ -25,6 +25,11 @@ type RunningUpgrade struct {
 	// Components are the libraries with a fixed version of their own, sorted, never null. That version is the
 	// library's, not a product release: which release carries it is not known.
 	Components []string `json:"components"`
+	// ComponentsFirst is set when a library's finding is more urgent than all of the product's own: Version is then
+	// not known to help with what Level is about.
+	ComponentsFirst bool `json:"componentsFirst"`
+	// Check is what is known about Version's own vulnerabilities, null when it was not checked.
+	Check *TargetCheck `json:"check"`
 }
 
 // ExposureRow is how long a finding has been open, or was.
@@ -66,12 +71,17 @@ func (r *reader) upgrade(p store.Product, pf *productFacts, running string, open
 		targets = append(targets, t)
 		urgent = urgent || f.Level != store.LevelWatch
 	}
+	own := 0 // the rank of the product's own most urgent target
 	for _, t := range targets {
 		if urgent && t.level == store.LevelWatch {
 			continue
 		}
-		if patch.ActionRank(t.level) > patch.ActionRank(out.Level) {
+		rank := patch.ActionRank(t.level)
+		if rank > patch.ActionRank(out.Level) {
 			out.Level = t.level
+		}
+		if t.version != "" {
+			own = max(own, rank)
 		}
 		if t.version == "" {
 			if !slices.Contains(out.Components, t.component) {
@@ -84,6 +94,7 @@ func (r *reader) upgrade(p store.Product, pf *productFacts, running string, open
 		}
 	}
 	slices.Sort(out.Components)
+	out.ComponentsFirst = own < patch.ActionRank(out.Level)
 	if out.Version == "" {
 		if len(out.Components) == 0 {
 			return nil, nil
@@ -94,7 +105,10 @@ func (r *reader) upgrade(p store.Product, pf *productFacts, running string, open
 	if err != nil {
 		return nil, err
 	}
-	check := checks[out.Version]
+	check, checked := checks[out.Version]
+	if checked {
+		out.Check = &TargetCheck{Affected: len(check.Affected), Unknown: len(check.Unknown), Complete: check.Complete}
+	}
 	line := lineOf(pf.scheme, out.Version)
 	for _, t := range targets {
 		if t.version == "" || versionAbove(pf.scheme, t.version, out.Version) ||
@@ -134,13 +148,28 @@ func versionAbove(sc vercmp.Scheme, a, b string) bool {
 	return err == nil && c > 0
 }
 
+// handedOver reports whether the resolved finding f went on as its successor. After a rollback the reopened finding
+// keeps the successor it once had, and the two name each other: the one resolved last is where it ended.
+func handedOver(f store.Finding, byID map[int64]store.Finding) bool {
+	s, ok := byID[f.SuccessorID]
+	if !ok {
+		return false
+	}
+	if s.ResolvedAt == nil {
+		return true
+	}
+	return cmp.Or(s.ResolvedAt.Compare(*f.ResolvedAt), cmp.Compare(s.ID, f.ID)) > 0
+}
+
 // exposure is each product's findings over time: the open ones, most urgent first, then the oldest, and the ones
 // closed within exposureWindow. A finding handed over to a successor (the running version changed, the vuln stayed)
 // is not closed: the successor starts where the first of its predecessors did.
 func (r *reader) exposure(all []store.Finding) (map[string][]ExposureRow, error) {
 	began := map[int64]time.Time{}
 	prev := map[int64][]store.Finding{}
+	byID := make(map[int64]store.Finding, len(all))
 	for _, f := range all {
+		byID[f.ID] = f
 		if f.SuccessorID != 0 {
 			prev[f.SuccessorID] = append(prev[f.SuccessorID], f)
 		}
@@ -167,8 +196,7 @@ func (r *reader) exposure(all []store.Finding) (map[string][]ExposureRow, error)
 	}
 	items := map[string][]item{}
 	for _, f := range all {
-		// A finding reopened by a rollback keeps the successor it once had: only a resolved one was handed over.
-		if f.ResolvedAt != nil && (f.SuccessorID != 0 || r.now.Sub(*f.ResolvedAt) > exposureWindow) {
+		if f.ResolvedAt != nil && (handedOver(f, byID) || r.now.Sub(*f.ResolvedAt) > exposureWindow) {
 			continue
 		}
 		if _, ok := r.byID[f.ProductID]; !ok {

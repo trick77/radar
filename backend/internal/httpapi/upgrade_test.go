@@ -51,6 +51,9 @@ func TestUpgrade(t *testing.T) {
 			f("A", "zlib", "1.3", store.LevelSoon), f("B", "php", "8.3.36", store.LevelWatch),
 			f("C", "curl", "8.1", store.LevelWatch)},
 			&RunningUpgrade{Level: store.LevelSoon, Open: 3, Components: []string{"zlib"}}},
+		{"a library more urgent than the product's own", []store.Finding{f("A", "zlib", "1.3", store.LevelNow),
+			f("B", "php", "8.3.36", store.LevelSoon)}, &RunningUpgrade{Version: "8.3.36", Closes: 1, Open: 2,
+			Components: []string{"zlib"}, ComponentsFirst: true}},
 		{"watch findings of the product and a library", []store.Finding{f("A", "zlib", "1.3", store.LevelWatch),
 			f("B", "php", "8.3.36", store.LevelWatch)}, &RunningUpgrade{Version: "8.3.36", Level: store.LevelWatch,
 			Closes: 1, Open: 2, Components: []string{"zlib"}}},
@@ -73,6 +76,12 @@ func TestUpgrade(t *testing.T) {
 				checks: map[string]store.ReleaseCheck{"8.5.0": {Affected: []string{"LISTED"}, Complete: true}}}
 			if tt.want != nil && tt.want.Level == "" {
 				tt.want.Level = store.LevelNow
+			}
+			if tt.want != nil && tt.want.Version == "" {
+				tt.want.ComponentsFirst = true
+			}
+			if tt.want != nil && tt.want.Version == "8.5.0" {
+				tt.want.Check = &TargetCheck{Affected: 1, Complete: true}
 			}
 			got, err := (&reader{}).upgrade(store.Product{ID: "php"}, pf, "8.3.30", tt.fs)
 			must(t, err)
@@ -104,6 +113,11 @@ func TestExposure(t *testing.T) {
 		{ID: 9, VulnID: "BACK", ProductID: "img", FixedIn: "2", Level: store.LevelSoon, FirstSeen: ago(30), SuccessorID: 10},
 		{ID: 10, VulnID: "BACK", ProductID: "img", FixedIn: "2", Level: store.LevelSoon, FirstSeen: ago(8), ResolvedAt: at(2),
 			SuccessorID: 9},
+		// The same, fixed since: one closed bar.
+		{ID: 11, VulnID: "BACK-CLOSED", ProductID: "img", FixedIn: "2", Level: store.LevelSoon, FirstSeen: ago(35),
+			ResolvedAt: at(12), SuccessorID: 12},
+		{ID: 12, VulnID: "BACK-CLOSED", ProductID: "img", FixedIn: "2", Level: store.LevelSoon, FirstSeen: ago(20),
+			ResolvedAt: at(15), SuccessorID: 11},
 		{ID: 8, VulnID: "GONE", ProductID: "no-such-product", Level: store.LevelNow, FirstSeen: ago(5)},
 	})
 	must(t, err)
@@ -113,6 +127,7 @@ func TestExposure(t *testing.T) {
 		{VulnID: "NOFIX", Action: "nofix", From: ts(ago(5))},
 		{VulnID: "WATCH", Action: "watch", From: ts(ago(90))},
 		{VulnID: "CLOSED", Action: "now", From: ts(ago(50)), To: tsPtr(at(10))},
+		{VulnID: "BACK-CLOSED", Action: "soon", From: ts(ago(35)), To: tsPtr(at(12))},
 	}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("exposure = %+v, want %+v", got, want)
