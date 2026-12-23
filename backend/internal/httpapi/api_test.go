@@ -32,7 +32,8 @@ func TestOverview(t *testing.T) {
 
 	lite := ov.Products[0]
 	if lite.Level != "now" || lite.Counts != (Counts{Now: 1, Watch: 1}) || !lite.Baselined ||
-		lite.Newest == nil || lite.Newest.VulnID != "CVE-2026-1111" {
+		lite.Newest == nil || lite.Newest.VulnID != "CVE-2026-1111" ||
+		!reflect.DeepEqual(lite.Newest.Triggers, []string{"kev", "critical"}) || lite.Newest.FixedIn != "1.99.0" {
 		t.Errorf("litellm = %+v", lite)
 	}
 
@@ -142,7 +143,7 @@ func TestProduct(t *testing.T) {
 	if want := []string{"8.4:supported", "8.3:ending", "8.2:supported", "8.1:eol"}; !reflect.DeepEqual(lines, want) {
 		t.Errorf("php lines = %v, want %v", lines, want)
 	}
-	if len(php.Findings) != 0 || len(php.Resolved) != 1 {
+	if len(php.Findings) != 0 || len(php.Resolved) != 1 || len(php.Exposure) != 1 || php.Exposure[0].To == nil {
 		t.Errorf("php findings = %+v resolved = %+v", php.Findings, php.Resolved)
 	}
 
