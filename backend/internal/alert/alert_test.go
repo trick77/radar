@@ -63,7 +63,7 @@ func newEnv(t *testing.T) *env {
 		{ID: "litellm", Name: "LiteLLM", Kind: watch.KindPyPI, Package: "litellm", Running: []string{"1.82.0"}},
 		{ID: "php", Name: "PHP", Kind: watch.KindPHP, Running: []string{"8.3.1"}},
 	}}
-	if err := st.SyncWatchlist(t.Context(), wl, t0); err != nil {
+	if _, err := st.SyncWatchlist(t.Context(), wl, t0); err != nil {
 		t.Fatal(err)
 	}
 	e := &env{t: t, st: st, snd: &fakeSender{}, now: t0}
@@ -526,13 +526,13 @@ func TestPlan_baselineSummaryAgainAfterRemoveAndReAdd(t *testing.T) {
 	e.baselined("litellm")
 
 	php := watch.Product{ID: "php", Name: "PHP", Kind: watch.KindPHP, Running: []string{"8.3.1"}}
-	if err := e.st.SyncWatchlist(t.Context(), watch.Watchlist{Products: []watch.Product{php}}, e.now); err != nil {
+	if _, err := e.st.SyncWatchlist(t.Context(), watch.Watchlist{Products: []watch.Product{php}}, e.now); err != nil {
 		t.Fatal(err)
 	}
 	lite := watch.Product{ID: "litellm", Name: "LiteLLM", Kind: watch.KindPyPI, Package: "litellm",
 		Running: []string{"1.82.0"}}
 	e.now = e.now.Add(time.Hour)
-	if err := e.st.SyncWatchlist(t.Context(), watch.Watchlist{Products: []watch.Product{lite, php}}, e.now); err != nil {
+	if _, err := e.st.SyncWatchlist(t.Context(), watch.Watchlist{Products: []watch.Product{lite, php}}, e.now); err != nil {
 		t.Fatal(err)
 	}
 	f := e.finding("litellm", "CVE-2026-1", store.LevelNow, true, "kev")

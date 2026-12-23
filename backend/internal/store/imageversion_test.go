@@ -45,7 +45,7 @@ func TestImageVersion_roundTrip(t *testing.T) {
 	}
 
 	// Removing the product from the watchlist removes its answers.
-	if err := s.SyncWatchlist(ctx, load(t, hostsWatchlistNoLiteLLM), later); err != nil {
+	if _, err := s.SyncWatchlist(ctx, load(t, hostsWatchlistNoLiteLLM), later); err != nil {
 		t.Fatal(err)
 	}
 	if all, err := s.ImageVersions(ctx); err != nil || !reflect.DeepEqual(all, []ImageVersion{phpHit}) {

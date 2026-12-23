@@ -227,10 +227,14 @@ func serve(log *slog.Logger) error {
 			log.Error("close store", logging.Err(err))
 		}
 	}()
-	if err := st.SyncWatchlist(ctx, wl, time.Now()); err != nil {
+	ignored, err := st.SyncWatchlist(ctx, wl, time.Now())
+	if err != nil {
 		return fmt.Errorf("sync watchlist: %w", err)
 	}
 	log.Info("watchlist synced", "products", len(wl.Products))
+	if len(ignored) > 0 {
+		log.Info("watchlist running ignored, versions are set in the UI", "products", ignored)
+	}
 	gone, err := st.DeleteUncoveredImageProducts(ctx, wl.OwnImage)
 	if err != nil {
 		return fmt.Errorf("own images: %w", err)

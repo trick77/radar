@@ -23,7 +23,7 @@ const ownImage = "ghcr.io/trick77/radar-agent"
 func imageStore(t *testing.T) *Store {
 	t.Helper()
 	s := open(t)
-	if err := s.SyncWatchlist(t.Context(), load(t, hostsWatchlistNoLiteLLM), t0); err != nil {
+	if _, err := s.SyncWatchlist(t.Context(), load(t, hostsWatchlistNoLiteLLM), t0); err != nil {
 		t.Fatal(err)
 	}
 	addImageProduct(t, s, "trick77-radar-agent", ownImage)

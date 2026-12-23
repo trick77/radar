@@ -13,8 +13,18 @@ import (
 	"github.com/trick77/radar/internal/watch"
 )
 
-// SourceFile is the running_version source of the watchlist's versions.
-const SourceFile = "file"
+// SourceManual is the running_version source of the versions set by hand in the UI, seeded from the watchlist for a
+// product new to Radar.
+const SourceManual = "manual"
+
+var (
+	// ErrNotFound is returned when no product of that id exists.
+	ErrNotFound = errors.New("store: no such product")
+	// ErrNotManual is returned when the product takes no manual versions: an own image's come from the hosts.
+	ErrNotManual = errors.New("store: product takes no manual versions")
+	// ErrConflict is returned when the manual version to replace or remove is not there (any more).
+	ErrConflict = errors.New("store: no such manual version")
+)
 
 // Component roles.
 const (
@@ -110,38 +120,58 @@ func fingerprint(cs []wantComponent) string {
 	return strings.Join(lines, "\n")
 }
 
-// SyncWatchlist brings the product, component and watchlist running_version rows in step with w, in one
-// transaction. An existing product keeps its first_seen and baseline_at, a version still listed keeps its since; a
-// watchlist product no longer listed goes with everything it owns. Image products stay; one whose id the watchlist
-// now lists becomes that watchlist product (takeImageProduct).
-func (s *Store) SyncWatchlist(ctx context.Context, w watch.Watchlist, now time.Time) (err error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+// SyncWatchlist brings the product and component rows in step with w, in one transaction. An existing product keeps
+// its first_seen, baseline_at and running versions: w's running versions are only the start value of a product new to
+// Radar. ignored lists, in watchlist order, the known products whose running: differs from their manual versions. A
+// watchlist product no longer listed goes with everything it owns. Image products stay; one whose id the watchlist now
+// lists becomes that watchlist product (takeImageProduct).
+func (s *Store) SyncWatchlist(ctx context.Context, w watch.Watchlist, now time.Time) (ignored []string, err error) {
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		listed := make([]any, 0, len(w.Products))
+		for i, p := range w.Products {
+			differs, err := syncProduct(ctx, tx, p, i, now)
+			if err != nil {
+				return fmt.Errorf("product %s: %w", p.ID, err)
+			}
+			if differs {
+				ignored = append(ignored, p.ID)
+			}
+			listed = append(listed, p.ID)
+		}
+		del := `DELETE FROM product WHERE origin = '` + OriginFile + `'`
+		if len(listed) > 0 {
+			del += ` AND id NOT IN (` + placeholders(len(listed)) + `)` //nolint:gosec // G202: only "?" placeholders are concatenated
+		}
+		_, err := tx.ExecContext(ctx, del, listed...)
+		return err
+	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer func() {
-		if err != nil {
-			_ = tx.Rollback()
-		}
-	}()
-	listed := make([]any, 0, len(w.Products))
-	for i, p := range w.Products {
-		if err := syncProduct(ctx, tx, p, i, now); err != nil {
-			return fmt.Errorf("product %s: %w", p.ID, err)
-		}
-		listed = append(listed, p.ID)
-	}
-	del := `DELETE FROM product WHERE origin = '` + OriginFile + `'`
-	if len(listed) > 0 {
-		del += ` AND id NOT IN (` + strings.TrimSuffix(strings.Repeat("?,", len(listed)), ",") + `)` //nolint:gosec // G202: only "?" placeholders are concatenated
-	}
-	if _, err := tx.ExecContext(ctx, del, listed...); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return ignored, nil
 }
 
-func syncProduct(ctx context.Context, tx *sql.Tx, p watch.Product, position int, now time.Time) error {
+// syncProduct writes one watchlist product. ignored: it was known before and its running: differs from what is stored.
+func syncProduct(ctx context.Context, tx *sql.Tx, p watch.Product, position int, now time.Time) (ignored bool, err error) {
+	var known bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM product WHERE id = ?)`, p.ID).Scan(&known); err != nil {
+		return false, err
+	}
+	if err := writeProduct(ctx, tx, p, position, now); err != nil {
+		return false, err
+	}
+	if known {
+		return runningDiffers(ctx, tx, p)
+	}
+	for _, v := range p.Running {
+		if err := insertManual(ctx, tx, p.ID, v, now); err != nil {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+func writeProduct(ctx context.Context, tx *sql.Tx, p watch.Product, position int, now time.Time) error {
 	if err := takeImageProduct(ctx, tx, p.ID); err != nil {
 		return err
 	}
@@ -158,10 +188,7 @@ func syncProduct(ctx context.Context, tx *sql.Tx, p watch.Product, position int,
 	if err != nil {
 		return err
 	}
-	if err := syncComponents(ctx, tx, p.ID, components(p)); err != nil {
-		return err
-	}
-	return syncRunning(ctx, tx, p.ID, p.Running, now)
+	return syncComponents(ctx, tx, p.ID, components(p))
 }
 
 // takeImageProduct turns an image product holding id into a watchlist product: origin file, no image, and its
@@ -314,44 +341,98 @@ func syncComponents(ctx context.Context, tx *sql.Tx, productID string, want []wa
 	return nil
 }
 
-func syncRunning(ctx context.Context, tx *sql.Tx, productID string, versions []string, now time.Time) error {
-	rows, err := tx.QueryContext(ctx, `SELECT version FROM running_version WHERE product_id = ? AND source = ?`,
-		productID, SourceFile)
-	if err != nil {
-		return err
+// runningDiffers tells whether p names running versions and they are not, as a set, its stored manual ones.
+func runningDiffers(ctx context.Context, tx *sql.Tx, p watch.Product) (bool, error) {
+	if len(p.Running) == 0 {
+		return false, nil
 	}
-	var gone []string
+	rows, err := tx.QueryContext(ctx, `SELECT version FROM running_version WHERE product_id = ? AND source = ?`,
+		p.ID, SourceManual)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = rows.Close() }()
+	var have []string
 	for rows.Next() {
 		var v string
 		if err := rows.Scan(&v); err != nil {
-			_ = rows.Close()
-			return err
+			return false, err
 		}
-		if !slices.Contains(versions, v) {
-			gone = append(gone, v)
-		}
+		have = append(have, v)
 	}
 	if err := rows.Err(); err != nil {
-		_ = rows.Close()
+		return false, err
+	}
+	slices.Sort(have)
+	want := slices.Compact(slices.Sorted(slices.Values(p.Running)))
+	return !slices.Equal(have, want), nil
+}
+
+// insertManual adds a manual version, 0 hosts since no host reports it; one already there stays as it is.
+func insertManual(ctx context.Context, tx *sql.Tx, productID, version string, now time.Time) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO running_version (product_id, version, source, hosts, since)
+		VALUES (?, ?, ?, 0, ?) ON CONFLICT (product_id, version, source) DO NOTHING`,
+		productID, version, SourceManual, now.Unix())
+	return err
+}
+
+// SetManualRunning adds (from ""), replaces or removes (to "") a manual version of a watchlist product, in one
+// transaction; adding one already there changes nothing. first: the product had no running version of any source
+// before. ErrNotFound for an unknown product, ErrNotManual for an image product, ErrConflict when from is no manual
+// version of the product or both are "".
+func (s *Store) SetManualRunning(ctx context.Context, productID, from, to string, now time.Time) (first bool, err error) {
+	if from == "" && to == "" {
+		return false, ErrConflict
+	}
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		var origin string
+		var hasFrom bool
+		err := tx.QueryRowContext(ctx, `SELECT origin,
+			NOT EXISTS (SELECT 1 FROM running_version WHERE product_id = p.id),
+			EXISTS (SELECT 1 FROM running_version WHERE product_id = p.id AND version = ? AND source = ?)
+			FROM product p WHERE id = ?`, from, SourceManual, productID).Scan(&origin, &first, &hasFrom)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return ErrNotFound
+		case err != nil:
+			return err
+		case origin == OriginImage:
+			return ErrNotManual
+		case from != "" && !hasFrom:
+			return ErrConflict
+		}
+		if to != "" {
+			if err := insertManual(ctx, tx, productID, to, now); err != nil {
+				return err
+			}
+		}
+		if from == "" || from == to {
+			return nil
+		}
+		_, err = tx.ExecContext(ctx, `DELETE FROM running_version WHERE product_id = ? AND version = ? AND source = ?`,
+			productID, from, SourceManual)
 		return err
+	})
+	if err != nil {
+		return false, err
 	}
-	_ = rows.Close()
-	for _, v := range gone {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM running_version WHERE product_id = ? AND version = ? AND source = ?`,
-			productID, v, SourceFile); err != nil {
-			return err
-		}
+	return first, nil
+}
+
+// MarkJudged records that a pass has judged exactly these versions of a product, whatever their source; a version
+// judged before keeps its time.
+func (s *Store) MarkJudged(ctx context.Context, productID string, versions []string, now time.Time) error {
+	if len(versions) == 0 {
+		return nil
 	}
-	// hosts = 0: no host reports a watchlist version. The update corrects rows written before with the column's
-	// default 1; since stays.
+	args := []any{now.Unix(), productID}
 	for _, v := range versions {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO running_version (product_id, version, source, hosts, since)
-			VALUES (?, ?, ?, 0, ?) ON CONFLICT (product_id, version, source) DO UPDATE SET hosts = 0`,
-			productID, v, SourceFile, now.Unix()); err != nil {
-			return err
-		}
+		args = append(args, v)
 	}
-	return nil
+	//nolint:gosec // G202: only "?" placeholders are concatenated
+	_, err := s.db.ExecContext(ctx, `UPDATE running_version SET judged_at = ? WHERE product_id = ? AND judged_at IS NULL
+		AND version IN (`+placeholders(len(versions))+`)`, args...)
+	return err
 }
 
 // Products lists every product in watchlist order, the image products after it by id.
@@ -440,7 +521,7 @@ func (s *Store) Packages(ctx context.Context, componentID int64) ([]ComponentPac
 
 // Running lists a product's running versions, of every source, by version and source.
 func (s *Store) Running(ctx context.Context, productID string) ([]RunningVersion, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT product_id, version, source, hosts, since FROM running_version
+	rows, err := s.db.QueryContext(ctx, `SELECT product_id, version, source, hosts, since, judged_at FROM running_version
 		WHERE product_id = ? ORDER BY version, source`, productID)
 	if err != nil {
 		return nil, err
@@ -449,13 +530,18 @@ func (s *Store) Running(ctx context.Context, productID string) ([]RunningVersion
 	var out []RunningVersion
 	for rows.Next() {
 		var (
-			v     RunningVersion
-			since int64
+			v      RunningVersion
+			since  int64
+			judged sql.NullInt64
 		)
-		if err := rows.Scan(&v.ProductID, &v.Version, &v.Source, &v.Hosts, &since); err != nil {
+		if err := rows.Scan(&v.ProductID, &v.Version, &v.Source, &v.Hosts, &since, &judged); err != nil {
 			return nil, err
 		}
 		v.Since = time.Unix(since, 0).UTC()
+		if judged.Valid {
+			t := time.Unix(judged.Int64, 0).UTC()
+			v.JudgedAt = &t
+		}
 		out = append(out, v)
 	}
 	return out, rows.Err()

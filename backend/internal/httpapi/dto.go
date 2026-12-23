@@ -872,7 +872,7 @@ func (r *reader) productFacts(p store.Product) (*productFacts, error) {
 	}
 	counted := map[string]bool{}
 	for _, rv := range running {
-		if rv.Source != store.SourceFile {
+		if rv.Source != store.SourceManual {
 			counted[rv.Version] = true
 		}
 	}
