@@ -235,7 +235,12 @@ const maxSegments = 24;
 // below say the same.
 function Meter({ u }: { u: RunningUpgrade }) {
   const n = Math.min(u.open, maxSegments);
-  const on = Math.floor((u.closes / Math.max(u.open, 1)) * n);
+  // Rounded down, so only an upgrade that closes all fills it; but one that
+  // closes anything shows.
+  const on = Math.max(
+    Math.min(u.closes, 1),
+    Math.floor((u.closes / Math.max(u.open, 1)) * n),
+  );
   return (
     <div className="meter" aria-hidden="true">
       {Array.from({ length: n }, (_, i) => (

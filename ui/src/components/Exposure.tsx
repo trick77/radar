@@ -44,14 +44,19 @@ export function months(now: number): { name: string; at: number }[] {
   }
 }
 
-// AxisLabels names the months; one too close to "today" stays out.
+// AxisLabels names the months; one too close to "today" stays out, on a narrow
+// axis (axis-late) from further away.
 export function AxisLabels({ now }: { now: number }) {
   return (
     <div className="axis" aria-hidden="true">
       {months(now)
         .filter((m) => m.at < 86)
         .map((m) => (
-          <span key={m.at} style={{ left: `${m.at}%` }}>
+          <span
+            key={m.at}
+            className={m.at > 68 ? "axis-late" : undefined}
+            style={{ left: `${m.at}%` }}
+          >
             {m.name}
           </span>
         ))}

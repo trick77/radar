@@ -126,8 +126,9 @@ function OpenForHowLong({ d }: { d: ProductDetail }) {
 }
 
 // supportTone is red only for an ended line that runs: the rest of the ended
-// ones are history.
+// ones are history. Without a date SupportText calls the support unknown.
 function supportTone(l: LineRow) {
+  if (!l.eol) return undefined;
   if (l.support === "supported") return "ok";
   if (l.support === "ending") return "warn";
   return l.support === "eol" && l.running ? "bad" : undefined;

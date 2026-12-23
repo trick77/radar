@@ -481,6 +481,7 @@ body {
     font-size: 13px;
   }
   .axis {
+    container-type: inline-size;
     position: relative;
     height: 20px;
     color: var(--color-faint);
@@ -494,6 +495,11 @@ body {
   .axis .axis-now {
     right: 0;
     color: var(--color-text);
+  }
+  @container (max-width: 420px) {
+    .axis .axis-late {
+      display: none;
+    }
   }
   .key {
     display: flex;
@@ -988,8 +994,11 @@ body {
   }
 
   /* Versions, release lines, components. */
+  /* It names versions: their case counts. */
   .t .you {
     margin-left: 10px;
+    letter-spacing: 0;
+    text-transform: none;
     white-space: normal;
   }
   .vtable tr.vline td {
