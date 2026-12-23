@@ -1,9 +1,13 @@
-// A finding's signals as words; what is being exploited stands out.
+// A finding's signals as words; what is exploited or critical stands out.
 import type { FindingRow, Severity } from "../api/types";
 
 export function SeverityWord({ severity }: { severity: Severity }) {
   if (severity === "none") return null;
-  return <span className="pill">{severity}</span>;
+  return (
+    <span className={severity === "critical" ? "pill pill-hot" : "pill"}>
+      {severity}
+    </span>
+  );
 }
 
 export function SignalChips({ finding }: { finding: FindingRow }) {
