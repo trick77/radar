@@ -35,6 +35,8 @@ type fixture struct {
 	// host is enrolled with hostToken; inv takes its reports.
 	host store.Host
 	inv  *inventory.Service
+	// kicks is what the handler asked the poller for, in order.
+	kicks []bool
 }
 
 // hostToken is the fixture host's agent token.
@@ -187,7 +189,7 @@ func newFixture(t *testing.T) *fixture {
 		Now: func() time.Time { return now }, DropAfter: 7 * 24 * time.Hour, OnChange: fx.hub.Publish})
 	fx.h = New(Deps{Log: quiet(), Dist: built, Store: st, Secret: secret, Events: fx.hub,
 		Now: func() time.Time { return now }, Inventory: fx.inv, AdminToken: adminToken, MCPToken: mcpToken,
-		PublicURL: publicURL})
+		PublicURL: publicURL, Kick: func(full bool) { fx.kicks = append(fx.kicks, full) }})
 	return fx
 }
 
