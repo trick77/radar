@@ -80,7 +80,8 @@ func newFixture(t *testing.T) *fixture {
 		{ID: "php", Name: "PHP", Kind: watch.KindPHP, Running: []string{"8.1.2", "8.3.30"}},
 		{ID: "quiet", Name: "Quiet", Kind: watch.KindPackagist, Package: "acme/quiet"},
 	}}
-	must(t, st.SyncWatchlist(ctx, wl, day("2026-10-01")))
+	_, err = st.SyncWatchlist(ctx, wl, day("2026-10-01"))
+	must(t, err)
 	must(t, st.SetBaseline(ctx, "litellm", day("2026-10-02")))
 
 	rel := func(v string, pre, yanked bool, published time.Time) source.Release {

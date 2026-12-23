@@ -64,18 +64,20 @@ type ComponentPackage struct {
 	Name        string
 }
 
-// RunningVersion is a version of a product in use. Source "file" rows come from the watchlist; another source (an
-// inventory feed) keeps its own rows, which the watchlist sync never touches.
+// RunningVersion is a version of a product in use. Source "manual" rows are set by hand in the UI, seeded from the
+// watchlist for a product new to Radar; "agent" rows are what the hosts report.
 //
 // Table: running_version
 type RunningVersion struct {
 	ProductID string
 	Version   string
 	Source    string
-	// Hosts counts the hosts reporting the version; 0 for the watchlist, which no host reports.
+	// Hosts counts the hosts reporting the version; 0 for a manual one, which no host reports.
 	Hosts int
 	// Since is when the version was first seen in use.
 	Since time.Time
+	// JudgedAt is when a fast pass first judged the version; nil while none has.
+	JudgedAt *time.Time
 }
 
 // Host is an enrolled host whose agent reports what runs on it.

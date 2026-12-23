@@ -323,10 +323,36 @@ func newEnv(t *testing.T, products ...watch.Product) *env {
 	return e
 }
 
+// sync makes products the watchlist and their Running the versions in use: the sync seeds only new products, a known
+// one gets its versions set as the UI does.
 func (e *env) sync(t *testing.T, products ...watch.Product) {
 	t.Helper()
-	if err := e.st.SyncWatchlist(ctx, watch.Watchlist{Products: products}, e.clk.Now()); err != nil {
+	ignored, err := e.st.SyncWatchlist(ctx, watch.Watchlist{Products: products}, e.clk.Now())
+	if err != nil {
 		t.Fatal(err)
+	}
+	set := func(id, from, to string) {
+		t.Helper()
+		if _, err := e.st.SetManualRunning(ctx, id, from, to, e.clk.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range products {
+		if !slices.Contains(ignored, p.ID) {
+			continue
+		}
+		have, err := e.st.Running(ctx, p.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range p.Running {
+			set(p.ID, "", v)
+		}
+		for _, rv := range have {
+			if rv.Source == store.SourceManual && !slices.Contains(p.Running, rv.Version) {
+				set(p.ID, rv.Version, "")
+			}
+		}
 	}
 }
 
@@ -636,7 +662,7 @@ func TestRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = st.Close() }()
-	if err := st.SyncWatchlist(ctx, watch.Watchlist{Products: []watch.Product{p}}, time.Unix(1_700_000_000, 0)); err != nil {
+	if _, err := st.SyncWatchlist(ctx, watch.Watchlist{Products: []watch.Product{p}}, time.Unix(1_700_000_000, 0)); err != nil {
 		t.Fatal(err)
 	}
 	src := newFake()

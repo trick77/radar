@@ -513,7 +513,7 @@ Foreign keys:
 
 Go types:
 
-- `store.RunningVersion` (internal/store): RunningVersion is a version of a product in use. Source "file" rows come from the watchlist; another source (an inventory feed) keeps its own rows, which the watchlist sync never touches.
+- `store.RunningVersion` (internal/store): RunningVersion is a version of a product in use. Source "manual" rows are set by hand in the UI, seeded from the watchlist for a product new to Radar; "agent" rows are what the hosts report.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -522,6 +522,7 @@ Go types:
 | `source` | TEXT | no | `'file'` | 3 |
 | `hosts` | INTEGER | no | `1` |  |
 | `since` | INTEGER | no |  |  |
+| `judged_at` | INTEGER | yes |  |  |
 
 Foreign keys:
 
@@ -874,6 +875,7 @@ erDiagram
         TEXT source PK
         INTEGER hosts
         INTEGER since
+        INTEGER judged_at
     }
     signal {
         TEXT vuln_id PK, FK

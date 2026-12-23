@@ -291,7 +291,7 @@ func TestComponentBaselines(t *testing.T) {
 	ctx := t.Context()
 	w := watch.Watchlist{Products: []watch.Product{{ID: "wp", Name: "WordPress", Kind: watch.KindWordPress,
 		Running: []string{"7.0"}, Plugins: []string{"akismet"}}}}
-	if err := s.SyncWatchlist(ctx, w, t0); err != nil {
+	if _, err := s.SyncWatchlist(ctx, w, t0); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetBaseline(ctx, "wp", t0); err != nil {
@@ -302,7 +302,7 @@ func TestComponentBaselines(t *testing.T) {
 		t.Fatalf("baselines = %v, %v", bs, err)
 	}
 	w.Products[0].Plugins = []string{"jetpack"}
-	if err := s.SyncWatchlist(ctx, w, t0); err != nil {
+	if _, err := s.SyncWatchlist(ctx, w, t0); err != nil {
 		t.Fatal(err)
 	}
 	if bs, _ := s.ComponentBaselines(ctx, "wp"); len(bs) != 1 || !bs["wp"].Equal(t0) {

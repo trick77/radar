@@ -38,7 +38,7 @@ func TestSetNVDCPEs(t *testing.T) {
 	p := watch.Product{ID: "nginx", Name: "nginx", Kind: watch.KindGitHub, Repo: "nginx/nginx",
 		CPEs: []string{"f5:nginx_open_source", "f5:nginx"}}
 	wl := watch.Watchlist{Products: []watch.Product{p}}
-	if err := s.SyncWatchlist(ctx, wl, time.Unix(1, 0)); err != nil {
+	if _, err := s.SyncWatchlist(ctx, wl, time.Unix(1, 0)); err != nil {
 		t.Fatal(err)
 	}
 	nvd := func() []string {
@@ -59,7 +59,7 @@ func TestSetNVDCPEs(t *testing.T) {
 	if got := nvd(); !reflect.DeepEqual(got, want) {
 		t.Errorf("after a fetch = %v, want %v", got, want)
 	}
-	if err := s.SyncWatchlist(ctx, wl, time.Unix(2, 0)); err != nil {
+	if _, err := s.SyncWatchlist(ctx, wl, time.Unix(2, 0)); err != nil {
 		t.Fatal(err)
 	}
 	if got := nvd(); !reflect.DeepEqual(got, want) {
@@ -108,7 +108,7 @@ func TestResetNVD(t *testing.T) {
 		{ID: "mirror", Name: "mirror", Kind: watch.KindGitHub, Repo: "Nginx/Nginx", CPEs: []string{"f5:nginx"}},
 		{ID: "other", Name: "other", Kind: watch.KindGitHub, Repo: "a/b", CPEs: []string{"a:b"}},
 	}}
-	if err := s.SyncWatchlist(ctx, wl, time.Unix(1, 0)); err != nil {
+	if _, err := s.SyncWatchlist(ctx, wl, time.Unix(1, 0)); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"nginx", "mirror", "other"} {
@@ -155,7 +155,7 @@ func TestSyncWatchlist_packageChangeResetsNVD(t *testing.T) {
 		CPEs: []string{"f5:nginx"}}
 	sync := func(s *Store, p watch.Product) {
 		t.Helper()
-		if err := s.SyncWatchlist(ctx, watch.Watchlist{Products: []watch.Product{p}}, time.Unix(1, 0)); err != nil {
+		if _, err := s.SyncWatchlist(ctx, watch.Watchlist{Products: []watch.Product{p}}, time.Unix(1, 0)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -218,10 +218,10 @@ func TestSyncWatchlist_keepsImageProducts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := s.SyncWatchlist(ctx, load(t, hostsWatchlist), t0.Add(time.Hour)); err != nil {
+	if _, err := s.SyncWatchlist(ctx, load(t, hostsWatchlist), t0.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SyncWatchlist(ctx, watch.Watchlist{}, t0.Add(2*time.Hour)); err != nil {
+	if _, err := s.SyncWatchlist(ctx, watch.Watchlist{}, t0.Add(2*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	ps, err := s.Products(ctx)
@@ -260,8 +260,12 @@ func TestSyncWatchlist_takesOverImageProduct(t *testing.T) {
 	if err := s.PutImageScan(ctx, ImageScan{ProductID: "litellm", Digest: "sha256:1", SBOMStatus: "ok"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SyncWatchlist(ctx, load(t, hostsWatchlist), t0.Add(time.Hour)); err != nil {
+	ignored, err := s.SyncWatchlist(ctx, load(t, hostsWatchlist), t0.Add(time.Hour))
+	if err != nil {
 		t.Fatal(err)
+	}
+	if rv := running(t, s, "litellm"); len(rv) != 0 || !reflect.DeepEqual(ignored, []string{"litellm"}) {
+		t.Errorf("running = %v, ignored = %v; want a known product not seeded", rv, ignored)
 	}
 	ps, err := s.Products(ctx)
 	if err != nil {
@@ -286,5 +290,159 @@ func TestSyncWatchlist_takesOverImageProduct(t *testing.T) {
 	if _, err := s.UpsertImageProduct(ctx, ImageProduct{ID: "litellm", Name: "litellm", Image: "ghcr.io/trick77/litellm"},
 		t0); !errors.Is(err, ErrProductTaken) {
 		t.Errorf("upsert after takeover = %v, want ErrProductTaken", err)
+	}
+}
+
+// A version set in the UI survives every later sync of the file, which seeds only a product new to Radar.
+func TestSyncWatchlist_keepsManualVersions(t *testing.T) {
+	s := open(t)
+	ctx := t.Context()
+	wl := load(t, hostsWatchlist)
+	sync := func(at time.Time) []string {
+		t.Helper()
+		ignored, err := s.SyncWatchlist(ctx, wl, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ignored
+	}
+	if ignored := sync(t0); len(ignored) != 0 {
+		t.Errorf("first sync ignored %v", ignored)
+	}
+	if rv := running(t, s, "litellm"); len(rv) != 1 || rv["1.0/manual"].Hosts != 0 ||
+		!rv["1.0/manual"].Since.Equal(t0) || rv["1.0/manual"].JudgedAt != nil {
+		t.Errorf("seeded = %+v, want 1.0 since t0, not judged", rv)
+	}
+	if ignored := sync(t0.Add(time.Hour)); len(ignored) != 0 {
+		t.Errorf("sync of the same versions ignored %v", ignored)
+	}
+
+	t1 := t0.Add(2 * time.Hour)
+	if _, err := s.SetManualRunning(ctx, "litellm", "1.0", "1.1", t1); err != nil {
+		t.Fatal(err)
+	}
+	if ignored := sync(t1.Add(time.Hour)); !reflect.DeepEqual(ignored, []string{"litellm"}) {
+		t.Errorf("ignored = %v, want litellm", ignored)
+	}
+	if rv := running(t, s, "litellm"); len(rv) != 1 || !rv["1.1/manual"].Since.Equal(t1) {
+		t.Errorf("after replace and sync = %+v, want 1.1 since t1 alone", rv)
+	}
+
+	if _, err := s.SetManualRunning(ctx, "litellm", "1.1", "", t1); err != nil {
+		t.Fatal(err)
+	}
+	if ignored := sync(t1.Add(2 * time.Hour)); !reflect.DeepEqual(ignored, []string{"litellm"}) {
+		t.Errorf("ignored = %v, want litellm", ignored)
+	}
+	if rv := running(t, s, "litellm"); len(rv) != 0 {
+		t.Errorf("after remove and sync = %+v, want none", rv)
+	}
+
+	// php names no running:, so its versions are never reported as ignored.
+	if _, err := s.SetManualRunning(ctx, "php", "", "8.3.1", t1); err != nil {
+		t.Fatal(err)
+	}
+	if ignored := sync(t1.Add(3 * time.Hour)); !reflect.DeepEqual(ignored, []string{"litellm"}) {
+		t.Errorf("ignored = %v, want litellm alone", ignored)
+	}
+}
+
+func TestSetManualRunning(t *testing.T) {
+	s := imageStore(t)
+	ctx := t.Context()
+	t1, t2 := t0.Add(time.Hour), t0.Add(2*time.Hour)
+	set := func(from, to string, at time.Time, wantFirst bool, want ...string) {
+		t.Helper()
+		isFirst, err := s.SetManualRunning(ctx, "php", from, to, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if isFirst != wantFirst {
+			t.Errorf("%q -> %q: first = %v, want %v", from, to, isFirst, wantFirst)
+		}
+		got := dump(t, s.DB(), `SELECT version, hosts, since, judged_at FROM running_version
+			WHERE product_id = 'php' AND source = 'manual' ORDER BY version`)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%q -> %q: rows = %v, want %v", from, to, got, want)
+		}
+	}
+	row := func(version string, since time.Time, judged string) string {
+		return version + "|0|" + itoa(since.Unix()) + "|" + judged
+	}
+	judged := itoa(t1.Unix())
+
+	set("", "8.3", t0, true, row("8.3", t0, "NULL"))
+	if err := s.MarkJudged(ctx, "php", []string{"8.3"}, t1); err != nil {
+		t.Fatal(err)
+	}
+	set("", "8.3", t1, false, row("8.3", t0, judged))
+	set("8.3", "8.3", t1, false, row("8.3", t0, judged))
+	set("", "8.4", t1, false, row("8.3", t0, judged), row("8.4", t1, "NULL"))
+	set("8.4", "8.3", t2, false, row("8.3", t0, judged))
+	set("8.3", "8.5", t2, false, row("8.5", t2, "NULL"))
+
+	for _, tc := range []struct {
+		name, product, from, to string
+		want                    error
+	}{
+		{"unknown product", "nope", "", "1.0", ErrNotFound},
+		{"image product", "trick77-radar-agent", "", "1.0", ErrNotManual},
+		{"from gone", "php", "8.3", "8.6", ErrConflict},
+		{"remove gone", "php", "8.3", "", ErrConflict},
+		{"nothing asked", "php", "", "", ErrConflict},
+	} {
+		if _, err := s.SetManualRunning(ctx, tc.product, tc.from, tc.to, t2); !errors.Is(err, tc.want) {
+			t.Errorf("%s: err = %v, want %v", tc.name, err, tc.want)
+		}
+	}
+	if n := count(t, s, `SELECT count(*) FROM running_version`); n != 1 {
+		t.Errorf("%d rows after refused calls, want 1", n)
+	}
+	set("8.5", "", t2, false)
+	set("", "8.6", t2, true, row("8.6", t2, "NULL"))
+
+	// A version only a host reports is no manual one, but the product is not without versions.
+	if _, err := s.DB().ExecContext(ctx, `UPDATE running_version SET source = 'agent'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetManualRunning(ctx, "php", "8.6", "", t2); !errors.Is(err, ErrConflict) {
+		t.Errorf("remove of an agent version: err = %v, want ErrConflict", err)
+	}
+	set("", "8.7", t2, false, row("8.7", t2, "NULL"))
+}
+
+func TestMarkJudged(t *testing.T) {
+	s := open(t)
+	ctx := t.Context()
+	wl := watch.Watchlist{Products: []watch.Product{
+		{ID: "php", Name: "PHP", Kind: watch.KindPHP, Running: []string{"8.3", "8.4", "8.5"}},
+		{ID: "php2", Name: "PHP 2", Kind: watch.KindPHP, Running: []string{"8.3"}},
+	}}
+	if _, err := s.SyncWatchlist(ctx, wl, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().ExecContext(ctx, `INSERT INTO running_version (product_id, version, source, hosts, since)
+		VALUES ('php', '8.3', 'agent', 1, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	t1, t2 := t0.Add(time.Hour), t0.Add(2*time.Hour)
+	for _, step := range []struct {
+		versions []string
+		at       time.Time
+	}{{nil, t0}, {[]string{"8.3"}, t1}, {[]string{"8.3", "8.4", "9.0"}, t2}} {
+		if err := s.MarkJudged(ctx, "php", step.versions, step.at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := map[string]*time.Time{}
+	for _, id := range []string{"php", "php2"} {
+		for k, v := range running(t, s, id) {
+			got[id+"/"+k] = v.JudgedAt
+		}
+	}
+	want := map[string]*time.Time{"php/8.3/manual": &t1, "php/8.3/agent": &t1, "php/8.4/manual": &t2,
+		"php/8.5/manual": nil, "php2/8.3/manual": nil}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("judged = %v, want %v", got, want)
 	}
 }

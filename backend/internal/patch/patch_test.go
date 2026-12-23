@@ -168,7 +168,7 @@ func TestLoad(t *testing.T) {
 		{ID: "bazarr", Name: "Bazarr", Kind: watch.KindGitHub, Repo: "morpheus65535/bazarr",
 			Running: []string{"1.6.2"}},
 	}}
-	if err := st.SyncWatchlist(ctx, wl, now); err != nil {
+	if _, err := st.SyncWatchlist(ctx, wl, now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.PutReleases(ctx, "bazarr", "bazarr", []source.Release{{Version: "1.6.2"},

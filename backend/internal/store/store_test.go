@@ -104,6 +104,63 @@ func TestMigration_dropsPendingDigests(t *testing.T) {
 	}
 }
 
+// Migration 0017 turns the watchlist's rows into manual ones, not judged yet; since, agent rows and findings stay.
+func TestMigration0017_fileRowsBecomeManual(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "radar.db")
+	db, err := sql.Open("sqlite3", sqlitex.DSN(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := migrate.Files(Migrations())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := fstest.MapFS{}
+	for _, f := range files {
+		if f.Version >= 17 {
+			continue
+		}
+		body, err := fs.ReadFile(Migrations(), f.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[f.Name] = &fstest.MapFile{Data: body}
+	}
+	if _, err := migrate.Up(t.Context(), db, before, migrate.Options{Dialect: migrate.SQLite}); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO product (id, name, kind, position, first_seen) VALUES ('php', 'PHP', 'php', 0, 1)`,
+		`INSERT INTO running_version (product_id, version, source, hosts, since) VALUES ('php', '8.3', 'file', 0, 5),
+			('php', '8.3', 'agent', 2, 6)`,
+		`INSERT INTO vuln (id, first_seen) VALUES ('CVE-2026-1', 1)`,
+		`INSERT INTO finding (id, vuln_id, product_id, component, running, version, verdict, level, first_seen,
+			last_seen) VALUES (5, 'CVE-2026-1', 'php', 'php', '8.3', '8.3', 'affected', 'now', 1, 1)`,
+	} {
+		if _, err := db.ExecContext(t.Context(), q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	const findings = `SELECT * FROM finding`
+	want := dump(t, db, findings)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if got := dump(t, s.DB(), findings); len(got) != 1 || !reflect.DeepEqual(got, want) {
+		t.Errorf("findings = %v, want %v", got, want)
+	}
+	if got, want := dump(t, s.DB(), `SELECT version, source, hosts, since, judged_at FROM running_version
+		ORDER BY source`), []string{"8.3|agent|2|6|NULL", "8.3|manual|0|5|NULL"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("running versions = %v, want %v", got, want)
+	}
+}
+
 func load(t *testing.T, body string) watch.Watchlist {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "watchlist.yaml")
@@ -224,7 +281,7 @@ func TestSyncWatchlist(t *testing.T) {
 	t0 := time.Unix(1_700_000_000, 0).UTC()
 	t1 := t0.Add(time.Hour)
 
-	if err := s.SyncWatchlist(ctx, load(t, first), t0); err != nil {
+	if _, err := s.SyncWatchlist(ctx, load(t, first), t0); err != nil {
 		t.Fatal(err)
 	}
 	ps, err := s.Products(ctx)
@@ -254,7 +311,7 @@ func TestSyncWatchlist(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := s.SyncWatchlist(ctx, load(t, second), t1); err != nil {
+	if _, err := s.SyncWatchlist(ctx, load(t, second), t1); err != nil {
 		t.Fatal(err)
 	}
 	ps, err = s.Products(ctx)
@@ -271,13 +328,12 @@ func TestSyncWatchlist(t *testing.T) {
 
 	rv := running(t, s, "litellm")
 	if len(rv) != 3 {
-		t.Errorf("litellm running = %v, want 1.1, 1.2 from the file and 1.0 from the inventory", rv)
+		t.Errorf("litellm running = %v, want the seeded 1.0, 1.1 and 1.0 from the inventory", rv)
 	}
-	if v := rv["1.1/file"]; !v.Since.Equal(t0) || v.Hosts != 0 {
-		t.Errorf("kept version = %+v, want since %v", v, t0)
-	}
-	if _, ok := rv["1.0/file"]; ok {
-		t.Error("a version dropped from the file is still there")
+	for _, k := range []string{"1.0/manual", "1.1/manual"} {
+		if v := rv[k]; !v.Since.Equal(t0) || v.Hosts != 0 {
+			t.Errorf("%s = %+v, want since %v", k, v, t0)
+		}
 	}
 	if v := rv["1.0/inventory"]; v.Hosts != 3 || !v.Since.Equal(t0) {
 		t.Errorf("inventory row = %+v, want it untouched", v)
@@ -315,25 +371,11 @@ func TestSyncWatchlist_rollsBackOnError(t *testing.T) {
 			{Name: "a", Packages: []string{"g:a"}}, {Name: "a", Packages: []string{"g:b"}},
 		}},
 	}}
-	if err := s.SyncWatchlist(t.Context(), bad, time.Unix(1, 0)); err == nil || !strings.Contains(err.Error(), "product boot") {
+	if _, err := s.SyncWatchlist(t.Context(), bad, time.Unix(1, 0)); err == nil || !strings.Contains(err.Error(), "product boot") {
 		t.Fatalf("err = %v, want the duplicate component refused", err)
 	}
 	ps, err := s.Products(t.Context())
 	if err != nil || len(ps) != 0 {
 		t.Fatalf("products = %v, %v; want the failed sync rolled back", ps, err)
-	}
-}
-
-// Rows written before file rows counted no host said 1; the start-up sync rewrites them to 0 and keeps since.
-func TestSyncWatchlist_fileRowCountsNoHost(t *testing.T) {
-	s := hostStore(t)
-	if _, err := s.DB().ExecContext(t.Context(), `UPDATE running_version SET hosts = 1 WHERE source = 'file'`); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.SyncWatchlist(t.Context(), load(t, hostsWatchlist), hostT0.Add(time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	if rv := running(t, s, "litellm")["1.0/"+SourceFile]; rv.Hosts != 0 || !rv.Since.Equal(hostT0) {
-		t.Errorf("file row after sync = %+v, want 0 hosts since t0", rv)
 	}
 }

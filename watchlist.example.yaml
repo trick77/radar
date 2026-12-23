@@ -10,7 +10,9 @@
 #   go          a Go program; needs package (its module path, with the major suffix).
 #   github      software published only in a GitHub repo; needs repo.
 #
-# running lists the versions actually in use, not the latest release: findings and alerts are matched against them.
+# running lists the versions actually in use, not the latest release: findings and alerts are matched against them. It
+# is only the start value for a product new to Radar; afterwards the versions are set in the UI and the key is ignored
+# for that product (a start logs the products where it differs).
 products:
   # id: unique key, lowercase letters, digits and dashes. Every kind.
   - id: litellm
@@ -25,7 +27,8 @@ products:
     # repo: GitHub owner/name for release notes. Optional, every kind; github needs it (advisories and releases come
     # from that repo).
     repo: BerriAI/litellm
-    # running: the versions actually deployed, one entry per version in use. Optional, every kind.
+    # running: the versions deployed when the product is new to Radar, one entry per version in use; later changes are
+    # made in the UI, not here. Optional, every kind.
     running: ["1.98.1"]
     # images: container repository globs ("**/" = any registry); agents feed the running version through them. Optional.
     images: ["**/litellm", "**/litellm-non_root"]

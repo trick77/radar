@@ -35,7 +35,7 @@ var (
 func hostStore(t *testing.T) *Store {
 	t.Helper()
 	s := open(t)
-	if err := s.SyncWatchlist(t.Context(), load(t, hostsWatchlist), hostT0); err != nil {
+	if _, err := s.SyncWatchlist(t.Context(), load(t, hostsWatchlist), hostT0); err != nil {
 		t.Fatal(err)
 	}
 	return s
@@ -157,8 +157,12 @@ func TestPutHostReport_runningVersions(t *testing.T) {
 	if got := agentRows(t, s, "litellm"); !reflect.DeepEqual(got, []string{"1.5:1"}) {
 		t.Errorf("agent rows = %v", got)
 	}
-	if rv := running(t, s, "litellm")["1.0/"+SourceFile]; rv.Hosts != 0 || !rv.Since.Equal(hostT0) {
-		t.Errorf("file row = %+v", rv)
+	if rv := running(t, s, "litellm")["1.0/"+SourceManual]; rv.Hosts != 0 || !rv.Since.Equal(hostT0) {
+		t.Errorf("manual row = %+v", rv)
+	}
+
+	if err := s.MarkJudged(ctx, "litellm", []string{"1.5"}, hostT0); err != nil {
+		t.Fatal(err)
 	}
 
 	t1 := hostT0.Add(time.Hour)
@@ -167,11 +171,11 @@ func TestPutHostReport_runningVersions(t *testing.T) {
 		t.Error("second host on the same version: versionsChanged = true")
 	}
 	rv := running(t, s, "litellm")["1.5/"+SourceAgent]
-	if rv.Hosts != 2 || !rv.Since.Equal(hostT0) {
-		t.Errorf("agent row = %+v, want hosts 2 since t0", rv)
+	if rv.Hosts != 2 || !rv.Since.Equal(hostT0) || rv.JudgedAt == nil || !rv.JudgedAt.Equal(hostT0) {
+		t.Errorf("agent row = %+v, want hosts 2 since t0, still judged at t0", rv)
 	}
-	if rv := running(t, s, "litellm")["1.0/"+SourceFile]; rv.Hosts != 0 || !rv.Since.Equal(hostT0) {
-		t.Errorf("file row touched: %+v", rv)
+	if rv := running(t, s, "litellm")["1.0/"+SourceManual]; rv.Hosts != 0 || !rv.Since.Equal(hostT0) {
+		t.Errorf("manual row touched: %+v", rv)
 	}
 
 	// Host a's container now runs another image: one call replaces a's version; b keeps 1.5 alive.
@@ -182,6 +186,11 @@ func TestPutHostReport_runningVersions(t *testing.T) {
 	}
 	if got := agentRows(t, s, "litellm"); !sameSet(got, []string{"1.5:1", "1.6:1"}) {
 		t.Errorf("agent rows = %v", got)
+	}
+	rvs := running(t, s, "litellm")
+	if kept, added := rvs["1.5/"+SourceAgent], rvs["1.6/"+SourceAgent]; kept.JudgedAt == nil ||
+		!kept.JudgedAt.Equal(hostT0) || added.JudgedAt != nil {
+		t.Errorf("kept %+v, added %+v; want judged at t0 and not judged", kept, added)
 	}
 	ims, err := s.HostImages(ctx, a.ID)
 	if err != nil {
@@ -302,8 +311,8 @@ func TestRecomputeAgentRunning_dropsStaleHosts(t *testing.T) {
 	if got := agentRows(t, s, "litellm"); len(got) != 0 {
 		t.Errorf("agent rows = %v", got)
 	}
-	if _, ok := running(t, s, "litellm")["1.0/"+SourceFile]; !ok {
-		t.Error("file row removed")
+	if _, ok := running(t, s, "litellm")["1.0/"+SourceManual]; !ok {
+		t.Error("manual row removed")
 	}
 }
 
@@ -464,7 +473,7 @@ func TestHosts_productRemoved(t *testing.T) {
 		HasPackages: true, Packages: []HostPackage{{Ecosystem: "PyPI", Name: "litellm", Version: "1.5",
 			ProductID: "litellm"}}}, hostT0, hostOld, hostOld)
 
-	if err := s.SyncWatchlist(ctx, load(t, hostsWatchlistNoLiteLLM), hostT0); err != nil {
+	if _, err := s.SyncWatchlist(ctx, load(t, hostsWatchlistNoLiteLLM), hostT0); err != nil {
 		t.Fatal(err)
 	}
 	if got := extraRows(t, s); len(got) != 0 {

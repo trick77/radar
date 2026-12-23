@@ -40,7 +40,7 @@ func newSvcEnv(t *testing.T, wl watch.Watchlist) *svcEnv {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	e := &svcEnv{st: st, now: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)}
-	if err := st.SyncWatchlist(ctx, wl, e.now); err != nil {
+	if _, err := st.SyncWatchlist(ctx, wl, e.now); err != nil {
 		t.Fatal(err)
 	}
 	e.svc = e.service(wl)
@@ -307,7 +307,10 @@ func TestRemap(t *testing.T) {
 	}
 	e.kicks = nil
 
-	if err := e.st.SyncWatchlist(ctx, testWatchlist, e.now); err != nil {
+	if _, err := e.st.SyncWatchlist(ctx, testWatchlist, e.now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.SetManualRunning(ctx, "php", "", "8.3.30", e.now); err != nil {
 		t.Fatal(err)
 	}
 	e.svc = e.service(testWatchlist)
@@ -324,7 +327,7 @@ func TestRemap(t *testing.T) {
 	if im := byName["web"]; im.ProductID != "" || im.Version != "" {
 		t.Errorf("web (pattern gone) = %+v", im)
 	}
-	if rvs := e.running(t, "php"); len(rvs) != 1 || rvs[0].Source != store.SourceFile {
+	if rvs := e.running(t, "php"); len(rvs) != 1 || rvs[0].Source != store.SourceManual {
 		t.Errorf("php running = %+v", rvs)
 	}
 	if rvs := e.running(t, "litellm"); len(rvs) != 1 || rvs[0].Hosts != 1 {
@@ -492,7 +495,7 @@ func TestRemap_secondaryFollowsWatchlist(t *testing.T) {
 	// php no longer lists the wordpress image: the product stays, its rows must go by the remap.
 	phpOnly := watch.Watchlist{Products: []watch.Product{alsoServiceWatchlist.Products[0],
 		{ID: "php", Name: "PHP", Kind: watch.KindPHP, VersionEnv: "PHP_VERSION", Images: []string{"**/php"}}}}
-	if err := e.st.SyncWatchlist(ctx, phpOnly, e.now); err != nil {
+	if _, err := e.st.SyncWatchlist(ctx, phpOnly, e.now); err != nil {
 		t.Fatal(err)
 	}
 	e.svc = e.service(phpOnly)

@@ -73,7 +73,7 @@ func newEnv(t *testing.T, maxPerRun int) *env {
 	wl := watch.Watchlist{Products: []watch.Product{
 		{ID: "litellm", Name: "LiteLLM", Kind: watch.KindPyPI, Package: "litellm", Running: []string{"1.82.0"}},
 	}}
-	if err := st.SyncWatchlist(t.Context(), wl, t0); err != nil {
+	if _, err := st.SyncWatchlist(t.Context(), wl, t0); err != nil {
 		t.Fatal(err)
 	}
 	e := &env{t: t, st: st, chat: &fakeChat{}, now: t0}
