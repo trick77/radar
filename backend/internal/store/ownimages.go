@@ -312,7 +312,8 @@ func (s *Store) QueueAlertHook(ctx context.Context, a *Alert, payload []byte, no
 		if queued, err = insertAlert(ctx, tx, a); err != nil || !queued {
 			return err
 		}
-		return insertHook(ctx, tx, a.ID, payload, now)
+		_, err := insertHook(ctx, tx, &a.ID, payload, now)
+		return err
 	})
 	if err != nil {
 		return false, err
@@ -342,7 +343,8 @@ func (s *Store) QueueSummaryHook(ctx context.Context, summary *Alert, covered []
 				return err
 			}
 		}
-		return insertHook(ctx, tx, summary.ID, payload, now)
+		_, err := insertHook(ctx, tx, &summary.ID, payload, now)
+		return err
 	})
 	if err != nil {
 		return false, err
@@ -350,10 +352,62 @@ func (s *Store) QueueSummaryHook(ctx context.Context, summary *Alert, covered []
 	return queued, nil
 }
 
-func insertHook(ctx context.Context, tx *sql.Tx, alertID int64, payload []byte, now time.Time) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO hook_delivery (alert_id, payload, created_at) VALUES (?, ?, ?)`,
-		alertID, string(payload), now.Unix())
-	return err
+// insertHook queues a delivery and returns its id; alertID nil = it goes with no alert.
+func insertHook(ctx context.Context, tx *sql.Tx, alertID *int64, payload []byte, now time.Time) (id int64, err error) {
+	err = tx.QueryRowContext(ctx, `INSERT INTO hook_delivery (alert_id, payload, created_at) VALUES (?, ?, ?)
+		RETURNING id`, alertID, string(payload), now.Unix()).Scan(&id)
+	return id, err
+}
+
+// UnsentHookTexts lists up to limit plain texts of vulns whose findings went to the hook (or are about to) and whose
+// text, as it is now, is not on its way: never queued, rewritten since, given up, or queued before the vuln was
+// pushed last (the receiver drops old texts, so a new push needs its text again). The findings' payloads say what was
+// pushed; one given up does not count.
+func (s *Store) UnsentHookTexts(ctx context.Context, limit int) ([]HookText, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		WITH pushed AS (
+			SELECT json_extract(f.value, '$.vuln_id') AS id, max(d.id) AS last
+			FROM hook_delivery d, json_each(d.payload, '$.findings') f WHERE d.gave_up_at IS NULL GROUP BY 1)
+		SELECT p.id, o.created_at, o.output FROM pushed p
+			JOIN vuln_alias a ON a.alias = p.id
+			JOIN llm_output o ON o.vuln_id = a.vuln_id AND o.kind = 'plain'
+			LEFT JOIN hook_text t ON t.vuln_id = p.id
+			LEFT JOIN hook_delivery d ON d.id = t.delivery_id
+		WHERE t.vuln_id IS NULL OR t.written_at != o.created_at OR d.gave_up_at IS NOT NULL OR t.delivery_id < p.last
+		ORDER BY p.id LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []HookText
+	for rows.Next() {
+		var t HookText
+		var at int64
+		if err := rows.Scan(&t.VulnID, &at, &t.Text); err != nil {
+			return nil, err
+		}
+		t.WrittenAt = unixTime(at)
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// QueueHookTexts queues a delivery of payload and marks the texts it carries as queued, in one transaction.
+func (s *Store) QueueHookTexts(ctx context.Context, texts []HookText, payload []byte, now time.Time) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		id, err := insertHook(ctx, tx, nil, payload, now)
+		if err != nil {
+			return err
+		}
+		for _, t := range texts {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO hook_text (vuln_id, written_at, delivery_id) VALUES (?, ?, ?)
+				ON CONFLICT (vuln_id) DO UPDATE SET written_at = excluded.written_at, delivery_id = excluded.delivery_id`,
+				t.VulnID, t.WrittenAt.Unix(), id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // PendingHooks lists the hook deliveries neither sent nor given up, oldest first.

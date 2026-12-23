@@ -205,12 +205,24 @@ type ImageScan struct {
 	NPMError  string
 }
 
-// HookDelivery is a POST to the configured hook URL, queued together with the alert it goes with.
+// HookText is a vuln's plain text for the hook.
+//
+// Table: hook_text
+type HookText struct {
+	// VulnID is the id the vuln's findings were pushed under, which may be an alias by now.
+	VulnID string
+	// WrittenAt is when the text was written (llm_output.created_at).
+	WrittenAt time.Time
+	// Text is the vuln's llm_output; the row keeps only when it was written.
+	Text string
+}
+
+// HookDelivery is a POST to the configured hook URL: findings, queued together with the alert they go with, or texts.
 //
 // Table: hook_delivery
 type HookDelivery struct {
 	ID int64
-	// AlertID is nil once the alert is gone; the delivery keeps its own payload.
+	// AlertID is nil for texts and once the alert is gone; the delivery keeps its own payload.
 	AlertID *int64
 	// Payload is the JSON body.
 	Payload   string
