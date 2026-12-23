@@ -14,7 +14,7 @@ test("names the hosts as links, silent and dropped ones faint", () => {
   );
   const db1 = screen.getByRole("link", { name: "db1" });
   expect(db1).toHaveAttribute("href", "/h/db1");
-  expect(db1).toHaveClass("lnk", "text-faint");
+  expect(db1).toHaveClass("text-faint");
   expect(screen.getByRole("link", { name: "web 1" })).not.toHaveClass(
     "text-faint",
   );

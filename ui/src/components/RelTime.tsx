@@ -77,6 +77,17 @@ export function age(iso: string, at: number): string {
   return plural(Math.floor(diff / day), "day");
 }
 
+// span is age in the unit a sentence would use: days up to two months, then
+// months, then years.
+export function span(iso: string, at: number): string {
+  const days = Math.floor((at - new Date(iso).getTime()) / day);
+  if (Number.isNaN(days) || days < 61) return age(iso, at);
+  const months = Math.floor(days / 30.44);
+  return months < 24
+    ? plural(months, "month")
+    : plural(Math.floor(months / 12), "year");
+}
+
 export function RelTime({ at, className }: { at: string; className?: string }) {
   const clockNow = useNow();
   return (

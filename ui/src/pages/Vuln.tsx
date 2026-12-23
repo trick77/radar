@@ -1,6 +1,6 @@
-// A vulnerability: what it is, whether it hits what you run, the signals
-// behind the verdict, the affected versions and where it was reported.
-import type { ReactNode } from "react";
+// A vulnerability: what to do about it, where your version stands on the way to
+// the fix, why it matters, and where it was reported.
+import { Fragment } from "react";
 
 import { getVuln } from "../api/client";
 import type {
@@ -11,18 +11,17 @@ import type {
   VulnDetail,
 } from "../api/types";
 import { Cell } from "../components/Cell";
-import { Empty, SkeletonRows } from "../components/Empty";
+import { Empty } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
 import { epssText } from "../components/FindingsTable";
+import { FixTrack } from "../components/FixTrack";
 import {
   findingAction,
   LevelBadge,
   levelLabel,
 } from "../components/LevelBadge";
 import { isNotFound, NotFound } from "../components/NotFound";
-import { formatDate } from "../components/RelTime";
-import { SeverityChip } from "../components/SignalChips";
-import { SignalTile, type Tone } from "../components/SignalTile";
+import { formatDate, span, useNow } from "../components/RelTime";
 import { Timeline } from "../components/Timeline";
 import {
   noFixWords,
@@ -38,7 +37,7 @@ import {
   VersionBar,
 } from "../components/VersionBar";
 import { useApi } from "../data";
-import { Link, sep, usePageTitle } from "../router";
+import { Link, usePageTitle } from "../router";
 import { rowClick } from "./Overview";
 
 // A summary this long reads as a paragraph, not as a heading.
@@ -66,6 +65,8 @@ export function verdictText(
   return `${levelLabel[level]}: ${words.join(", ")}`;
 }
 
+const isOpen = (f: FindingRow) => f.resolvedAt === null;
+
 // Fix is the upgrade the page names. version is set only when every finding
 // counted agrees on it; perVersion counts the different upgrades when they do
 // not (each running version then needs its own).
@@ -76,7 +77,7 @@ export interface Fix {
 
 // fixFor reads the fix of the open findings when there are, else of all.
 export function fixFor(findings: FindingRow[]): Fix {
-  const open = findings.filter((f) => f.resolvedAt === null);
+  const open = findings.filter(isOpen);
   const fixes = [
     ...new Set((open.length > 0 ? open : findings).map((f) => f.fixedIn)),
   ];
@@ -88,7 +89,7 @@ export function fixFor(findings: FindingRow[]): Fix {
 // share fixedIn, a clean release counts only when they all name the same one.
 export function upgradeOf(findings: FindingRow[], fix: Fix): Upgrade {
   if (!fix.version) return { target: "", note: "" };
-  const open = findings.filter((f) => f.resolvedAt === null);
+  const open = findings.filter(isOpen);
   const rows = (open.length > 0 ? open : findings).filter(
     (f) => f.fixedIn === fix.version,
   );
@@ -107,7 +108,7 @@ export function waitingFix(
   fix: Fix,
 ): FindingRow | null {
   if (!fix.version) return null;
-  const open = findings.filter((f) => f.resolvedAt === null);
+  const open = findings.filter(isOpen);
   const rows = (open.length > 0 ? open : findings).filter(
     (f) => f.fixedIn === fix.version,
   );
@@ -120,205 +121,240 @@ export function waitingFix(
   };
 }
 
-// fixTile is the Fix tile's value, caption and tone.
-function fixTile(
-  fix: Fix,
-  up: Upgrade,
-  waiting: FindingRow | null,
-): [string, ReactNode, Tone] {
-  if (fix.perVersion > 0)
-    return [
-      "per version",
-      `${fix.perVersion} different upgrades, see below`,
-      "ok",
-    ];
-  if (!fix.version) return ["no fix yet", "no fixed release known", ""];
-  if (waiting) {
+type Reason = { hit: boolean; what: string; more: string };
+
+// reasons are the signals behind the level, the ones that speak for urgency
+// first.
+export function reasons(v: Pick<VulnDetail, "signals">): Reason[] {
+  const s = v.signals;
+  const score = s.cvss === null ? "" : `, ${s.cvss.toFixed(1)}`;
+  const word = s.severity.charAt(0).toUpperCase() + s.severity.slice(1);
+  const high = (x: string) => x === "critical" || x === "high";
+  let kevMore = "Not in the CISA KEV catalogue";
+  if (s.kev) {
+    kevMore = "In the CISA KEV catalogue";
+    if (s.kevAdded) kevMore += ` since ${formatDate(s.kevAdded)}`;
+  }
+  let severityMore = s.cvss === null ? "No CVSS score" : "CVSS base score";
+  if (s.redhat !== "none" && s.redhat !== s.severity)
+    severityMore = `Red Hat rates it ${s.redhat}`;
+  const all: Reason[] = [
+    {
+      hit: s.kev,
+      what: s.kev ? "Exploited in the wild" : "Not known to be exploited",
+      more: kevMore,
+    },
+    {
+      hit: s.exploit,
+      what: s.exploit ? "Exploit is public" : "No public exploit known",
+      more: "Exploit code or proof of concept",
+    },
+    {
+      hit: high(s.severity) || high(s.redhat),
+      what:
+        s.severity === "none" ? "Severity unknown" : `${word} severity${score}`,
+      more: severityMore,
+    },
+    {
+      hit: s.epss !== null && s.epss >= 0.5,
+      what:
+        s.epss === null
+          ? "No exploitation forecast yet"
+          : `${epssText(s.epss)} chance of exploitation within 30 days`,
+      more: "EPSS, urgent from 50 %",
+    },
+  ];
+  return [...all.filter((r) => r.hit), ...all.filter((r) => !r.hit)];
+}
+
+function Why({ v }: { v: VulnDetail }) {
+  const urgent = v.level === "now" || v.level === "nofix";
+  return (
+    <section>
+      <h2 className="h2">
+        {urgent ? "Why it is urgent" : "How serious it is"}
+      </h2>
+      <ul className="why plainlist">
+        {reasons(v).map((r) => (
+          <li key={r.what} className={r.hit ? "hit" : undefined}>
+            <div>
+              <div className="why-what">{r.what}</div>
+              <div className="why-more">{r.more}</div>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+const maxTracks = 3;
+
+function uniqBy<T>(xs: T[], key: (x: T) => string): T[] {
+  const seen = new Set<string>();
+  return xs.filter((x) => {
+    const k = key(x);
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
+// partOf is what a finding's fixed version belongs to: the product, or the
+// library in it, whose versions are its own.
+function partOf(f: FindingRow): string {
+  return f.component === f.productId || f.version === f.running
+    ? f.productName
+    : f.component;
+}
+
+// verdictTitle says what to do in one line.
+export function verdictTitle(v: VulnDetail): string {
+  const open = v.findings.filter(isOpen);
+  if (open.length === 0) return verdictText("clear", [], 0);
+  const fix = fixFor(v.findings);
+  const waiting = waitingFix(v.findings, fix);
+  if (v.level === "nofix" && waiting) {
     const w = noFixWords(
       waiting.nofixReason,
       fix.version,
       waiting.nofixRelease,
     );
-    return [w.text, w.sub, ""];
+    return `${levelLabel.nofix}: ${w.sub}`;
   }
-  if (!up.note) return [fix.version, "fixed release for you", "ok"];
-  if (up.target !== fix.version)
-    return [up.target, <span className="warn-t">{up.note}</span>, "ok"];
-  return [
-    fix.version,
-    <>
-      fixed release for you; <span className="warn-t">{up.note}</span>
-    </>,
-    "warn",
-  ];
-}
-
-const severityTone: Record<string, Tone> = {
-  critical: "bad",
-  high: "warn",
-  medium: "warn",
-};
-
-function Signals({ v }: { v: VulnDetail }) {
-  const s = v.signals;
-  const fix = fixFor(v.findings);
-  const [fixValue, fixCaption, fixTone] = fixTile(
-    fix,
-    upgradeOf(v.findings, fix),
-    waitingFix(v.findings, fix),
-  );
-  const score = s.cvss === null ? "" : `${s.cvss.toFixed(1)} `;
-  return (
-    <div className="panel sig">
-      <SignalTile
-        label="Severity"
-        value={s.severity === "none" ? "unknown" : `${score}${s.severity}`}
-        tone={severityTone[s.severity] ?? ""}
-      >
-        {s.redhat !== "none" && s.redhat !== s.severity
-          ? `Red Hat rates it ${s.redhat}`
-          : s.cvss === null
-            ? "no CVSS score"
-            : "CVSS base score"}
-      </SignalTile>
-      <SignalTile
-        label="Known exploited"
-        value={s.kev ? "listed" : "not listed"}
-        tone={s.kev ? "bad" : ""}
-      >
-        {s.kev && s.kevAdded
-          ? `in CISA KEV since ${formatDate(s.kevAdded)}`
-          : "CISA KEV catalogue"}
-      </SignalTile>
-      <SignalTile
-        label="Public exploit"
-        value={s.exploit ? "yes" : "none known"}
-        tone={s.exploit ? "bad" : ""}
-      >
-        exploit code or proof of concept
-      </SignalTile>
-      <SignalTile
-        label="Likelihood (EPSS)"
-        value={epssText(s.epss)}
-        tone={s.epss !== null && s.epss >= 0.5 ? "bad" : ""}
-      >
-        {s.epss === null
-          ? "no score yet"
-          : "chance of exploitation within 30 days"}
-      </SignalTile>
-      <SignalTile label="Fix" value={fixValue} tone={fixTone}>
-        {fixCaption}
-      </SignalTile>
-    </div>
-  );
+  if (v.level === "now" || v.level === "soon") {
+    const parts = [...new Set(open.map(partOf))];
+    if (fix.version && !waiting && parts.length === 1) {
+      const { target } = upgradeOf(v.findings, fix);
+      return `${levelLabel[v.level]}: upgrade ${parts[0]} to ${target}`;
+    }
+  }
+  return verdictText(v.level, v.triggers, open.length);
 }
 
 function Verdict({ v }: { v: VulnDetail }) {
-  const open = v.findings.filter((f) => f.resolvedAt === null);
+  const now = useNow();
+  const open = v.findings.filter(isOpen);
+  if (open.length === 0) {
+    return (
+      <section className="slate">
+        <h2 className="verdict text-safe">{verdictTitle(v)}</h2>
+      </section>
+    );
+  }
   const fix = fixFor(v.findings);
   const up = upgradeOf(v.findings, fix);
-  const pre = waitingFix(v.findings, fix);
-  const tone = open.length === 0 ? "clear" : v.level;
+  const waiting = waitingFix(v.findings, fix);
+  const oldest = open.reduce((a, b) =>
+    Date.parse(b.firstSeen) < Date.parse(a.firstSeen) ? b : a,
+  );
+  const advisory = v.records.find((r) => !r.withdrawn && safeUrl(r.url));
+  const tracks = uniqBy(open, (f) =>
+    [f.productId, f.component, f.version, f.fixedIn].join("\n"),
+  );
   return (
-    <div className={`verdict verdict-${tone}`}>
-      <b>{verdictText(v.level, v.triggers, open.length)}</b>
-      {open.length > 0 && (
-        <span className="text-ink-soft">
-          {open
-            .map((f) => `${f.productName} ${f.running}`)
-            .filter((s, i, all) => all.indexOf(s) === i)
-            .join(", ")}{" "}
-          {open.length === 1 ? "is" : "are"} affected
-        </span>
-      )}
-      {open.length > 0 && pre && (
-        // A fix that is no upgrade target: said like the fix cell.
-        <span className="verdict-go">
-          <UpgradeCell f={pre} />
-        </span>
-      )}
-      {open.length > 0 && fix.version && !pre && (
-        <span className="verdict-go">
-          upgrade to {up.target}
-          {up.note && (
-            <span className="l2 warn-t font-sans">
+    <section className="slate">
+      <div className="slate-head">
+        <div>
+          <h2 className="verdict">{verdictTitle(v)}</h2>
+          <p className="verdict-sub">
+            You run{" "}
+            {uniqBy(open, (f) => `${f.productId}\n${f.running}`).map((f, i) => (
+              <Fragment key={f.id}>
+                {i > 0 && ", "}
+                <Link to={`/p/${encodeURIComponent(f.productId)}`}>
+                  {f.productName}
+                </Link>{" "}
+                <span className="ver">{f.running}</span>
+              </Fragment>
+            ))}
+            , open for {span(oldest.firstSeen, now)}.
+            {fix.perVersion > 0 && " The versions need different upgrades."}
+          </p>
+          {up.note && !waiting && (
+            <p className="verdict-sub warn-t">
               {up.target === fix.version
                 ? `${fix.version} ${up.note}`
                 : up.note}
-            </span>
+            </p>
           )}
-        </span>
-      )}
-      {open.length > 0 && fix.perVersion > 0 && (
-        <span className="verdict-go">see the upgrade per version below</span>
-      )}
-    </div>
+        </div>
+        {advisory && (
+          <a
+            className="btn btn-pri"
+            href={safeUrl(advisory.url)}
+            target="_blank"
+            rel="noreferrer noopener"
+          >
+            Open advisory
+          </a>
+        )}
+      </div>
+      {tracks.slice(0, maxTracks).map((f) => (
+        <FixTrack key={f.id} f={f} named={tracks.length > 1} />
+      ))}
+    </section>
   );
 }
 
 function Generated({ row }: { row: TextRow }) {
   return (
-    <span className="l2 mt-2">
-      Summarised by {row.model}, {formatDate(row.at)}. Check the sources below.
+    <span className="l2 mt-3">
+      Written by {row.model} from the sources below, {formatDate(row.at)}.
     </span>
   );
 }
 
 function AffectsYou({ findings }: { findings: FindingRow[] }) {
   return (
-    <div className="panel">
-      <table className="t t-cards">
-        <thead>
-          <tr>
-            <th>Action</th>
-            <th>Product</th>
-            <th>Component</th>
-            <th>Running</th>
-            <th>Verdict</th>
-            <th>Upgrade</th>
-          </tr>
-        </thead>
-        <tbody>
-          {findings.map((f) => {
-            const to = `/p/${encodeURIComponent(f.productId)}`;
-            return (
-              <tr
-                key={f.id}
-                className={`go${f.resolvedAt || f.muted ? " quiet" : ""}`}
-                onClick={rowClick(to)}
-              >
-                <Cell label="Action">
-                  <LevelBadge level={findingAction(f)} />
-                </Cell>
-                <Cell className="cell-head">
-                  <Link className="lnk" to={to}>
-                    {f.productName}
-                  </Link>
-                </Cell>
-                <Cell label="Component">
-                  {f.component} <span className="code">{f.version}</span>
-                </Cell>
-                <Cell label="Running" className="ver">
-                  {f.running}
-                </Cell>
-                <Cell label="Verdict">
-                  {f.resolvedAt
-                    ? `resolved ${formatDate(f.resolvedAt)}`
-                    : f.verdict === "affected"
-                      ? "affected"
-                      : "unverified"}
-                  {f.muted && <span className="text-muted">, muted</span>}
-                </Cell>
-                <Cell label="Upgrade" className="ver">
-                  <UpgradeCell f={f} />
-                </Cell>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-      {findings.length === 0 && <Empty>Nothing you run is affected.</Empty>}
-    </div>
+    <table className="t t-cards">
+      <thead>
+        <tr>
+          <th>Action</th>
+          <th>Product</th>
+          <th>Component</th>
+          <th>Running</th>
+          <th>Verdict</th>
+          <th>Upgrade to</th>
+        </tr>
+      </thead>
+      <tbody>
+        {findings.map((f) => {
+          const to = `/p/${encodeURIComponent(f.productId)}`;
+          return (
+            <tr
+              key={f.id}
+              className={`go${f.resolvedAt || f.muted ? " quiet" : ""}`}
+              onClick={rowClick(to)}
+            >
+              <Cell label="Action">
+                <LevelBadge level={findingAction(f)} />
+              </Cell>
+              <Cell className="cell-head">
+                <Link to={to}>{f.productName}</Link>
+              </Cell>
+              <Cell label="Component">
+                {f.component} <span className="code">{f.version}</span>
+              </Cell>
+              <Cell label="Running" className="ver">
+                {f.running}
+              </Cell>
+              <Cell label="Verdict">
+                {f.resolvedAt
+                  ? `resolved ${formatDate(f.resolvedAt)}`
+                  : f.verdict === "affected"
+                    ? "affected"
+                    : "unverified"}
+                {f.muted && <span className="text-muted">, muted</span>}
+              </Cell>
+              <Cell label="Upgrade to" className="ver">
+                <UpgradeCell f={f} />
+              </Cell>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
   );
 }
 
@@ -352,7 +388,7 @@ export function byPackage(affected: Pkg[]): Pkg[] {
 // component's name (temurin-25 for java), by the version falling into the
 // package's ranges.
 export function runningFor(pkgs: Pkg[], findings: FindingRow[]): string[][] {
-  const open = findings.filter((f) => f.resolvedAt === null);
+  const open = findings.filter(isOpen);
   const byName = pkgs.map((a) =>
     uniq(
       open
@@ -380,56 +416,31 @@ export function runningFor(pkgs: Pkg[], findings: FindingRow[]): string[][] {
 function Affected({ v }: { v: VulnDetail }) {
   const recs = v.records.filter((r) => r.affected.length > 0);
   if (recs.length === 0) {
+    return <Empty>No source lists affected versions.</Empty>;
+  }
+  return recs.map((rec) => {
+    const pkgs = byPackage(rec.affected);
+    const running = runningFor(pkgs, v.findings);
     return (
-      <div className="panel">
-        <Empty>No source lists affected versions.</Empty>
+      <div key={`${rec.source}-${rec.sourceId}`} className="range-rec">
+        <div className="range-src">
+          {rec.source}
+          <span className="code">{rec.sourceId}</span>
+          {rec.withdrawn && <span>withdrawn</span>}
+        </div>
+        {pkgs.map((a, i) => (
+          <VersionBar
+            key={`${a.package}-${i}`}
+            pkg={a.package}
+            ecosystem={a.ecosystem}
+            ranges={a.ranges}
+            versions={a.versions}
+            running={running[i]}
+          />
+        ))}
       </div>
     );
-  }
-  return (
-    <div className="panel">
-      {recs.map((rec) => {
-        const pkgs = byPackage(rec.affected);
-        const running = runningFor(pkgs, v.findings);
-        return (
-          <div key={`${rec.source}-${rec.sourceId}`} className="range-rec">
-            <div className="range-src">
-              {rec.source}
-              {sep}
-              <span className="code">{rec.sourceId}</span>
-              {rec.withdrawn && (
-                <span className="pill pill-faint plain">withdrawn</span>
-              )}
-            </div>
-            {pkgs.map((a, i) => (
-              <VersionBar
-                key={`${a.package}-${i}`}
-                pkg={a.package}
-                ecosystem={a.ecosystem}
-                ranges={a.ranges}
-                versions={a.versions}
-                running={running[i]}
-              />
-            ))}
-          </div>
-        );
-      })}
-      <div className="range-legend">
-        <span>
-          <span className="sw sw-now" aria-hidden="true" />
-          affected
-        </span>
-        <span>
-          <span className="sw sw-fix" aria-hidden="true" />
-          first fixed release
-        </span>
-        <span>
-          <span className="sw sw-you" aria-hidden="true" />
-          your version
-        </span>
-      </div>
-    </div>
-  );
+  });
 }
 
 // safeUrl is url when it is a web address; anything else is not linked.
@@ -438,92 +449,50 @@ function safeUrl(url: string): string | undefined {
 }
 
 function Sources({ records }: { records: RecordRow[] }) {
+  if (records.length === 0) return <Empty>No source record yet.</Empty>;
   return (
-    <div className="panel">
-      <table className="t t-cards">
-        <thead>
-          <tr>
-            <th>Source</th>
-            <th>Record</th>
-            <th>Severity</th>
-            <th>Published</th>
-            <th>Modified</th>
-          </tr>
-        </thead>
-        <tbody>
-          {records.map((r) => {
-            const url = safeUrl(r.url);
-            return (
-              <tr
-                key={`${r.source}-${r.sourceId}`}
-                className={r.withdrawn ? "quiet" : undefined}
-              >
-                <Cell className="cell-head">{r.source}</Cell>
-                <Cell label="Record">
-                  {url ? (
-                    <a
-                      className="ext code"
-                      href={url}
-                      target="_blank"
-                      rel="noreferrer noopener"
-                    >
-                      {r.sourceId}
-                    </a>
-                  ) : (
-                    <span className="code">{r.sourceId}</span>
-                  )}
-                  {r.withdrawn && (
-                    <span className="pill pill-faint plain ml-2">
-                      withdrawn
-                    </span>
-                  )}
-                </Cell>
-                <Cell label="Severity">
-                  <span className="pills">
-                    <SeverityChip severity={r.severity} />
-                    {r.cvss !== null && (
-                      <span className="text-muted">{r.cvss.toFixed(1)}</span>
-                    )}
-                    {r.severity === "none" && r.cvss === null && (
-                      <span className="text-faint">{"—"}</span>
-                    )}
-                  </span>
-                </Cell>
-                <Cell label="Published" className="whitespace-nowrap">
-                  {r.published ? formatDate(r.published) : "—"}
-                </Cell>
-                <Cell label="Modified" className="whitespace-nowrap">
-                  {r.modified ? formatDate(r.modified) : "—"}
-                </Cell>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-      {records.length === 0 && <Empty>No source record yet.</Empty>}
-    </div>
+    <ul className="srcs plainlist">
+      {records.map((r) => {
+        const url = safeUrl(r.url);
+        const says = [
+          r.withdrawn ? "withdrawn" : "",
+          r.severity === "none" ? "" : r.severity,
+          r.cvss === null ? "" : r.cvss.toFixed(1),
+          r.published ? `published ${formatDate(r.published)}` : "",
+          r.modified ? `modified ${formatDate(r.modified)}` : "",
+        ].filter(Boolean);
+        return (
+          <li key={`${r.source}-${r.sourceId}`}>
+            <span>
+              {r.source}{" "}
+              {url ? (
+                <a
+                  className="ext code"
+                  href={url}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                >
+                  {r.sourceId}
+                </a>
+              ) : (
+                <span className="code">{r.sourceId}</span>
+              )}
+            </span>
+            <span>{says.join(", ")}</span>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
 function Head({ v }: { v: VulnDetail }) {
   const long = !v.summary || v.summary.length > titleMax;
+  const ids = [...(long ? [] : [v.id]), ...v.aliases, ...v.cwes];
   return (
     <>
-      <h1 className="title">{long ? v.id : v.summary}</h1>
-      <div className="pills">
-        <LevelBadge level={v.level} />
-        {!long && <span className="pill plain code">{v.id}</span>}
-        {v.aliases.map((a) => (
-          <span key={a} className="pill plain code">
-            {a}
-          </span>
-        ))}
-        {v.cwes.map((c) => (
-          <span key={c} className="pill plain pill-faint">
-            {c}
-          </span>
-        ))}
-      </div>
+      <h1 className="title title-long">{long ? v.id : v.summary}</h1>
+      {ids.length > 0 && <p className="srcline code">{ids.join(", ")}</p>}
       {long && v.summary && <p className="lead">{v.summary}</p>}
     </>
   );
@@ -532,62 +501,62 @@ function Head({ v }: { v: VulnDetail }) {
 function Body({ v }: { v: VulnDetail }) {
   const showDetails =
     v.details.trim() !== "" && v.details.trim() !== v.summary.trim();
+  // The verdict says a single, plain, open finding in full; the table is for
+  // everything else.
+  const table =
+    v.findings.length > 1 ||
+    v.findings.some((f) => !isOpen(f) || f.muted || f.verdict !== "affected");
   return (
     <>
       <Head v={v} />
       <Verdict v={v} />
-
-      <h2 className="h2">
-        Signals <small>the strongest one sets the action</small>
-      </h2>
-      <Signals v={v} />
-
-      <h2 className="h2">
-        Affects you <small>findings against what you run</small>
-      </h2>
-      <AffectsYou findings={v.findings} />
-
-      <div className="grid2">
-        <section className="min-w-0">
+      {table && (
+        <>
+          <h2 className="h2">What you run</h2>
+          <AffectsYou findings={v.findings} />
+        </>
+      )}
+      <div className="cols">
+        <div className="min-w-0">
+          <Why v={v} />
+          <section>
+            <h2 className="h2">Affected versions</h2>
+            <Affected v={v} />
+          </section>
+        </div>
+        <div className="min-w-0">
           {v.plain && (
-            <>
+            <section>
               <h2 className="h2">In plain words</h2>
-              <div className="llmbox">{v.plain.text}</div>
+              <p className="prose">{v.plain.text}</p>
               <Generated row={v.plain} />
-            </>
+            </section>
           )}
           {v.needs && (
-            <>
+            <section>
               <h2 className="h2">What an attacker needs</h2>
-              <div className="llmbox">{v.needs.text}</div>
+              <p className="prose">{v.needs.text}</p>
               <Generated row={v.needs} />
-            </>
+            </section>
           )}
-          {showDetails && (
-            <>
-              <h2 className="h2">
-                Advisory text <small>as the source wrote it</small>
-              </h2>
-              <div className="panel pad details">{v.details}</div>
-            </>
-          )}
-          <h2 className="h2">
-            Affected versions <small>per source and package</small>
-          </h2>
-          <Affected v={v} />
-        </section>
-        <section className="min-w-0">
-          <h2 className="h2">Timeline</h2>
-          <div className="panel">
+          <section>
+            <h2 className="h2">What happened</h2>
             <Timeline rows={v.timeline} />
-          </div>
-        </section>
+          </section>
+          <section>
+            <h2 className="h2">Sources</h2>
+            <Sources records={v.records} />
+          </section>
+        </div>
       </div>
-
-      <h2 className="h2">
-        Sources <small>open the original</small>
-      </h2>
-      <Sources records={v.records} />
+      {showDetails && (
+        <>
+          <h2 className="h2">
+            Advisory text <small>as the source wrote it</small>
+          </h2>
+          <div className="details">{v.details}</div>
+        </>
+      )}
     </>
   );
 }
@@ -607,14 +576,8 @@ export function VulnPage({ id }: { id: string }) {
         <Body v={data} />
       ) : (
         <>
-          <h1 className="title">{id}</h1>
-          <div className="panel">
-            <table className="t">
-              <tbody>
-                <SkeletonRows cols={4} rows={4} />
-              </tbody>
-            </table>
-          </div>
+          <h1 className="title title-long">{id}</h1>
+          {!error && <span className="skeleton skeleton-block" />}
         </>
       )}
     </>

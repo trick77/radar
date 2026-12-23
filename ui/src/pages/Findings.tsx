@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { getFindings } from "../api/client";
 import type { Action, FindingParams, Overview } from "../api/types";
 import { ErrorNote } from "../components/ErrorNote";
+import { Swatch } from "../components/Exposure";
 import { FindingsTable } from "../components/FindingsTable";
 import { actions, isAction, levelLabel } from "../components/LevelBadge";
 import { useApi, type ApiState } from "../data";
@@ -91,18 +92,17 @@ export function FindingsPage({
 
   return (
     <>
+      <h1 className="title">Findings</h1>
       <div className="filters" role="group" aria-label="Filters">
         {chips.map((c) => (
           <button
             key={c.label}
             type="button"
-            className={`pill plain chip${level === c.value ? " sel" : ""}`}
+            className={`chip${level === c.value ? " sel" : ""}`}
             aria-pressed={level === c.value}
             onClick={() => set({ level: c.value })}
           >
-            {c.value && (
-              <span className={`sw sw-${c.value}`} aria-hidden="true" />
-            )}
+            {c.value && <Swatch action={c.value} />}
             {c.label}
             {c.value && overview.data && (
               <span className="text-muted">
@@ -124,7 +124,7 @@ export function FindingsPage({
             </option>
           ))}
         </select>
-        <label className="pill plain chip toggle">
+        <label className="chip toggle">
           <input
             type="checkbox"
             checked={resolved}

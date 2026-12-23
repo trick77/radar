@@ -32,6 +32,7 @@ export function running(over: Partial<RunningRow> = {}): RunningRow {
     latestInLineCheck: null,
     latestCheck: null,
     reported: false,
+    upgrade: null,
     ...over,
   };
 }
@@ -43,7 +44,11 @@ export function product(over: Partial<ProductRow> = {}): ProductRow {
     kind: "php",
     icon: "",
     note: "runtime",
-    running: [running()],
+    running: [
+      running({
+        upgrade: { version: "8.3.37", closes: 3, open: 3, components: [] },
+      }),
+    ],
     latest: "8.6.0",
     latestAt: null,
     counts: { now: 1, soon: 2, nofix: 0, watch: 0 },
@@ -53,6 +58,8 @@ export function product(over: Partial<ProductRow> = {}): ProductRow {
       summary: "Memory corruption in stream filters",
       level: "now",
       firstSeen: hoursAgo(30),
+      triggers: ["kev"],
+      fixedIn: "8.3.36",
     },
     baselined: true,
     latestCheck: null,
@@ -96,6 +103,8 @@ export function ownImage(over: Partial<ProductRow> = {}): ProductRow {
       summary: "Request smuggling in golang.org/x/net",
       level: "now",
       firstSeen: hoursAgo(30),
+      triggers: ["kev"],
+      fixedIn: "8.3.36",
     },
     scan: { complete: true, issues: [] },
     ...over,
@@ -202,6 +211,9 @@ export function bazarr(over: Partial<ProductRow> = {}): ProductRow {
       summary: "Path traversal in subtitle upload",
       level: "nofix",
       firstSeen: hoursAgo(30),
+      triggers: ["critical"],
+      fixedIn: "1.6.3-beta.11",
+      nofixReason: "prerelease",
     },
     ...over,
   });
@@ -269,7 +281,22 @@ export function overview(over: Partial<Overview> = {}): Overview {
     version: "dev",
     counts: { now: 1, soon: 2, nofix: 0, watch: 0 },
     products: [product()],
-    trend: [{ week: "2026-11-30", now: 1, soon: 2, watch: 0 }],
+    exposure: {
+      php: [
+        {
+          vulnId: "CVE-2026-1",
+          action: "now",
+          from: hoursAgo(24 * 43 + 12),
+          to: null,
+        },
+        {
+          vulnId: "CVE-2026-0",
+          action: "now",
+          from: hoursAgo(24 * 90),
+          to: hoursAgo(24 * 60),
+        },
+      ],
+    },
     activity: [
       {
         at: hoursAgo(2.5),

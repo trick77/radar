@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 // Empty is the quiet line a list shows when it has nothing to list.
 export function Empty({ children }: { children: ReactNode }) {
-  return <p className="px-[18px] py-6 text-center text-muted">{children}</p>;
+  return <p className="py-6 text-muted">{children}</p>;
 }
 
 // SkeletonRows stand in for table rows while the first answer loads.

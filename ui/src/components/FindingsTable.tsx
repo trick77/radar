@@ -54,7 +54,7 @@ function FindingRowView({
         <LevelBadge level={findingAction(f)} />
       </Cell>
       <Cell className="cell-head cell-wide">
-        <Link className="lnk" to={to} title={f.summary}>
+        <Link to={to} title={f.summary}>
           {clip(f.summary || f.vulnId)}
         </Link>
         <span className="l2 code">
@@ -86,13 +86,13 @@ function FindingRowView({
       <Cell label="Signals">
         <SignalChips finding={f} />
       </Cell>
-      <Cell label="Attack needs" className="atk">
+      <Cell label="Attacker needs" className="atk">
         {f.needs || <span className="text-faint">{"—"}</span>}
       </Cell>
       <Cell label="EPSS" className="num whitespace-nowrap">
         {epssText(f.signals.epss)}
       </Cell>
-      <Cell label="Upgrade" className="ver">
+      <Cell label="Upgrade to" className="ver">
         <UpgradeCell f={f} />
       </Cell>
       <Cell label="Open for" className="whitespace-nowrap">
@@ -129,7 +129,7 @@ export function FindingsTable({
   const now = useNow();
   const cols = showProduct ? 8 : 7;
   return (
-    <div className="panel">
+    <div>
       <table className="t t-cards">
         <thead>
           <tr>
@@ -137,9 +137,9 @@ export function FindingsTable({
             <th>Finding</th>
             {showProduct && <th>Product</th>}
             <th>Signals</th>
-            <th>Attack needs</th>
+            <th>Attacker needs</th>
             <th className="num">EPSS</th>
-            <th>Upgrade</th>
+            <th>Upgrade to</th>
             <th>Open for</th>
           </tr>
         </thead>

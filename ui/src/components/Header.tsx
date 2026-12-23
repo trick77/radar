@@ -26,8 +26,13 @@ export function Header({
 }) {
   const sources = overview?.sources ?? [];
   const ok = sources.filter((s) => s.healthy).length;
-  const health =
-    sources.length === 0 ? "" : ok === sources.length ? "ok" : "warn";
+  const failing = sources.length - ok;
+  // The last answer of any source; generatedAt only says when the page's data
+  // was put together.
+  const checked = sources
+    .map((x) => x.lastOk)
+    .filter((x) => x !== null)
+    .sort((a, b) => Date.parse(b) - Date.parse(a))[0];
   const active = section(route);
   return (
     <header className="top">
@@ -52,13 +57,14 @@ export function Header({
       <div className="top-end">
         {overview && (
           <div className="meta">
-            <span>
-              updated <RelTime at={overview.generatedAt} />
-            </span>
-            {sources.length > 0 && (
-              <span className="inline-flex items-center gap-1.5">
-                <span className={`dot dot-${health}`} aria-hidden="true" />
-                {ok} of {sources.length} sources ok
+            {checked && (
+              <span>
+                Checked <RelTime at={checked} />
+              </span>
+            )}
+            {failing > 0 && (
+              <span className="warn-t">
+                {failing} of {sources.length} sources failing
               </span>
             )}
           </div>

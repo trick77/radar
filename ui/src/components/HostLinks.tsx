@@ -20,8 +20,8 @@ export function HostLinks({ hosts }: { hosts: ProductHost[] }) {
           <Link
             className={
               h.state === "stale" || h.state === "dropped"
-                ? "lnk text-faint"
-                : "lnk"
+                ? "text-faint"
+                : undefined
             }
             to={hostUrl(h.name)}
           >

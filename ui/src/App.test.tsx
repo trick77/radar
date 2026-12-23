@@ -26,8 +26,10 @@ afterEach(() => {
 
 test("renders the header and routes to each page", async () => {
   render(<App />);
-  expect(await screen.findByText("1 of 1 sources ok")).toBeInTheDocument();
-  expect(screen.getByRole("heading", { name: /Products/ })).toBeInTheDocument();
+  expect(await screen.findByText(/^Checked/)).toBeInTheDocument();
+  expect(
+    screen.getByRole("heading", { name: "One upgrade to do now" }),
+  ).toBeInTheDocument();
   expect(await screen.findByText("admin token")).toBeInTheDocument();
 
   act(() => navigate("/findings"));
@@ -50,7 +52,7 @@ test("renders the header and routes to each page", async () => {
 test("keeps sign-out in the header when me fails", async () => {
   vi.mocked(me).mockRejectedValueOnce(new Error("boom"));
   render(<App />);
-  await screen.findByText("1 of 1 sources ok");
+  await screen.findByText(/^Checked/);
   await waitFor(() => expect(me).toHaveBeenCalled());
   expect(screen.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
   expect(screen.queryByText("admin token")).toBeNull();

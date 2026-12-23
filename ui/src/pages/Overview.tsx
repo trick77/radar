@@ -1,35 +1,29 @@
-// The overview: what needs doing, per product, over time, and lately.
-import { Fragment, type MouseEvent } from "react";
+// The overview: what to install, for which product, and how long each has
+// been exposed. Radar finds vulnerabilities, but the work is upgrades, so the
+// page counts those.
+import { Fragment, type MouseEvent, type ReactNode, useState } from "react";
 
 import type {
   Action,
   ActivityRow,
+  ExposureRow,
   Overview as OverviewData,
   ProductRow,
   RunningRow,
+  RunningUpgrade,
   ScanIssue,
   ScanState,
   SourceRow,
 } from "../api/types";
-import { Cell } from "../components/Cell";
-import { Empty, SkeletonRows } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
-import {
-  ActionBadge,
-  actionHint,
-  actions,
-  actionShort,
-  countsKnown,
-  levelLabel,
-  updateOnly,
-} from "../components/LevelBadge";
+import { AxisLabels, ExposureBars, Swatch } from "../components/Exposure";
+import { actions, levelLabel, updateOnly } from "../components/LevelBadge";
 import { ProductIcon } from "../components/ProductIcon";
-import { formatDate, RelTime } from "../components/RelTime";
-import { supportLine } from "../components/Support";
-import { TrendChart } from "../components/TrendChart";
-import { knownText } from "../components/Upgrade";
+import { RelTime, span, useNow } from "../components/RelTime";
+import { supportWarning } from "../components/Support";
+import { knownText, noFixWords } from "../components/Upgrade";
 import type { ApiState } from "../data";
-import { isPlainClick, Link, navigate, sep, usePageTitle } from "../router";
+import { isPlainClick, Link, navigate, usePageTitle } from "../router";
 
 // rowClick follows a row's own target unless the click hit a link inside it.
 export function rowClick(to: string) {
@@ -41,62 +35,13 @@ export function rowClick(to: string) {
   };
 }
 
-// clip shortens a summary to what fits two lines of a table cell. No trailing
-// whitespace: it would allow a line break before the link's chevron.
+// clip shortens a summary to about max characters, at a word.
 export function clip(text: string, max = 110): string {
   const t = text.trimEnd();
   if (t.length <= max) return t;
   const cut = t.slice(0, max);
   const space = cut.lastIndexOf(" ");
   return `${(space > max * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,.;:]+$/, "")}…`;
-}
-
-function Running({ rows }: { rows: RunningRow[] }) {
-  if (rows.length === 0) return <span className="text-faint">{"—"}</span>;
-  return (
-    <div className="flex flex-col gap-1">
-      {rows.map((r) => {
-        const s = supportLine(r);
-        return (
-          <div key={r.version}>
-            <span className="ver">{r.version}</span>
-            {s && (
-              <span className={`l2${s.warn ? " warn-t" : ""}`}>{s.text}</span>
-            )}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-function Latest({ p }: { p: ProductRow }) {
-  if (!p.latest) return <span className="text-faint">{"—"}</span>;
-  // Running the latest says nothing here: open findings may still need it
-  // patched, so only being behind is worth a line.
-  const behind = p.running.some((r) => r.behind);
-  // Only a latest with known vulnerabilities is worth a line here.
-  const known =
-    p.baselined && p.latestCheck && p.latestCheck.affected > 0
-      ? knownText(p.latestCheck, p.checkScope, p.name)
-      : null;
-  return (
-    <>
-      <span className="ver">{p.latest}</span>
-      {behind && <span className="l2 warn-t upd">update available</span>}
-      {known && (
-        // A long line may wrap, but only between its parts.
-        <span className="l2 warn-t whitespace-normal">
-          {known.text.split(" · ").map((part, i) => (
-            <Fragment key={i}>
-              {i > 0 && " · "}
-              <span className="kv-part">{part}</span>
-            </Fragment>
-          ))}
-        </span>
-      )}
-    </>
-  );
 }
 
 // scanIncomplete reports an own image whose contents are not all read: zero
@@ -133,410 +78,565 @@ export function scanNotes(scan: ScanState | null): string[] {
   );
 }
 
-// ScanMark flags an incomplete scan beside an Action; the first issue is its
-// tooltip and read out with it.
-function ScanMark({ p }: { p: Pick<ProductRow, "scan"> }) {
-  const note = scanNotes(p.scan)[0];
-  return (
-    <span className="l2 warn-t whitespace-nowrap" title={note}>
-      scan incomplete
-      {note && <span className="sr-only">: {note}</span>}
-    </span>
-  );
+const productUrl = (id: string) => `/p/${encodeURIComponent(id)}`;
+
+const numbers = [
+  "No",
+  "One",
+  "Two",
+  "Three",
+  "Four",
+  "Five",
+  "Six",
+  "Seven",
+  "Eight",
+  "Nine",
+  "Ten",
+  "Eleven",
+  "Twelve",
+];
+const inWords = (n: number) => numbers[n] ?? String(n);
+
+// closesText is what an upgrade does for the open findings of its version.
+export function closesText(u: RunningUpgrade): string {
+  if (u.closes === 0) return `Closes none of ${u.open} for certain`;
+  if (u.closes < u.open) return `Closes ${u.closes} of ${u.open} findings`;
+  if (u.open === 1) return "Closes the finding";
+  return u.open === 2
+    ? "Closes both findings"
+    : `Closes all ${u.open} findings`;
 }
 
-// ProductAction is a product's Action badge; with an incomplete scan a clear
-// level is no all-clear.
-export function ProductAction({ p, title }: { p: ProductRow; title?: string }) {
-  if (!scanIncomplete(p)) {
+// headline says in one sentence what there is to do, and in a second what
+// that brings.
+export function headline(
+  o: OverviewData,
+  now: number,
+): { title: string; sub: string } {
+  const at = (lv: Action) => o.products.filter((p) => p.level === lv);
+  const total = actions.reduce((n, lv) => n + o.counts[lv], 0);
+  const open = Object.values(o.exposure)
+    .flat()
+    .filter((r) => r.to === null)
+    .map((r) => r.from)
+    .sort((a, b) => Date.parse(a) - Date.parse(b));
+  const longest =
+    open.length === 0
+      ? ""
+      : open.length === 1
+        ? ` It has been open for ${span(open[0], now)}.`
+        : ` The longest has been open for ${span(open[0], now)}.`;
+  const openText = `${total} ${total === 1 ? "finding is" : "findings are"} open.${longest}`;
+
+  const level = (["now", "soon"] as const).find((lv) => at(lv).length > 0);
+  if (level) {
+    const due = at(level);
+    const upsOf = (p: ProductRow) =>
+      p.running.map((r) => r.upgrade).filter((u) => u !== null);
+    // Two running versions of a product are two upgrades.
+    const n = due.reduce((sum, p) => sum + Math.max(1, upsOf(p).length), 0);
+    const title = `${inWords(n)} ${n === 1 ? "upgrade" : "upgrades"} to do ${level}`;
+    const ups = due.flatMap(upsOf);
+    const closes = ups.reduce((n, u) => n + u.closes, 0);
+    // A library's fix is no product release: how many findings the upgrade
+    // that brings it closes is not known, so no number is claimed.
+    if (closes === 0 || ups.some((u) => u.version === ""))
+      return { title, sub: openText };
+    const of =
+      closes < total
+        ? `${closes} of ${total} open findings`
+        : total === 1
+          ? "the one open finding"
+          : `all ${total} open findings`;
+    const who = n === 1 ? "It closes" : "Together they close";
+    return { title, sub: `${who} ${of}.${longest}` };
+  }
+  if (at("nofix").length > 0)
+    return { title: "Nothing to install yet", sub: openText };
+  if (o.products.length === 0)
+    return {
+      title: "Nothing on the watchlist",
+      sub: "Products come from conf/watchlist.yaml, read at start.",
+    };
+  if (total > 0) return { title: "Nothing urgent", sub: openText };
+  if (o.products.some((p) => !p.baselined))
+    return {
+      title: "First scan running",
+      sub: "Findings show up here as they are found.",
+    };
+  if (o.products.some(scanIncomplete))
+    return {
+      title: "Nothing found so far",
+      sub: "Not every image could be read, see below.",
+    };
+  return {
+    title: "Nothing to patch",
+    sub: `Radar is watching ${o.products.length} ${o.products.length === 1 ? "product" : "products"}.`,
+  };
+}
+
+const groupHint: Record<Action, string> = {
+  now: "Exploited, exploit public, critical or likely to be exploited, and a fix is out",
+  soon: "High severity, a fix is out",
+  nofix: "Urgent, but no stable release fixes it",
+  watch: "Below high severity, no exploit signal",
+};
+
+const triggerWords: Record<string, string> = {
+  compromised: "release compromised",
+  kev: "exploited",
+  exploit: "exploit public",
+  critical: "critical",
+  epss: "likely to be exploited",
+  high: "high",
+};
+
+function Versions({ rows }: { rows: RunningRow[] }) {
+  return rows.map((r, i) => (
+    <Fragment key={r.version}>
+      {i > 0 && ", "}
+      <span className="ver">{r.version}</span>
+    </Fragment>
+  ));
+}
+
+// names lists the first few of many.
+function names(xs: string[], max = 3): string {
+  const more = xs.length - max;
+  return more > 0
+    ? `${xs.slice(0, max).join(", ")} and ${more} more`
+    : xs.join(", ");
+}
+
+// TargetNote warns of an upgrade target with known vulnerabilities of its own.
+function TargetNote({ p, r, v }: { p: ProductRow; r: RunningRow; v: string }) {
+  const check =
+    v === r.latest
+      ? r.latestCheck
+      : v === r.latestInLine
+        ? r.latestInLineCheck
+        : null;
+  const known = knownText(check, p.checkScope, p.name);
+  if (!known?.warn) return null;
+  return <span className="l2 warn-t">Has {known.text}</span>;
+}
+
+// UpgradeTodo is what to install for one running version.
+function UpgradeTodo({
+  p,
+  r,
+  u,
+}: {
+  p: ProductRow;
+  r: RunningRow;
+  u: RunningUpgrade;
+}) {
+  const from = p.running.length > 1 && (
+    <span className="l2">
+      From <span className="ver">{r.version}</span>
+    </span>
+  );
+  const libs = u.components;
+  if (u.version === "") {
     return (
-      <ActionBadge
-        level={p.level}
-        baselined={p.baselined}
-        update={updateOnly(p)}
-        title={title}
-      />
+      <div className="todo">
+        <div className="todo-act">
+          Update {libs.length === 1 ? libs[0] : `${libs.length} libraries`}
+        </div>
+        {from}
+        {libs.length > 1 && <span className="l2">{names(libs)}</span>}
+      </div>
     );
   }
   return (
-    <>
-      {p.level === "clear" && p.baselined ? (
-        <span className="text-muted whitespace-nowrap">
-          Nothing found so far
-        </span>
-      ) : (
-        <ActionBadge level={p.level} baselined={p.baselined} title={title} />
+    <div className="todo">
+      <div className="todo-act">
+        Upgrade to <span className="ver">{u.version}</span>
+      </div>
+      {from}
+      <span className="l2">{closesText(u)}</span>
+      {libs.length > 0 && (
+        <span className="l2">Fixes are also out for {names(libs)}</span>
       )}
-      <ScanMark p={p} />
+      <TargetNote p={p} r={r} v={u.version} />
+    </div>
+  );
+}
+
+function Todo({ p, level }: { p: ProductRow; level: Action }) {
+  const n = p.newest;
+  if (level === "nofix") {
+    const w = noFixWords(n?.nofixReason, n?.fixedIn ?? "", n?.nofixRelease);
+    return (
+      <div className="todo">
+        <div className="todo-act todo-quiet capitalize-first">{w.text}</div>
+        <span className="l2">{w.sub}</span>
+      </div>
+    );
+  }
+  const ups = p.running.flatMap((r) =>
+    r.upgrade ? [{ r, u: r.upgrade }] : [],
+  );
+  if (level === "watch") {
+    return (
+      <div className="todo">
+        <div className="todo-act todo-quiet">Nothing urgent</div>
+        {ups
+          .filter(({ u }) => u.version !== "")
+          .map(({ r, u }) => (
+            <span key={r.version} className="l2">
+              <span className="ver">{u.version}</span>{" "}
+              {closesText(u).replace(/^C/, "c")}
+            </span>
+          ))}
+      </div>
+    );
+  }
+  if (ups.length === 0) {
+    return (
+      <div className="todo">
+        <div className="todo-act">
+          Fixed in <span className="ver">{n?.fixedIn}</span>
+        </div>
+      </div>
+    );
+  }
+  return ups.map(({ r, u }) => (
+    <UpgradeTodo key={r.version} p={p} r={r} u={u} />
+  ));
+}
+
+function Lane({
+  p,
+  level,
+  rows,
+  now,
+}: {
+  p: ProductRow;
+  level: Action;
+  rows: ExposureRow[];
+  now: number;
+}) {
+  const n = p.newest;
+  const since =
+    rows.find((r) => r.to === null && r.vulnId === n?.vulnId)?.from ??
+    n?.firstSeen;
+  const why = n ? triggerWords[n.triggers[0]] : undefined;
+  const note = scanNotes(p.scan)[0];
+  return (
+    <section className="lane" aria-label={p.name}>
+      <div className="min-w-0">
+        <div className="prod">
+          <ProductIcon product={p} />
+          <h3>
+            <Link to={productUrl(p.id)}>{p.name}</Link>
+          </h3>
+        </div>
+        <span className="l2 mt-1">
+          {p.running.length > 0 && (
+            <>
+              Running <Versions rows={p.running} />
+            </>
+          )}
+          {p.running.length > 0 && p.note && ", "}
+          {p.note}
+        </span>
+        {!p.baselined && <span className="l2">First scan running</span>}
+        {scanIncomplete(p) && (
+          <span className="l2 warn-t">Scan incomplete: {note}</span>
+        )}
+      </div>
+      <div className="min-w-0">
+        <ExposureBars rows={rows} name={p.name} now={now} />
+        {n && (
+          <div className="lane-why">
+            <span>
+              <Link
+                to={`/v/${encodeURIComponent(n.vulnId)}`}
+                title={`${n.vulnId}: ${n.summary}`}
+              >
+                {clip(n.summary || n.vulnId, 80)}
+              </Link>
+              {why && `, ${why}`}
+              {since && `, open ${span(since, now)}`}
+            </span>
+          </div>
+        )}
+      </div>
+      <div className="min-w-0">
+        <Todo p={p} level={level} />
+        {p.running.map((r) => {
+          const s = supportWarning(r);
+          return (
+            s && (
+              <span key={r.version} className="l2 warn-t">
+                {s}
+              </span>
+            )
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function Lanes({ data, now }: { data: OverviewData; now: number }) {
+  const groups = actions
+    .map((lv) => ({ lv, of: data.products.filter((p) => p.level === lv) }))
+    .filter((g) => g.of.length > 0);
+  return groups.map(({ lv, of }, i) => (
+    <Fragment key={lv}>
+      <div className="group">
+        <Swatch action={lv} />
+        <h2>
+          <Link to={`/findings?level=${lv}`}>{levelLabel[lv]}</Link>
+        </h2>
+        <p>{groupHint[lv]}</p>
+      </div>
+      {i === 0 && (
+        <div className="lane-head" aria-hidden="true">
+          <span>One bar per finding</span>
+          <AxisLabels now={now} />
+          <span>Grey bars are closed</span>
+        </div>
+      )}
+      {of.map((p) => (
+        <Lane
+          key={p.id}
+          p={p}
+          level={lv}
+          rows={data.exposure[p.id] ?? []}
+          now={now}
+        />
+      ))}
+    </Fragment>
+  ));
+}
+
+// quietNote is what is still worth knowing about a product with nothing open.
+function quietNote(p: ProductRow): ReactNode {
+  const parts: { text: ReactNode; warn?: boolean }[] = [];
+  if (scanIncomplete(p))
+    parts.push({
+      text: `scan incomplete: ${scanNotes(p.scan)[0]}`,
+      warn: true,
+    });
+  if (updateOnly(p))
+    parts.push({
+      text: (
+        <>
+          <span className="ver">{p.latest}</span> is out
+        </>
+      ),
+    });
+  for (const r of p.running) {
+    const s = supportWarning(r);
+    if (s) parts.push({ text: s, warn: true });
+  }
+  if (parts.length === 0) return null;
+  return (
+    <>
+      {" ("}
+      {parts.map((x, i) => (
+        <Fragment key={i}>
+          {i > 0 && ", "}
+          {x.warn ? <span className="warn-t">{x.text}</span> : x.text}
+        </Fragment>
+      ))}
+      )
     </>
   );
 }
 
-// A product with nothing to do; one still in its first scan is not idle, nor
-// is one with an update to install or an own image not fully read.
-function isIdle(p: ProductRow): boolean {
-  return (
-    p.level === "clear" && p.baselined && !updateOnly(p) && !scanIncomplete(p)
-  );
-}
-
-// Products with findings come first, most urgent action first, ties in
-// watchlist order; one in its first scan with nothing found yet keeps its
-// watchlist slot among them. Products with only an update follow in watchlist
-// order, then the idle ones by name.
-function ordered(products: ProductRow[]): ProductRow[] {
-  const open = products.filter((p) => !isIdle(p) && !updateOnly(p));
-  const ranked = open
-    .filter((p) => p.level !== "clear")
-    .sort(
-      (a, b) =>
-        actions.indexOf(a.level as Action) - actions.indexOf(b.level as Action),
-    );
-  let next = 0;
-  const first = open.map((p) => (p.level === "clear" ? p : ranked[next++]));
-  const idle = products
-    .filter(isIdle)
+// Quiet names the products without an open finding in one paragraph.
+function Quiet({ title, products }: { title: string; products: ProductRow[] }) {
+  const quiet = products
+    .filter((p) => p.level === "clear")
     .sort((a, b) =>
       a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
     );
-  return [...first, ...products.filter(updateOnly), ...idle];
+  if (quiet.length === 0) return null;
+  return (
+    <section>
+      <h2>{title}</h2>
+      <p>
+        {quiet.map((p, i) => (
+          <Fragment key={p.id}>
+            {i > 0 && ", "}
+            <Link to={productUrl(p.id)}>{p.name}</Link>
+            {quietNote(p)}
+          </Fragment>
+        ))}
+      </p>
+    </section>
+  );
 }
 
-const restClass: Partial<Record<Action, string>> = {
-  nofix: "rest-nofix",
-  watch: "text-faint",
-};
+function LastOk({ s }: { s: SourceRow }) {
+  return s.lastOk ? (
+    <>
+      last answer <RelTime at={s.lastOk} />
+    </>
+  ) : (
+    "never answered"
+  );
+}
 
-// RestCounts is the count line of the Action cell (after the first scan note,
-// if any): first how many findings ask for the product's own action, named,
-// since a bare number in the badge read as nothing; then the other open
-// counts. No fix in its urgency colour, to watch faint, the own count too. A
-// line wraps between counts, never inside one.
-function RestCounts({ p }: { p: ProductRow }) {
-  const items: { key: string; text: string; cls?: string }[] = [];
-  if (p.level !== "clear" && p.counts[p.level] > 0) {
-    const own = p.counts[p.level];
-    items.push({
-      key: "own",
-      text: `${own} finding${own === 1 ? "" : "s"}`,
-      cls: restClass[p.level],
-    });
-  }
-  for (const a of actions) {
-    if (a === p.level || p.counts[a] === 0) continue;
-    items.push({
-      key: a,
-      text: `${p.counts[a]} ${actionShort[a]}`,
-      cls: restClass[a],
-    });
-  }
-  if (items.length === 0) return null;
+function Sources({ sources }: { sources: SourceRow[] }) {
+  const [all, setAll] = useState(false);
+  const bad = sources.filter((s) => !s.healthy);
+  const ok = sources.length - bad.length;
   return (
-    <span className="l2 rest">
-      {items.map((it, i) => (
-        <Fragment key={it.key}>
-          {i > 0 && " · "}
-          <span
-            className={["whitespace-nowrap", it.cls].filter(Boolean).join(" ")}
+    <section>
+      <h2>Sources</h2>
+      {sources.length === 0 ? (
+        <p>No source polled yet.</p>
+      ) : (
+        <p>
+          {bad.map((s) => (
+            <Fragment key={s.source}>
+              <span className="warn-t">
+                {s.source} is failing{s.error && `: ${s.error}`},{" "}
+                <LastOk s={s} />.
+              </span>{" "}
+            </Fragment>
+          ))}
+          {bad.length === 0
+            ? `${ok === 1 ? "The one source" : `All ${ok} sources`} answered.`
+            : ok > 0 && `The other ${ok} answered.`}{" "}
+          <button
+            type="button"
+            className="textbtn"
+            aria-expanded={all}
+            onClick={() => setAll(!all)}
           >
-            {it.text}
-          </span>
-        </Fragment>
-      ))}
-    </span>
-  );
-}
-
-function ProductRowView({ p }: { p: ProductRow }) {
-  // Before the first scan finds anything, zero everywhere is not yet known.
-  const known = countsKnown(p);
-  return (
-    <tr
-      className={isIdle(p) ? "go idle" : "go"}
-      onClick={rowClick(`/p/${encodeURIComponent(p.id)}`)}
-    >
-      <Cell className="cell-head">
-        <div className="prod">
-          <ProductIcon product={p} />
-          <div className="min-w-0">
-            <Link to={`/p/${encodeURIComponent(p.id)}`}>{p.name}</Link>
-            {p.note && <span className="l2">{p.note}</span>}
-          </div>
-        </div>
-      </Cell>
-      <Cell label="Running" className="whitespace-nowrap">
-        <Running rows={p.running} />
-      </Cell>
-      <Cell label="Latest" className="whitespace-nowrap">
-        <Latest p={p} />
-      </Cell>
-      <Cell label="Action" className={isIdle(p) ? "cell-sr" : undefined}>
-        {isIdle(p) ? (
-          <span className="sr-only">{levelLabel.clear}</span>
-        ) : (
-          <>
-            <ProductAction
-              p={p}
-              title={p.level !== "clear" ? actionHint[p.level] : undefined}
-            />
-            {known && <RestCounts p={p} />}
-          </>
-        )}
-      </Cell>
-      <Cell
-        label="Most urgent finding"
-        className={p.newest ? "cell-wide" : "cell-wide cell-empty"}
-      >
-        {p.newest && (
-          <>
-            <Link
-              className="lnk"
-              to={`/v/${encodeURIComponent(p.newest.vulnId)}`}
-              title={p.newest.summary}
-            >
-              {clip(p.newest.summary || p.newest.vulnId)}
-            </Link>
-            <span className="l2 code">
-              {p.newest.vulnId}
-              {sep}
-              {formatDate(p.newest.firstSeen)}
-            </span>
-          </>
-        )}
-      </Cell>
-    </tr>
-  );
-}
-
-function Products({ data }: { data: OverviewData | undefined }) {
-  return (
-    <div className="panel">
-      <table className="t t-cards">
-        <thead>
-          <tr>
-            <th>Product</th>
-            <th>Running</th>
-            <th>Latest</th>
-            <th
-              className="th-help"
-              title={actions
-                .map((a) => `${levelLabel[a]}: ${actionHint[a]}`)
-                .join("\n")}
-            >
-              Action
-            </th>
-            <th>Most urgent finding</th>
-          </tr>
-        </thead>
-        <tbody>
-          {data ? (
-            ordered(data.products).map((p) => (
-              <ProductRowView key={p.id} p={p} />
-            ))
-          ) : (
-            <SkeletonRows cols={5} />
-          )}
-        </tbody>
-      </table>
-      {data && data.products.length === 0 && (
-        <Empty>No products on the watchlist.</Empty>
+            {all ? "Hide the list" : "Show all"}
+          </button>
+        </p>
       )}
-    </div>
+      {all && (
+        <ul className="plainlist mt-2">
+          {sources.map((s) => (
+            <li key={s.source} className="src">
+              <span>{s.source}</span>
+              <span className={s.healthy ? undefined : "warn-t"}>
+                {s.healthy ? "ok" : "failing"}, <LastOk s={s} />
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 
 const kindLabel: Record<string, string> = {
-  "finding-new": "new",
-  "level-up": "escalated",
-  "level-down": "eased",
-  "source-error": "source",
-  "alert-sent": "push",
-  "alert-failed": "push failed",
+  "finding-new": "New",
+  kev: "Exploited",
+  exploit: "Exploit public",
+  "level-up": "More urgent",
+  "level-down": "Less urgent",
+  "source-error": "Source",
+  "fix-available": "Fix out",
+  release: "Release",
 };
 
-const kindClass: Record<string, string> = {
-  kev: "kind-kev",
-  exploit: "kind-kev",
-  "finding-new": "kind-new",
-  "level-up": "kind-new",
-  release: "kind-rel",
-  "source-error": "kind-warn",
-  "alert-failed": "kind-warn",
-};
+const latelyMax = 8;
 
-function ActivityItem({
-  a,
-  products,
-}: {
-  a: ActivityRow;
-  products: Map<string, ProductRow>;
-}) {
-  const p = products.get(a.productId);
-  const to = a.vulnId
-    ? `/v/${encodeURIComponent(a.vulnId)}`
-    : a.productId
-      ? `/p/${encodeURIComponent(a.productId)}`
-      : "";
-  return (
-    <li
-      className={to ? "go" : undefined}
-      onClick={to ? rowClick(to) : undefined}
-    >
-      <RelTime at={a.at} className="when" />
-      <span className={`kind ${kindClass[a.kind] ?? ""}`}>
-        {kindLabel[a.kind] ?? a.kind.replace(/-/g, " ")}
-      </span>
-      <span className="who">
-        {p ? (
-          <>
-            <ProductIcon product={p} size="sm" />
-            <Link to={`/p/${encodeURIComponent(p.id)}`}>{p.name}</Link>
-          </>
-        ) : (
-          a.productId
-        )}
-      </span>
-      <span className="what">
-        {a.vulnId ? (
-          <Link to={`/v/${encodeURIComponent(a.vulnId)}`}>{a.text}</Link>
-        ) : (
-          a.text
-        )}
-      </span>
-    </li>
-  );
-}
-
-function Activity({ data }: { data: OverviewData }) {
+function Lately({ data }: { data: OverviewData }) {
+  const [all, setAll] = useState(false);
   const products = new Map(data.products.map((p) => [p.id, p]));
   const rows = data.activity
     .slice()
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
-  if (rows.length === 0) return <Empty>Nothing happened yet.</Empty>;
+  const item = (a: ActivityRow, i: number) => {
+    const p = products.get(a.productId);
+    const kind = kindLabel[a.kind];
+    return (
+      <li key={`${a.at}-${i}`}>
+        <RelTime at={a.at} />
+        <span>
+          {p ? <Link to={productUrl(p.id)}>{p.name}</Link> : a.productId}
+        </span>
+        <span>
+          {kind && <span className="text-muted">{kind}: </span>}
+          {a.vulnId ? (
+            <Link to={`/v/${encodeURIComponent(a.vulnId)}`}>{a.text}</Link>
+          ) : (
+            a.text
+          )}
+        </span>
+      </li>
+    );
+  };
   return (
-    <ul className="act">
-      {rows.map((a, i) => (
-        <ActivityItem key={`${a.at}-${i}`} a={a} products={products} />
-      ))}
-    </ul>
+    <section>
+      <h2>Lately</h2>
+      {rows.length === 0 ? (
+        <p>Nothing happened yet.</p>
+      ) : (
+        <ul className="act plainlist">
+          {rows.slice(0, all ? undefined : latelyMax).map(item)}
+        </ul>
+      )}
+      {!all && rows.length > latelyMax && (
+        <button
+          type="button"
+          className="textbtn mt-2"
+          onClick={() => setAll(true)}
+        >
+          Show {rows.length - latelyMax} more
+        </button>
+      )}
+    </section>
   );
 }
 
-function SourceItem({ s }: { s: SourceRow }) {
+function Loaded({ data }: { data: OverviewData }) {
+  const now = useNow();
+  const { title, sub } = headline(data, now);
   return (
-    <div className="src">
-      <span
-        className={`dot ${s.healthy ? "dot-ok" : "dot-bad"}`}
-        role="img"
-        aria-label={s.healthy ? "healthy" : "failing"}
-      />
-      <span className="truncate">{s.source}</span>
-      <span className="src-state">
-        {!s.healthy && (
-          <span className="text-danger">{s.error || "failing"}</span>
-        )}
-        {s.lastOk ? (
-          <span>
-            {s.healthy ? "" : "last ok "}
-            <RelTime at={s.lastOk} />
-          </span>
-        ) : (
-          <span>never ok</span>
-        )}
-      </span>
-    </div>
+    <>
+      <h1 className="title">{title}</h1>
+      <p className="lead">{sub}</p>
+      <Lanes data={data} now={now} />
+      <div className="rest mt-6">
+        <div className="min-w-0">
+          <Quiet
+            title="Nothing open"
+            products={data.products.filter((p) => p.baselined)}
+          />
+          <Quiet
+            title="Waiting for the first scan"
+            products={data.products.filter((p) => !p.baselined)}
+          />
+          <Sources sources={data.sources} />
+        </div>
+        <div className="min-w-0">
+          <Lately data={data} />
+        </div>
+      </div>
+    </>
   );
 }
 
 export function OverviewPage({ state }: { state: ApiState<OverviewData> }) {
   usePageTitle();
   const { data, error, reload } = state;
-  const productsWith = (lv: Action) =>
-    data ? data.products.filter((p) => p.counts[lv] > 0).length : 0;
-
   return (
     <>
       {error && <ErrorNote error={error} onRetry={reload} stale={!!data} />}
-      <div className="tiles">
-        {actions.map((lv) => {
-          const n = productsWith(lv);
-          return (
-            <Link
-              key={lv}
-              to={`/findings?level=${lv}`}
-              className={`panel tile tile-${lv}`}
-            >
-              <div className="k">{levelLabel[lv]}</div>
-              <div className="v">
-                {data ? (
-                  data.counts[lv]
-                ) : (
-                  <span className="skeleton skeleton-num" />
-                )}
-              </div>
-              <div className="s">
-                {data
-                  ? n === 0
-                    ? "none open"
-                    : `across ${n} product${n === 1 ? "" : "s"}`
-                  : String.fromCharCode(0xa0)}
-              </div>
-            </Link>
-          );
-        })}
-      </div>
-
-      <h2 className="h2">
-        Products{" "}
-        <small>
-          what you run, what is current, what is open against your version
-        </small>
-      </h2>
-      <Products data={data} />
-
-      <h2 className="h2">
-        Open over time <small>findings affecting your versions, per week</small>
-      </h2>
-      <div className="panel">
-        {data ? (
-          <TrendChart points={data.trend} />
-        ) : (
-          <div className="trend">
-            <span className="skeleton skeleton-chart" />
-          </div>
-        )}
-      </div>
-
-      <div className="grid2">
-        <section className="min-w-0">
-          <h2 className="h2">
-            Activity <small>findings, escalations, releases, pushes</small>
-          </h2>
-          <div className="panel">
-            {data ? (
-              <Activity data={data} />
-            ) : (
-              <span className="skeleton skeleton-block" />
-            )}
-          </div>
-        </section>
-        <section className="min-w-0">
-          <h2 className="h2">
-            Sources <small>last successful poll</small>
-          </h2>
-          <div className="panel">
-            {data ? (
-              data.sources.length > 0 ? (
-                data.sources.map((s) => <SourceItem key={s.source} s={s} />)
-              ) : (
-                <Empty>No source polled yet.</Empty>
-              )
-            ) : (
-              <span className="skeleton skeleton-block" />
-            )}
-          </div>
-        </section>
-      </div>
+      {data ? (
+        <Loaded data={data} />
+      ) : (
+        <>
+          <h1 className="title">Overview</h1>
+          {!error &&
+            [1, 2, 3].map((i) => (
+              <span key={i} className="skeleton skeleton-block" />
+            ))}
+        </>
+      )}
     </>
   );
 }

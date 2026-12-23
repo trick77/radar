@@ -22,6 +22,14 @@ export function supportLine(
   }
 }
 
+// supportWarning is a sentence about a running version's line whose support
+// ended or soon will, "" otherwise.
+export function supportWarning(r: Support & { line: string }): string {
+  if (!r.eol || (r.support !== "eol" && r.support !== "ending")) return "";
+  const verb = r.support === "eol" ? "lost" : "loses";
+  return `Line ${r.line} ${verb} support on ${formatDate(r.eol)}`;
+}
+
 // SupportText is supportLine as text, "support unknown" when there is none;
 // quiet drops the warning colour of a line nobody runs that has ended.
 export function SupportText({
@@ -43,7 +51,9 @@ export function SupportText({
 
 // Count is a number of open findings on its level's colour; zero stays quiet.
 export function Count({ n, level }: { n: number; level: string }) {
-  return (
-    <span className={`cnt ${n === 0 ? "cnt-z" : `cnt-${level}`}`}>{n}</span>
+  return n === 0 ? (
+    <span className="cnt-z">0</span>
+  ) : (
+    <span className={`do do-${level}`}>{n}</span>
   );
 }
