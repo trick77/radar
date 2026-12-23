@@ -142,9 +142,11 @@ export function UpgradeCell({ f }: { f: FindingRow }) {
   if (!f.fixedIn)
     return <span className="font-sans text-muted">no fix yet</span>;
   const u = upgradeFor(f.fixedIn, f.cleanIn, f.fixKnown, f.fixRelease);
+  // The note is about the target itself, unless a clean release replaced it.
+  const clean = !u.note || u.target !== f.fixedIn;
   return (
     <>
-      {u.target}
+      {clean ? <span className="fix">{u.target}</span> : u.target}
       {u.note && <span className="l2 warn-t whitespace-normal">{u.note}</span>}
     </>
   );

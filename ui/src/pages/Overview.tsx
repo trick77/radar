@@ -267,7 +267,14 @@ function UpgradeTodo({
   return (
     <div className="todo">
       <div className="todo-act">
-        Upgrade to <span className="ver">{u.version}</span>
+        Upgrade to{" "}
+        <span
+          className={
+            knownText(u.check, p.checkScope, p.name)?.warn ? "ver" : "ver fix"
+          }
+        >
+          {u.version}
+        </span>
       </div>
       {from}
       <span className="l2">{closesText(u)}</span>
@@ -366,7 +373,9 @@ function Lane({
         <div className="prod">
           <ProductIcon product={p} />
           <h3>
-            <Link to={productUrl(p.id)}>{p.name}</Link>
+            <Link className="pname" to={productUrl(p.id)}>
+              {p.name}
+            </Link>
           </h3>
         </div>
         <span className="l2 mt-1">
@@ -394,7 +403,11 @@ function Lane({
               >
                 {clip(n.summary || n.vulnId, 80)}
               </Link>
-              {why && `, ${why}`}
+              {why && (
+                <>
+                  , <span className={`lv-${level}`}>{why}</span>
+                </>
+              )}
               {since && `, open ${span(since, now)}`}
             </span>
           </div>
@@ -425,7 +438,7 @@ function Lanes({ data, now }: { data: OverviewData; now: number }) {
     <Fragment key={lv}>
       <div className="group">
         <Swatch action={lv} />
-        <h2>
+        <h2 className={`lv-${lv}`}>
           <Link to={`/findings?level=${lv}`}>{levelLabel[lv]}</Link>
         </h2>
         <p>{groupHint[lv]}</p>
@@ -500,7 +513,9 @@ function Quiet({ title, products }: { title: string; products: ProductRow[] }) {
         {quiet.map((p, i) => (
           <Fragment key={p.id}>
             {i > 0 && ", "}
-            <Link to={productUrl(p.id)}>{p.name}</Link>
+            <Link className="pname" to={productUrl(p.id)}>
+              {p.name}
+            </Link>
             {quietNote(p)}
           </Fragment>
         ))}
@@ -593,10 +608,26 @@ function Lately({ data }: { data: OverviewData }) {
       <li key={`${a.at}-${i}`}>
         <RelTime at={a.at} />
         <span>
-          {p ? <Link to={productUrl(p.id)}>{p.name}</Link> : a.productId}
+          {p ? (
+            <Link className="pname" to={productUrl(p.id)}>
+              {p.name}
+            </Link>
+          ) : (
+            a.productId
+          )}
         </span>
         <span>
-          {kind && <span className="text-muted">{kind}: </span>}
+          {kind && (
+            <span
+              className={
+                a.kind === "exploit" || a.kind === "kev"
+                  ? "lv-now"
+                  : "text-muted"
+              }
+            >
+              {kind}:{" "}
+            </span>
+          )}
           {a.vulnId ? (
             <Link to={`/v/${encodeURIComponent(a.vulnId)}`}>{a.text}</Link>
           ) : (

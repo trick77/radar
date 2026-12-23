@@ -272,7 +272,10 @@ function Verdict({ v }: { v: VulnDetail }) {
             {uniqBy(open, (f) => `${f.productId}\n${f.running}`).map((f, i) => (
               <Fragment key={f.id}>
                 {i > 0 && ", "}
-                <Link to={`/p/${encodeURIComponent(f.productId)}`}>
+                <Link
+                  className="pname"
+                  to={`/p/${encodeURIComponent(f.productId)}`}
+                >
                   {f.productName}
                 </Link>{" "}
                 <span className="ver">{f.running}</span>
@@ -347,7 +350,9 @@ function AffectsYou({ findings }: { findings: FindingRow[] }) {
                 <LevelBadge level={findingAction(f)} />
               </Cell>
               <Cell className="cell-head">
-                <Link to={to}>{f.productName}</Link>
+                <Link className="pname" to={to}>
+                  {f.productName}
+                </Link>
               </Cell>
               <Cell label="Component">
                 {f.component} <span className="code">{f.version}</span>

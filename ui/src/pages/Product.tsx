@@ -77,7 +77,7 @@ function Header({ d }: { d: ProductDetail }) {
     <>
       <div className="phead">
         <ProductIcon product={p} size="lg" />
-        <h1 className="title my-0">{p.name}</h1>
+        <h1 className="title pname my-0">{p.name}</h1>
       </div>
       {p.note && <span className="l2 mt-2">{p.note}</span>}
       {own && (p.image || p.repo) && (

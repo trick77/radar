@@ -35,8 +35,11 @@
   font-display: swap;
 }
 
-/* Slate, dark only. Colour means state and nothing else: links and buttons
-   stay ink. The sign-in page copies this palette
+/* Slate, dark only. Ink is for titles and what to do, text for the rest,
+   muted for what goes with it. A product's name has a hue of its own, away
+   from the state colours, which mean state and nothing else: safe is also the
+   version to install, unless that has known vulnerabilities. The sign-in page
+   copies this palette
    (backend/internal/httpapi/templates/layout.gohtml). */
 @theme {
   --color-bg: #1f292c;
@@ -44,9 +47,11 @@
   --color-border: #3f5055;
   --color-grid: #2f3d41;
   --color-line: #6e8288;
-  --color-ink: #eef3f2;
-  --color-muted: #a9b8ba;
-  --color-faint: #93a4a7;
+  --color-ink: #f3f7f6;
+  --color-text: #c9d4d4;
+  --color-muted: #98a9ac;
+  --color-faint: #8b9c9f;
+  --color-name: #cbb9ea;
   /* The states: act now, act soon, keep an eye on, fixed, over. */
   --color-now: #ff7a66;
   --color-soon: #f5c04e;
@@ -78,7 +83,7 @@ html {
 body {
   margin: 0;
   background: var(--color-bg);
-  color: var(--color-ink);
+  color: var(--color-text);
   font-family: var(--font-sans);
   font-size: 15px;
   line-height: 1.5;
@@ -89,6 +94,12 @@ body {
   b,
   strong {
     font-weight: 400;
+  }
+
+  h1,
+  h2,
+  h3 {
+    color: var(--color-ink);
   }
 
   a {
@@ -119,6 +130,7 @@ body {
     font-size: 14px;
   }
   .wordmark {
+    color: var(--color-ink);
     font: 400 20px/1.5 var(--font-serif);
     text-decoration: none;
   }
@@ -182,6 +194,26 @@ body {
   }
 
   /* Text. */
+  .pname {
+    color: var(--color-name);
+  }
+  /* A state's colour on its words, and the version that fixes it. */
+  .lv-now,
+  .lv-nofix {
+    color: var(--color-now);
+  }
+  .lv-soon {
+    color: var(--color-soon);
+  }
+  .lv-watch {
+    color: var(--color-watch);
+  }
+  .fix {
+    color: var(--color-safe);
+  }
+  .quiet :is(.pname, .fix, .lv-now, .lv-nofix, .lv-soon, .lv-watch) {
+    color: inherit;
+  }
   .title {
     margin: 14px 0 0;
     max-width: 30ch;
@@ -261,6 +293,7 @@ body {
     padding: 0 18px;
     border: 1px solid var(--color-line);
     border-radius: 4px;
+    color: var(--color-ink);
     font: 400 15px var(--font-sans);
     text-decoration: none;
     cursor: pointer;
@@ -430,8 +463,12 @@ body {
   .lane-why {
     position: relative;
     margin-top: 10px;
+    color: var(--color-muted);
     font-size: 14px;
     text-align: right;
+  }
+  .lane-why a {
+    color: var(--color-text);
   }
   .lane-why > span {
     padding-left: 8px;
@@ -442,11 +479,13 @@ body {
     margin-top: 14px;
   }
   .todo-act {
+    color: var(--color-ink);
     font-size: 20px;
     line-height: 1.3;
     overflow-wrap: anywhere;
   }
   .todo-quiet {
+    color: var(--color-text);
     font-size: 15px;
   }
   .capitalize-first::first-letter {
@@ -469,9 +508,6 @@ body {
   .rest p {
     color: var(--color-muted);
     overflow-wrap: anywhere;
-  }
-  .rest p a {
-    color: var(--color-ink);
   }
   .plainlist {
     margin: 0;
@@ -743,6 +779,7 @@ body {
   }
   .step-ver {
     margin-top: 14px;
+    color: var(--color-ink);
     font: 400 24px/1.2 var(--font-mono);
     overflow-wrap: anywhere;
   }
@@ -887,9 +924,6 @@ body {
     margin: 4px 0 0;
     color: var(--color-muted);
   }
-  .verdict-sub a {
-    color: var(--color-ink);
-  }
   .track {
     margin-top: 40px;
   }
@@ -955,6 +989,7 @@ body {
     text-align: center;
   }
   .track-mark .ver {
+    color: var(--color-ink);
     font-size: 20px;
     white-space: normal;
     overflow-wrap: anywhere;

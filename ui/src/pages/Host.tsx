@@ -24,7 +24,9 @@ const dash = <span className="text-faint">{"—"}</span>;
 
 function productLink(product: ProductRef) {
   return (
-    <Link to={`/p/${encodeURIComponent(product.id)}`}>{product.name}</Link>
+    <Link className="pname" to={`/p/${encodeURIComponent(product.id)}`}>
+      {product.name}
+    </Link>
   );
 }
 

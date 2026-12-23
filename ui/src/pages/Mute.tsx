@@ -50,7 +50,8 @@ function Card({
   return (
     <div className="slate">
       <div className="min-w-0">
-        {f.productName} <span className="code">{f.running}</span>
+        <span className="pname">{f.productName}</span>{" "}
+        <span className="code">{f.running}</span>
         {inside && (
           <span className="text-muted">
             {sep}

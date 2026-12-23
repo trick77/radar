@@ -16,7 +16,7 @@ import {
 } from "../test/fixtures";
 import { ExposureBars, maxOpenBars, months, position } from "./Exposure";
 import { FixTrack } from "./FixTrack";
-import { nofixReason } from "./Upgrade";
+import { nofixReason, UpgradeCell } from "./Upgrade";
 import { openText, stepsFor, UpgradeSteps } from "./UpgradeSteps";
 
 const now = Date.now();
@@ -170,6 +170,17 @@ test("UpgradeSteps: no green while managed libraries are unchecked", () => {
   expect(
     screen.getByText("Nothing open, managed libraries not checked"),
   ).not.toHaveClass("text-safe");
+});
+
+test("UpgradeCell: green only for a target without known vulnerabilities", () => {
+  const cell = (over: Partial<FindingRow>) => {
+    const f = finding({ version: "1.0", fixedIn: "1.1", ...over });
+    const { container } = render(<UpgradeCell f={f} />);
+    return container.querySelector(".fix")?.textContent;
+  };
+  expect(cell({ fixKnown: 0 })).toBe("1.1");
+  expect(cell({ fixKnown: 2, cleanIn: "1.2" })).toBe("1.2");
+  expect(cell({ fixKnown: 2, cleanIn: "" })).toBeUndefined();
 });
 
 test("nofixReason leaves versions with letters to the hub", () => {

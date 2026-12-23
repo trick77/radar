@@ -31,7 +31,7 @@ export function FixTrack({ f, named }: { f: FindingRow; named: boolean }) {
     <div className="track">
       {named && (
         <div className="track-name">
-          {f.productName}
+          <span className="pname">{f.productName}</span>
           {f.component !== f.productId && (
             <span className="text-muted">, {f.component}</span>
           )}

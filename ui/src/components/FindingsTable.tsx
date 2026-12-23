@@ -73,7 +73,7 @@ function FindingRowView({
           <div className="prod">
             <ProductIcon product={product} size="sm" />
             <div className="min-w-0">
-              {f.productName}
+              <span className="pname">{f.productName}</span>
               {inside && (
                 <span className="l2 whitespace-nowrap">
                   {f.component} <span className="code">{f.version}</span>
@@ -86,10 +86,10 @@ function FindingRowView({
       <Cell label="Signals">
         <SignalChips finding={f} />
       </Cell>
-      <Cell label="Attacker needs" className="atk">
+      <Cell label="Attacker needs" className="atk text-muted">
         {f.needs || <span className="text-faint">{"—"}</span>}
       </Cell>
-      <Cell label="EPSS" className="num whitespace-nowrap">
+      <Cell label="EPSS" className="num text-muted whitespace-nowrap">
         {epssText(f.signals.epss)}
       </Cell>
       <Cell label="Upgrade to" className="ver">
