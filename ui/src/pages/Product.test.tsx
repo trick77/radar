@@ -209,6 +209,19 @@ test("the intro names only the hosts that report it", async () => {
   expect(screen.queryByRole("link", { name: "other" })).toBeNull();
 });
 
+test("a line without a support date gets a neutral dot", async () => {
+  const [ended, dated] = detail().lines;
+  getProductMock.mockResolvedValue(
+    detail({ lines: [ended, dated, { ...dated, line: "4.0", eol: null }] }),
+  );
+  render(<ProductPage id="spring-boot" />);
+  const unknown = await screen.findByText("support unknown");
+  const dot = (el: Element) => el.closest("td")?.querySelector(".dot");
+  expect(dot(unknown)?.className).toBe("dot");
+  const known = screen.getByText(/^supported until/);
+  expect(dot(known)?.className).not.toBe("dot");
+});
+
 test("the first scan running is no all-clear", async () => {
   getProductMock.mockResolvedValue(
     detail({ product: product({ baselined: false }), findings: [] }),

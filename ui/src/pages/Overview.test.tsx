@@ -261,14 +261,17 @@ test("tiles count the open findings per action", () => {
   expect(watch).not.toHaveClass("tile-watch");
 });
 
-test("an upgrade that leaves something open never fills the meter", () => {
-  const up = upgrade({ closes: 299, open: 300 });
+test.each([
+  [0, 0],
+  [12, 1],
+  [299, 23],
+  [300, 24],
+])("the meter: an upgrade closing %i of 300 fills %i of 24", (closes, on) => {
+  const up = upgrade({ closes, open: 300 });
   const p = product({ running: [running({ upgrade: up })] });
   render(<OverviewPage state={state({ data: overview({ products: [p] }) })} />);
-  const segments = lane("PHP").querySelectorAll(".meter i");
-  expect(segments).toHaveLength(24);
-  expect(segments[22]).toHaveClass("on");
-  expect(segments[23]).not.toHaveClass("on");
+  expect(lane("PHP").querySelectorAll(".meter i")).toHaveLength(24);
+  expect(lane("PHP").querySelectorAll(".meter .on")).toHaveLength(on);
 });
 
 test("a long list of quiet products folds", () => {
