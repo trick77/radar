@@ -12,21 +12,14 @@
    it here. The UI's own faces are hashed Vite assets this page cannot link, so each stack's fallback does the work. */
 :root {
   color-scheme: dark;
-  --bg: #1f1f1e;
-  --surface: #1b1b1a;
-  --surface-2: #242422;
-  --raised: #2a2a28;
-  --border: #323230;
-  --border-strong: #4b4a46;
-  --ink: #faf9f5;
-  --ink-2: #c7c5bd;
-  --muted: #9c9a92;
-  --accent: #d97757;
-  --accent-fill: #c6613f;
-  --on-accent: #fff;
-  --danger: #d9534f;
-  --radius-ui: 10px;
-  --radius-sm: 6px;
+  --bg: #1f292c;
+  --raised: #29363a;
+  --border: #3f5055;
+  --line: #6e8288;
+  --ink: #eef3f2;
+  --muted: #a9b8ba;
+  --danger: #ff7a66;
+  --radius: 4px;
   --font-sans: system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --font-serif: Georgia, "Times New Roman", Times, serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -56,8 +49,8 @@ body {
   inset: 0;
   pointer-events: none;
   background:
-    radial-gradient(42% 54% at 50% 50%, rgba(31,31,30,.72) 0%, rgba(31,31,30,.34) 58%, transparent 100%),
-    linear-gradient(90deg, rgba(31,31,30,.5) 0%, rgba(31,31,30,.2) 46%, rgba(31,31,30,.06) 100%);
+    radial-gradient(42% 54% at 50% 50%, rgba(31,41,44,.72) 0%, rgba(31,41,44,.34) 58%, transparent 100%),
+    linear-gradient(90deg, rgba(31,41,44,.5) 0%, rgba(31,41,44,.2) 46%, rgba(31,41,44,.06) 100%);
 }
 /* z-index, because the wash is painted after the card in source order. */
 .card {
@@ -65,11 +58,8 @@ body {
   z-index: 1;
   width: 100%;
   max-width: 380px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-ui);
-  padding: 30px;
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  background: var(--raised);
+  padding: 36px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -79,10 +69,9 @@ body {
 .brand {
   font-family: var(--font-serif);
   font-size: 32px;
-  font-weight: 500;
+  font-weight: 400;
   line-height: 1;
   letter-spacing: -0.01em;
-  color: var(--accent);
 }
 .tag {
   margin: 0;
@@ -97,20 +86,17 @@ body {
   text-align: left;
   font-size: var(--text-label);
   color: var(--danger);
-  background: rgba(217, 83, 79, 0.12);
-  border: 1px solid rgba(217, 83, 79, 0.38);
-  border-radius: var(--radius-sm);
-  padding: 8px 10px;
+  border-left: 3px solid var(--danger);
+  padding: 4px 0 4px 12px;
 }
 .btn {
   font: inherit;
   font-size: var(--text-label);
-  font-weight: 500;
   height: 34px;
   padding: 0 14px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: transparent;
   color: var(--ink);
   cursor: pointer;
   display: inline-flex;
@@ -118,10 +104,9 @@ body {
   justify-content: center;
 }
 .btn.primary {
-  background: var(--accent-fill);
-  border-color: var(--accent-fill);
-  color: var(--on-accent);
-  font-weight: 600;
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--bg);
 }
 a.btn { text-decoration: none; }
 /* The one action on the screen takes the width and a little height. */
@@ -131,9 +116,9 @@ a.btn { text-decoration: none; }
   font-size: var(--text-label);
   height: 34px;
   padding: 0 10px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
   color: var(--ink);
   width: 100%;
 }
@@ -147,12 +132,12 @@ details {
 summary {
   cursor: pointer;
   font-size: var(--text-label);
-  color: var(--ink-2);
+  color: var(--muted);
   list-style: none;
   text-align: center;
 }
 summary::-webkit-details-marker { display: none; }
-summary:hover { color: var(--accent); }
+summary:hover { color: var(--ink); }
 .tokenform {
   width: 100%;
   display: flex;
@@ -170,7 +155,7 @@ details .tokenform { margin-top: 14px; }
 code {
   font-family: var(--font-mono);
   font-size: 0.92em;
-  background: var(--raised);
+  background: var(--bg);
   border-radius: 4px;
   padding: 0.1em 0.35em;
 }
@@ -178,9 +163,9 @@ a:focus-visible,
 button:focus-visible,
 input:focus-visible,
 summary:focus-visible {
-  outline: 2px solid var(--accent-fill);
+  outline: 2px solid var(--ink);
   outline-offset: 2px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius);
 }
 </style>
 </head>

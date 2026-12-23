@@ -3,51 +3,20 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { RunningRow } from "../api/types";
 import { bazarrFinding, finding } from "../test/fixtures";
 import { ErrorNote } from "./ErrorNote";
-import {
-  ActionBadge,
-  countsKnown,
-  findingAction,
-  isAction,
-  LevelBadge,
-  updateOnly,
-} from "./LevelBadge";
+import { findingAction, isAction, LevelBadge, updateOnly } from "./LevelBadge";
 import { iconFor, ProductIcon } from "./ProductIcon";
 import { SignalChips } from "./SignalChips";
-import { gridStep, TrendChart } from "./TrendChart";
 import { knownText, noFixWords, UpgradeCell } from "./Upgrade";
 
-test("LevelBadge and ActionBadge say the action in words", () => {
-  render(
-    <>
-      <div data-testid="now">
-        <LevelBadge level="now" />
-      </div>
-      <div data-testid="upd">
-        <ActionBadge level="clear" baselined update />
-      </div>
-      <div data-testid="scan">
-        <ActionBadge level="clear" baselined={false} update />
-      </div>
-      <div data-testid="watch">
-        <ActionBadge level="watch" baselined={false} />
-      </div>
-    </>,
-  );
-  const box = (id: string) => within(screen.getByTestId(id));
-  expect(box("now").getByText("Patch now")).toHaveClass("do", "do-now");
-  expect(box("upd").getByText("Update")).toHaveClass("do", "do-update");
-  expect(box("scan").getByText("First scan running")).toHaveClass("text-muted");
-  // A level found in the first scan keeps its badge, with the note under it.
-  expect(box("watch").getByText("Watch")).toHaveClass("do-watch");
-  expect(box("watch").getByText("First scan running")).toHaveClass("l2");
+test("LevelBadge says the action in words", () => {
+  render(<LevelBadge level="now" />);
+  expect(screen.getByText("Patch now")).toHaveClass("do", "do-now");
 });
 
-test("action rules: isAction, countsKnown, findingAction", () => {
+test("action rules: isAction, findingAction", () => {
   expect(isAction("nofix")).toBe(true);
   expect(isAction("clear")).toBe(false);
   expect(isAction(null)).toBe(false);
-  expect(countsKnown({ level: "clear", baselined: false })).toBe(false);
-  expect(countsKnown({ level: "watch", baselined: false })).toBe(true);
   expect(findingAction(bazarrFinding())).toBe("nofix");
   // Without an action the level decides.
   expect(findingAction(bazarrFinding({ action: undefined }))).toBe("now");
@@ -101,28 +70,14 @@ test("ProductIcon picks by icon, kind, id, then the initial", () => {
 
 test("SignalChips lists each signal as a word", () => {
   const { rerender } = render(<SignalChips finding={finding()} />);
-  expect(screen.getByText("KEV")).toBeInTheDocument();
-  expect(screen.getByText("exploit")).toBeInTheDocument();
+  expect(screen.getByText("exploited")).toHaveClass("pill-hot");
+  expect(screen.getByText("exploit public")).toHaveClass("pill-hot");
   const f = finding({ verdict: "unknown", muted: true });
   f.signals = { ...f.signals, kev: false };
   rerender(<SignalChips finding={f} />);
-  expect(screen.queryByText("KEV")).toBeNull();
+  expect(screen.queryByText("exploited")).toBeNull();
   expect(screen.getByText("unverified")).toBeInTheDocument();
   expect(screen.getByText("muted")).toBeInTheDocument();
-});
-
-test("TrendChart draws stacked bars and says when history is short", () => {
-  expect([0, 7, 39, 244].map(gridStep)).toEqual([1, 2, 10, 100]);
-  const { container } = render(
-    <TrendChart points={[{ week: "2026-11-30", now: 1, soon: 2, watch: 0 }]} />,
-  );
-  expect(container.querySelectorAll("rect")).toHaveLength(2);
-  expect(screen.getByText("History builds up from today")).toBeInTheDocument();
-  // The series are stored levels, not actions: never "patch now".
-  expect(container.querySelector(".legend")).not.toHaveTextContent(/patch/i);
-  expect(screen.getByRole("img")).toHaveAccessibleName(
-    "Open findings per week; week of 2026-11-30: 1 urgent, 2 high, 0 low",
-  );
 });
 
 test("ErrorNote offers a retry", () => {
@@ -165,9 +120,9 @@ test("UpgradeCell names the fix and what it carries", () => {
   const cell = (f: Parameters<typeof UpgradeCell>[0]["f"]) =>
     render(<UpgradeCell f={f} />).container;
   expect(cell(finding({ fixedIn: "" }))).toHaveTextContent("no fix yet");
-  expect(cell(finding({ fixKnown: null }))).toHaveTextContent(/^→ 8\.3\.36$/);
+  expect(cell(finding({ fixKnown: null }))).toHaveTextContent(/^8\.3\.36$/);
   const clean = cell(finding({ fixKnown: 2, cleanIn: "8.3.37" }));
-  expect(clean).toHaveTextContent(/^→ 8\.3\.37/);
+  expect(clean).toHaveTextContent(/^8\.3\.37/);
   expect(
     within(clean).getByText(
       "8.3.36 fixes this but has 2 known vulnerabilities",
@@ -179,7 +134,6 @@ test("UpgradeCell names the fix and what it carries", () => {
   // A prerelease fix is no upgrade.
   const pre = cell(bazarrFinding());
   expect(pre).toHaveTextContent("no stable fix yet · 1.6.3-beta.11");
-  expect(pre).not.toHaveTextContent("→");
 });
 
 test("noFixWords names why there is no fix to patch to", () => {

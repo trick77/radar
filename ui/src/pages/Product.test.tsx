@@ -110,7 +110,14 @@ function detail(over: Partial<ProductDetail> = {}): ProductDetail {
     ],
     versions: [],
     versionVulns: {},
-    trend: [{ week: "2026-11-30", now: 1, soon: 0, watch: 2 }],
+    exposure: [
+      {
+        vulnId: "CVE-2025-24813",
+        action: "now",
+        from: hoursAgo(24 * 43 + 12),
+        to: null,
+      },
+    ],
     hosts: [],
     ...over,
   };
@@ -132,9 +139,12 @@ test("header, running, lines, components, findings", async () => {
   await waitFor(() =>
     expect(document.title).toBe(`Radar${ensp}·${ensp}Spring Boot`),
   );
-  expect(document.querySelector(".phead-side")).toHaveTextContent("2watch");
-  expect(screen.getByText("update available")).toBeInTheDocument();
-  expect(screen.getByText("line 3.4 · from watchlist")).toBeInTheDocument();
+  expect(document.querySelector(".lead")).toHaveTextContent(
+    "You run 3.4.0 (from the watchlist), with 1 open finding. Line 3.4 lost support on 31.12.2025.",
+  );
+  expect(
+    screen.getByRole("img", { name: /^Spring Boot: 1 open finding/ }),
+  ).toBeInTheDocument();
 
   // Lines: newest first, the one in use marked.
   const lineCells = screen
@@ -158,26 +168,22 @@ test("header, running, lines, components, findings", async () => {
   expect(within(fold).getByText("resolved")).toBeInTheDocument();
 });
 
-test("a fix only in a prerelease: no fix yet, no upgrade arrow", async () => {
+test("a fix only in a prerelease: no fix yet, no upgrade", async () => {
   getProductMock.mockResolvedValue(
     detail({ product: bazarr(), findings: [bazarrFinding()], resolved: [] }),
   );
   render(<ProductPage id="bazarr" />);
-  expect(
-    await screen.findByText("No fix yet", { selector: ".phead-side .do" }),
-  ).toHaveClass("do-nofix");
   // The finding's badge says its action, not its stored level.
-  expect(screen.getByText("No fix yet", { selector: "td .do" })).toHaveClass(
-    "do-nofix",
-  );
+  expect(
+    await screen.findByText("No fix yet", { selector: "td .do" }),
+  ).toHaveClass("do-nofix");
   expect(screen.queryByText("Patch now", { selector: ".do" })).toBeNull();
   expect(screen.getByText("no stable fix yet").closest("td")).toHaveTextContent(
     "no stable fix yet · 1.6.3-beta.11",
   );
-  expect(screen.queryByText(/→ 1\.6\.3-beta\.11/)).toBeNull();
 });
 
-test("a running row names only the hosts that report it", async () => {
+test("the intro names only the hosts that report it", async () => {
   const d = detail({
     hosts: [
       { name: "web1", version: "3.4.0", state: "ok" },
@@ -194,13 +200,27 @@ test("a running row names only the hosts that report it", async () => {
 
   const db1 = await screen.findByRole("link", { name: "db1" });
   expect(db1).toHaveAttribute("href", "/h/db1");
-  expect(db1.closest(".l2")).toHaveTextContent(
-    "line 3.4 · 2 hosts · web1, db1",
+  expect(db1.closest(".lead")).toHaveTextContent(
+    "You run 3.4.0 on web1, db1, with 1 open finding.",
   );
-  expect(screen.queryByText(/from watchlist/)).toBeNull();
-  // A dropped host is neither counted nor named; another version's host is not listed.
+  expect(screen.queryByText(/from the watchlist/)).toBeNull();
+  // A dropped host is not named; another version's host is not listed.
   expect(screen.queryByRole("link", { name: "old1" })).toBeNull();
   expect(screen.queryByRole("link", { name: "other" })).toBeNull();
+});
+
+test("the first scan running is no all-clear", async () => {
+  getProductMock.mockResolvedValue(
+    detail({ product: product({ baselined: false }), findings: [] }),
+  );
+  render(<ProductPage id="php" />);
+  expect(
+    await screen.findByText("Nothing found yet, the first scan is running."),
+  ).toBeInTheDocument();
+  expect(document.querySelector(".lead")).toHaveTextContent(
+    "first scan running.",
+  );
+  expect(screen.queryByText("Nothing open against your versions.")).toBeNull();
 });
 
 test("an unknown product shows Not found", async () => {
@@ -304,7 +324,9 @@ test("an own image's header names image and repo, no release lines", async () =>
   getProductMock.mockResolvedValue(own());
   render(<ProductPage id="trick77-radar" />);
   expect(
-    await screen.findByText("ghcr.io/trick77/radar", { selector: ".phead *" }),
+    await screen.findByText("ghcr.io/trick77/radar", {
+      selector: ".srcline *",
+    }),
   ).toBeInTheDocument();
   const repo = screen.getByRole("link", { name: "trick77/radar" });
   expect(repo).toHaveAttribute("href", "https://github.com/trick77/radar");
@@ -313,7 +335,6 @@ test("an own image's header names image and repo, no release lines", async () =>
   expect(screen.queryByRole("heading", { name: /Release lines/ })).toBeNull();
   // A complete scan says nothing about it.
   expect(screen.queryByRole("list", { name: "Scan state" })).toBeNull();
-  expect(screen.queryByText("scan incomplete")).toBeNull();
 });
 
 test("npm not read: the note, the findings of what was read", async () => {
@@ -327,7 +348,6 @@ test("npm not read: the note, the findings of what was read", async () => {
   expect(
     screen.getByRole("link", { name: "Request smuggling in golang.org/x/net" }),
   ).toBeInTheDocument();
-  expect(screen.getByText("scan incomplete")).toBeInTheDocument();
 });
 
 test("no SBOM and nothing found: never an unqualified all-clear", async () => {
@@ -362,8 +382,9 @@ test("no SBOM and nothing found: never an unqualified all-clear", async () => {
     screen.getByText("Nothing open in the contents read so far."),
   ).toBeInTheDocument();
   expect(screen.queryByText("Nothing open against your versions.")).toBeNull();
-  expect(screen.queryByText("Nothing to do")).toBeNull();
-  expect(screen.getByText("Nothing found so far")).toBeInTheDocument();
+  expect(document.querySelector(".lead")).toHaveTextContent(
+    "You run 0.9.0, nothing found so far.",
+  );
 });
 
 test("an own image with only clean components says so", async () => {

@@ -37,9 +37,7 @@ function HostRowView({ h }: { h: HostRow }) {
   return (
     <tr className="go" onClick={rowClick(to)}>
       <Cell className="cell-head">
-        <Link className="lnk" to={to}>
-          {h.name}
-        </Link>
+        <Link to={to}>{h.name}</Link>
         {h.reportedName && h.reportedName !== h.name && (
           <span className="l2">{h.reportedName}</span>
         )}
@@ -74,7 +72,7 @@ export function HostsPage() {
     <>
       <h1 className="title">Hosts</h1>
       {error && <ErrorNote error={error} onRetry={reload} stale={!!data} />}
-      <div className="panel">
+      <div>
         <table className="t t-cards">
           <thead>
             <tr>

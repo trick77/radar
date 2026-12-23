@@ -4,6 +4,7 @@ import type { Overview } from "../api/types";
 import type { ApiState } from "../data";
 import {
   bazarr,
+  hoursAgo,
   overview,
   ownImage,
   product,
@@ -11,7 +12,13 @@ import {
   scanNpmError,
   scanSbomMissing,
 } from "../test/fixtures";
-import { clip, OverviewPage } from "./Overview";
+import { clip, closesText, headline, OverviewPage } from "./Overview";
+
+const clear = {
+  level: "clear" as const,
+  newest: null,
+  counts: { now: 0, soon: 0, nofix: 0, watch: 0 },
+};
 
 function state(over: Partial<ApiState<Overview>> = {}): ApiState<Overview> {
   return {
@@ -23,167 +30,233 @@ function state(over: Partial<ApiState<Overview>> = {}): ApiState<Overview> {
   };
 }
 
-const rowOf = (name: string) =>
-  screen.getAllByRole("link", { name })[0].closest("tr")!;
+const lane = (name: string) => screen.getByRole("region", { name });
+const now = Date.now();
 
 afterEach(() => {
   window.history.replaceState(null, "", "/");
 });
 
-test("tiles link to the filtered findings", () => {
-  render(<OverviewPage state={state()} />);
-  const tile = screen.getByRole("link", { name: /Patch now\s*1/ });
-  expect(tile).toHaveAttribute("href", "/findings?level=now");
-  expect(tile).toHaveTextContent("across 1 product");
-  expect(document.title).toBe("Radar");
-});
-
-test("product row: versions, support, counts, most urgent finding", () => {
-  render(<OverviewPage state={state()} />);
-  const r = within(rowOf("PHP"));
-  expect(r.getByText("8.3.30")).toBeInTheDocument();
-  expect(r.getByText("supported until 31.12.2027")).toBeInTheDocument();
-  expect(r.getByText("update available")).toBeInTheDocument();
-  expect(r.getByText("Patch now")).toBeInTheDocument();
-  expect(
-    r.getByRole("link", { name: "Memory corruption in stream filters" }),
-  ).toHaveAttribute("href", "/v/CVE-2026-1");
-
-  fireEvent.click(r.getByText("runtime"));
-  expect(window.location.pathname).toBe("/p/php");
-});
-
-test("a fix only in a prerelease says no fix yet, counted on its own", () => {
-  const o = overview({
-    counts: { now: 1, soon: 2, nofix: 1, watch: 2 },
-    products: [product(), bazarr()],
+test("the headline counts upgrades and says what they close", () => {
+  const up = (version: string, closes: number, open: number) =>
+    running({ upgrade: { version, closes, open, components: [] } });
+  expect(headline(overview(), now)).toEqual({
+    title: "One upgrade to do now",
+    sub: "It closes all 3 open findings. It has been open for 43 days.",
   });
-  render(<OverviewPage state={state({ data: o })} />);
-  const tr = rowOf("Bazarr");
-  expect(within(tr).getByText("No fix yet")).toHaveClass("do", "do-nofix");
-  expect(tr.querySelector(".rest")).toHaveTextContent(
-    /^1 finding · 2 to watch$/,
+  // Two running versions of one product are two upgrades.
+  const two = overview({
+    counts: { now: 5, soon: 0, nofix: 0, watch: 0 },
+    products: [product({ running: [up("8.3.37", 3, 3), up("8.1.40", 1, 2)] })],
+    exposure: {},
+  });
+  expect(headline(two, now)).toEqual({
+    title: "Two upgrades to do now",
+    sub: "Together they close 4 of 5 open findings.",
+  });
+  // What a library's update closes is not known: no number.
+  const lib = overview({ products: [product({ running: [up("", 0, 3)] })] });
+  expect(headline(lib, now).sub).toBe(
+    "3 findings are open. It has been open for 43 days.",
   );
-  expect(within(tr).queryByText("Patch now")).toBeNull();
-  const tile = screen.getByRole("link", { name: /No fix yet\s*1/ });
-  expect(tile).toHaveAttribute("href", "/findings?level=nofix");
 });
 
-test("findings by urgency, then updates, then idle by name", () => {
+test.each<[string, Partial<Overview>, string]>([
+  [
+    "soon",
+    { products: [product({ level: "soon" })] },
+    "One upgrade to do soon",
+  ],
+  ["no fix", { products: [bazarr()] }, "Nothing to install yet"],
+  ["watch", { products: [product({ level: "watch" })] }, "Nothing urgent"],
+  ["empty watchlist", { products: [] }, "Nothing on the watchlist"],
+  [
+    "first scan",
+    { products: [product({ ...clear, baselined: false })] },
+    "First scan running",
+  ],
+  [
+    "image not read",
+    { products: [ownImage({ ...clear, scan: scanNpmError })] },
+    "Nothing found so far",
+  ],
+  ["clear", { products: [product(clear)] }, "Nothing to patch"],
+])("headline: %s", (_, over, title) => {
+  const products = over.products ?? [];
+  const counts = products[0]?.counts ?? clear.counts;
+  expect(headline(overview({ ...over, counts }), now).title).toBe(title);
+});
+
+test("closesText", () => {
+  const t = (closes: number, open: number) =>
+    closesText({ version: "2", closes, open, components: [] });
+  expect(t(0, 2)).toBe("Closes none of 2 for certain");
+  expect(t(1, 3)).toBe("Closes 1 of 3 findings");
+  expect(t(1, 1)).toBe("Closes the finding");
+  expect(t(2, 2)).toBe("Closes both findings");
+  expect(t(3, 3)).toBe("Closes all 3 findings");
+});
+
+test("a lane: what runs, what is open, what to install", () => {
+  render(<OverviewPage state={state()} />);
+  expect(document.title).toBe("Radar");
+  expect(screen.getByRole("link", { name: "Patch now" })).toHaveAttribute(
+    "href",
+    "/findings?level=now",
+  );
+  const php = lane("PHP");
+  const l = within(php);
+  expect(l.getByRole("link", { name: "PHP" })).toHaveAttribute(
+    "href",
+    "/p/php",
+  );
+  expect(php).toHaveTextContent("Running 8.3.30, runtime");
+  expect(php).toHaveTextContent("Upgrade to 8.3.37Closes all 3 findings");
+  expect(
+    l.getByRole("link", { name: "Memory corruption in stream filters" }),
+  ).toHaveAttribute("href", "/v/CVE-2026-1");
+  expect(php).toHaveTextContent(", exploited, open 43 days");
+  expect(l.getByRole("img")).toHaveAccessibleName(
+    "PHP: 1 open finding, the most urgent open for 43 days",
+  );
+  expect(php.querySelectorAll(".xbar-now")).toHaveLength(1);
+  expect(php.querySelectorAll(".xbar-closed")).toHaveLength(1);
+});
+
+test("a lane names each version, its libraries and what to beware of", () => {
+  const p = product({
+    running: [
+      running({
+        version: "3.4.0",
+        line: "3.4",
+        support: "eol",
+        eol: "2026-05-31T12:00:00Z",
+        latestInLine: "3.4.13",
+        latestInLineCheck: { affected: 2, unknown: 0, complete: true },
+        upgrade: { version: "3.4.13", closes: 1, open: 2, components: ["a"] },
+      }),
+      running({
+        version: "3.5.0",
+        upgrade: {
+          version: "",
+          closes: 0,
+          open: 4,
+          components: ["a", "b", "c", "d", "e"],
+        },
+      }),
+    ],
+  });
+  render(<OverviewPage state={state({ data: overview({ products: [p] }) })} />);
+  const php = lane("PHP");
+  expect(php).toHaveTextContent("Upgrade to 3.4.13From 3.4.0");
+  expect(php).toHaveTextContent("Fixes are also out for a");
+  expect(php).toHaveTextContent("Has 2 known vulnerabilities");
+  expect(php).toHaveTextContent(
+    "Update 5 librariesFrom 3.5.0a, b, c and 2 more",
+  );
+  expect(
+    within(php).getByText("Line 3.4 lost support on 31.05.2026"),
+  ).toHaveClass("warn-t");
+});
+
+test("a fix only in a prerelease is no upgrade", () => {
+  const o = overview({ products: [product(), bazarr()] });
+  render(<OverviewPage state={state({ data: o })} />);
+  const l = lane("Bazarr");
+  expect(l).toHaveTextContent(
+    "no stable fix yetonly in prerelease 1.6.3-beta.11",
+  );
+  expect(l).not.toHaveTextContent(/Upgrade to/);
+  expect(screen.getByRole("link", { name: "No fix yet" })).toHaveAttribute(
+    "href",
+    "/findings?level=nofix",
+  );
+});
+
+test("groups go by urgency; products with nothing open fold into a line", () => {
   const current = [running({ behind: false })];
   const products = [
-    product({ id: "zz", name: "Zed", level: "clear", running: current }),
+    product({ id: "zz", name: "Zed", ...clear, running: current }),
     product({ id: "w", name: "Watcher", level: "watch" }),
-    product({ id: "up1", name: "Upper", level: "clear" }),
-    product({ id: "litellm", name: "LiteLLM", level: "soon" }),
-    product({ id: "f", name: "Fresh", level: "clear", baselined: false }),
+    product({ id: "up1", name: "Upper", ...clear }),
+    product({ id: "f", name: "Fresh", ...clear, baselined: false }),
     bazarr(),
     product({ id: "java", name: "Java", level: "now" }),
-    product({ id: "aa", name: "Ace", level: "clear", running: current }),
-    // A latest with known vulnerabilities is no update: the row stays idle.
+    // A latest with known vulnerabilities is no update worth naming.
     product({
       id: "risky",
       name: "Risky",
-      level: "clear",
+      ...clear,
       latestCheck: { affected: 2, unknown: 0, complete: true },
     }),
+    ownImage({ id: "part", name: "part", ...clear, scan: scanNpmError }),
   ];
   render(<OverviewPage state={state({ data: overview({ products }) })} />);
-  const names = [...document.querySelectorAll("tbody tr .prod a")].map(
-    (a) => a.textContent,
+  expect(
+    [...document.querySelectorAll(".lane h3")].map((h) => h.textContent),
+  ).toEqual(["Java", "Bazarr", "Watcher"]);
+  const quiet = screen
+    .getByRole("heading", { name: "Nothing open" })
+    .closest("section")!;
+  expect(quiet).toHaveTextContent(
+    "part (scan incomplete: npm unknown: package-lock.json: 404 Not Found), " +
+      "Risky, Upper (8.6.0 is out), Zed",
   );
-  // A first scan with nothing found yet keeps its watchlist slot.
-  expect(names).toEqual([
-    "Java",
-    "LiteLLM",
-    "Fresh",
-    "Bazarr",
-    "Watcher",
-    "Upper",
-    "Ace",
-    "Risky",
-    "Zed",
-  ]);
-  expect(within(rowOf("Upper")).getByText("Update")).toHaveClass("do-update");
-  expect(rowOf("Upper")).not.toHaveClass("idle");
-  expect(rowOf("Ace")).toHaveClass("idle");
-  expect(rowOf("Risky")).toHaveClass("idle");
-  expect(within(rowOf("Risky")).queryByText("Update")).toBeNull();
-  // Radar cannot know there is nothing to do before the first scan.
-  expect(rowOf("Fresh")).not.toHaveClass("idle");
-  expect(within(rowOf("Fresh")).getByText("First scan running")).toBeVisible();
+  expect(quiet).not.toHaveTextContent("Fresh");
+  // Radar cannot know there is nothing open before the first scan.
+  expect(
+    screen
+      .getByRole("heading", { name: "Waiting for the first scan" })
+      .closest("section"),
+  ).toHaveTextContent("Fresh");
 });
 
-test("an own image not fully read is marked and never idle", () => {
-  const clear = {
-    level: "clear" as const,
-    newest: null,
-    counts: { now: 0, soon: 0, nofix: 0, watch: 0 },
-  };
+test("an own image not fully read says so in its lane", () => {
   const products = [
-    ownImage({ id: "partial", name: "partial", scan: scanNpmError, ...clear }),
     ownImage({ id: "found", name: "found", scan: scanSbomMissing }),
-    ownImage({ id: "done", name: "done", ...clear }),
-    product({
-      id: "aa",
-      name: "Ace",
-      ...clear,
-      running: [running({ behind: false })],
-    }),
+    ownImage({ id: "done", name: "done" }),
   ];
   render(<OverviewPage state={state({ data: overview({ products }) })} />);
-
-  const partial = rowOf("partial");
-  expect(partial).not.toHaveClass("idle");
-  const mark = within(partial).getByText("scan incomplete");
-  expect(mark).toHaveClass("warn-t");
-  expect(mark).toHaveAttribute(
-    "title",
-    "npm unknown: package-lock.json: 404 Not Found",
-  );
-  expect(mark).toHaveTextContent(
-    "scan incomplete: npm unknown: package-lock.json: 404 Not Found",
-  );
-  expect(within(partial).queryByText("Nothing to do")).toBeNull();
-
-  // Findings found so far keep their badge, with the mark.
-  const found = rowOf("found");
-  expect(within(found).getByText("Patch now")).toHaveClass("do-now");
-  expect(within(found).getByText("scan incomplete")).toHaveAttribute(
-    "title",
-    "Contents unknown: no SBOM attestation in the image",
-  );
-
-  // A complete own image and a watchlist product idle as before.
-  expect(rowOf("done")).toHaveClass("idle");
-  expect(within(rowOf("done")).queryByText("scan incomplete")).toBeNull();
-  expect(rowOf("Ace")).toHaveClass("idle");
-  expect(within(rowOf("Ace")).queryByText("scan incomplete")).toBeNull();
+  expect(
+    within(lane("found")).getByText(
+      "Scan incomplete: Contents unknown: no SBOM attestation in the image",
+    ),
+  ).toHaveClass("warn-t");
+  expect(lane("done")).not.toHaveTextContent(/Scan incomplete/);
 });
 
-test("activity, sources and trend", () => {
+test("activity and sources", () => {
   const o = overview();
-  o.activity.push({
-    at: o.generatedAt,
-    kind: "release",
-    productId: "php",
-    vulnId: "",
-    text: "8.3.37 released",
-  });
+  o.activity.push(
+    ...Array.from({ length: 9 }, (_, i) => ({
+      at: hoursAgo(3 + i),
+      kind: "release",
+      productId: "php",
+      vulnId: "",
+      text: `8.3.${i} released`,
+    })),
+  );
   o.sources.push({
     source: "nvd",
-    lastOk: o.generatedAt,
+    lastOk: null,
     lastErr: o.generatedAt,
     error: "rate limited",
     healthy: false,
   });
   render(<OverviewPage state={state({ data: o })} />);
-  expect(screen.getByText("CVE-2026-1 affects php 8.3.30")).toBeInTheDocument();
-  fireEvent.click(screen.getByText("8.3.37 released"));
-  expect(window.location.pathname).toBe("/p/php");
-  expect(screen.getByText("rate limited")).toBeInTheDocument();
-  expect(screen.getByRole("img", { name: "failing" })).toBeInTheDocument();
-  expect(screen.getByText("History builds up from today")).toBeInTheDocument();
+  expect(
+    screen.getByRole("link", { name: "CVE-2026-1 affects php 8.3.30" }),
+  ).toHaveAttribute("href", "/v/CVE-2026-1");
+  expect(screen.queryByText(/8\.3\.8 released/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Show 2 more" }));
+  expect(screen.getByText(/8\.3\.8 released/)).toBeInTheDocument();
+
+  expect(screen.getByText(/^nvd is failing/)).toHaveTextContent(
+    "nvd is failing: rate limited, never answered.",
+  );
+  expect(screen.queryByText("osv")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Show all" }));
+  expect(screen.getByText("osv")).toBeInTheDocument();
 });
 
 test("loading shows skeletons; errors keep the data", () => {

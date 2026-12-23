@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 
 import { getVuln } from "../api/client";
 import type { FindingRow, VulnDetail } from "../api/types";
@@ -6,8 +6,10 @@ import { bazarrFinding, finding, hoursAgo } from "../test/fixtures";
 import {
   byPackage,
   fixFor,
+  reasons,
   runningFor,
   verdictText,
+  verdictTitle,
   VulnPage,
   waitingFix,
 } from "./Vuln";
@@ -192,18 +194,32 @@ test("renders the vulnerability page", async () => {
     }),
   ).toBeInTheDocument();
   expect(document.title).toBe(`Radar${ensp}·${ensp}CVE-2026-114938`);
+  const verdict = screen.getByRole("heading", {
+    name: "Patch now: upgrade Java 25 to 25.0.5.1",
+  });
+  expect(verdict.closest(".slate")).toHaveTextContent(
+    "You run Java 25 25.0.4, open for 43 days.",
+  );
   expect(
-    screen.getByText("Patch now: exploited in the wild, critical severity"),
+    screen.getByRole("img", {
+      name: "java 25.0.4, which you run, is affected; 25.0.5.1: first fixed",
+    }),
   ).toBeInTheDocument();
-  expect(screen.getByText("Java 25 25.0.4 is affected")).toBeInTheDocument();
-  expect(screen.getByText("upgrade to 25.0.5.1")).toBeInTheDocument();
-  expect(screen.getByText("in CISA KEV since 20.11.2026")).toBeInTheDocument();
-  expect(screen.getByText("72.5 %")).toBeInTheDocument();
+  // One plain finding is said in full above: no table repeats it.
+  expect(screen.queryByRole("heading", { name: "What you run" })).toBeNull();
+  expect(
+    screen.getByText("In the CISA KEV catalogue since 20.11.2026"),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByText(/^72\.5.% chance of exploitation within 30 days$/),
+  ).toBeInTheDocument();
 
   // Generated text is labelled; the advisory text stays plain text.
   expect(screen.getByText("A memory bug in the decoder.")).toBeInTheDocument();
   expect(
-    screen.getAllByText(/Summarised by small-model, 18\.11\.2026/),
+    screen.getAllByText(
+      /^Written by small-model from the sources below, 18\.11\.2026\.$/,
+    ),
   ).toHaveLength(2);
   expect(screen.getByText(/<b>not html<\/b>/)).toBeInTheDocument();
   expect(document.querySelector(".details b")).toBeNull();
@@ -216,7 +232,11 @@ test("renders the vulnerability page", async () => {
   expect(ext).toHaveAttribute("rel", "noreferrer noopener");
   expect(screen.queryByRole("link", { name: "X-1" })).toBeNull();
 
-  fireEvent.click(screen.getByText("25.0.4", { selector: ".ver div" }));
+  expect(screen.getByRole("link", { name: "Open advisory" })).toHaveAttribute(
+    "href",
+    "https://openjdk.org/groups/vulnerability/advisories/2026-11-17",
+  );
+  fireEvent.click(screen.getByRole("link", { name: "Java 25" }));
   expect(window.location.pathname).toBe("/p/java");
 });
 
@@ -225,51 +245,118 @@ test("a fixed release with known vulnerabilities points to the clean one", async
   v.findings[0] = { ...v.findings[0], fixKnown: 2, cleanIn: "25.0.6" };
   getVulnMock.mockResolvedValue(v);
   render(<VulnPage id="CVE-2026-114938" />);
-  const go = (await screen.findByText(/^upgrade to/)).closest(".verdict-go")!;
-  expect(go).toHaveTextContent(/^upgrade to 25\.0\.6/);
-  const tile = screen.getByText("Fix").closest(".sig-tile")!;
-  expect(tile.querySelector(".v")).toHaveTextContent("25.0.6");
+  const verdict = await screen.findByRole("heading", {
+    name: "Patch now: upgrade Java 25 to 25.0.6",
+  });
+  expect(verdict.closest(".slate")).toHaveTextContent(
+    "25.0.5.1 fixes this but has 2 known vulnerabilities",
+  );
+  expect(
+    screen.getByRole("img", { name: /which you run/ }),
+  ).toHaveAccessibleName(/25\.0\.6: fixed, nothing else known$/);
 });
 
-test.each<[string, Partial<FindingRow>, string, string]>([
-  [
-    "prerelease",
-    {},
-    "no stable fix yet · 1.6.3-beta.11",
-    "only in prerelease 1.6.3-beta.11",
-  ],
+test("several findings: a track each, and a table", async () => {
+  const v = java();
+  const spring = finding({
+    id: 2,
+    productId: "spring-boot",
+    productName: "Spring Boot",
+    component: "tomcat",
+    version: "10.1.33",
+    running: "3.4.0",
+    fixedIn: "10.1.35",
+  });
+  const old = finding({ id: 3, productName: "Old", resolvedAt: hoursAgo(5) });
+  v.findings.push(spring, old);
+  getVulnMock.mockResolvedValue(v);
+  render(<VulnPage id="CVE-2026-114938" />);
+  const verdict = await screen.findByRole("heading", {
+    name: "Patch now: exploited in the wild, critical severity",
+  });
+  const slate = verdict.closest<HTMLElement>(".slate")!;
+  expect(slate).toHaveTextContent("The versions need different upgrades.");
+  expect(within(slate).getAllByRole("img")).toHaveLength(2);
+  expect(slate).not.toHaveTextContent("Old");
+  const table = screen.getByRole("table");
+  expect(within(table).getAllByRole("row")).toHaveLength(4);
+  fireEvent.click(within(table).getByText("3.4.0"));
+  expect(window.location.pathname).toBe("/p/spring-boot");
+});
+
+test("verdictTitle names the library whose version the fix is", () => {
+  const v = java();
+  v.findings = [
+    finding({
+      productId: "spring-boot",
+      productName: "Spring Boot",
+      component: "tomcat",
+      version: "10.1.33",
+      running: "3.4.0",
+      fixedIn: "10.1.35",
+    }),
+  ];
+  expect(verdictTitle(v)).toBe("Patch now: upgrade tomcat to 10.1.35");
+  v.findings[0].resolvedAt = hoursAgo(1);
+  expect(verdictTitle(v)).toBe("Nothing running is affected");
+});
+
+test("reasons put what speaks for urgency first", () => {
+  const { signals } = java();
+  const rs = reasons({
+    signals: {
+      ...signals,
+      kev: false,
+      exploit: false,
+      severity: "low",
+      cvss: null,
+      redhat: "none",
+      epss: 0.5,
+    },
+  });
+  expect(rs.map((r) => r.hit)).toEqual([true, false, false, false]);
+  expect(rs[0].what).toMatch(/^50\.0.% chance/);
+  expect(rs.slice(1).map((r) => r.what)).toEqual([
+    "Not known to be exploited",
+    "No public exploit known",
+    "Low severity",
+  ]);
+  const none = reasons({
+    signals: { ...signals, severity: "none", cvss: null, epss: null },
+  }).map((r) => r.what);
+  expect(none).toContain("Severity unknown");
+  expect(none).toContain("No exploitation forecast yet");
+});
+
+test.each<[string, Partial<FindingRow>, string]>([
+  ["prerelease", {}, "only in prerelease 1.6.3-beta.11"],
   [
     "older line",
     { fixedIn: "1.5.9", nofixReason: "older-line" },
-    "no fix for this line · 1.5.9",
     "fixed only in 1.5.9, an older line",
   ],
   [
     "no image",
     { fixedIn: "1.6.4", nofixReason: "noimage", nofixRelease: "1.6.5" },
-    "no image yet · 1.6.5",
     "fixed in 1.6.5, no image yet",
   ],
   // An older hub sends no reason: read as unknown.
   [
     "unknown",
     { fixedIn: "1.7.0", nofixReason: undefined },
-    "no fix yet · 1.7.0",
     "no release with the fix known",
   ],
-])("no fix yet, %s: no upgrade to it", async (_, over, go, sub) => {
+])("no fix yet, %s: no upgrade to it", async (_, over, sub) => {
   const v = java();
   v.level = "nofix";
   v.findings = [bazarrFinding({ vulnId: "CVE-2026-114938", ...over })];
   getVulnMock.mockResolvedValue(v);
   render(<VulnPage id="CVE-2026-114938" />);
   expect(
-    await screen.findByText("No fix yet", { selector: ".pills .do" }),
-  ).toHaveClass("do-nofix");
-  expect(screen.queryByText("Patch now", { selector: ".do" })).toBeNull();
-  expect(screen.queryByText(/upgrade to/)).toBeNull();
-  expect(document.querySelector(".verdict-go")).toHaveTextContent(go);
-  expect(screen.getByText("Fix").closest(".sig-tile")).toHaveTextContent(sub);
+    await screen.findByRole("heading", { name: `No fix yet: ${sub}` }),
+  ).toBeInTheDocument();
+  expect(screen.queryByText(/upgrade/i)).toBeNull();
+  expect(document.querySelector(".track-fix")).toBeNull();
 });
 
 test("an unknown vuln shows Not found, other errors a retry", async () => {
@@ -287,5 +374,7 @@ test("an unknown vuln shows Not found, other errors a retry", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("offline");
   getVulnMock.mockResolvedValue(java());
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  expect(await screen.findByText("upgrade to 25.0.5.1")).toBeInTheDocument();
+  expect(
+    await screen.findByText("Patch now: upgrade Java 25 to 25.0.5.1"),
+  ).toBeInTheDocument();
 });

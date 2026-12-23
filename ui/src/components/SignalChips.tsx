@@ -1,35 +1,27 @@
-// A finding's signals as chips: each one a word, the colour only repeats it.
+// A finding's signals as words; what is being exploited stands out.
 import type { FindingRow, Severity } from "../api/types";
 
-const severityClass: Record<Severity, string> = {
-  critical: "pill-crit",
-  high: "pill-high",
-  medium: "pill-med",
-  low: "pill-low",
-  none: "",
-};
-
-export function SeverityChip({ severity }: { severity: Severity }) {
+export function SeverityWord({ severity }: { severity: Severity }) {
   if (severity === "none") return null;
-  return <span className={`pill ${severityClass[severity]}`}>{severity}</span>;
+  return <span className="pill">{severity}</span>;
 }
 
 export function SignalChips({ finding }: { finding: FindingRow }) {
   const { signals } = finding;
   return (
     <span className="pills">
-      {signals.kev && <span className="pill pill-kev">KEV</span>}
-      {signals.exploit && <span className="pill pill-med">exploit</span>}
-      <SeverityChip severity={signals.severity} />
+      {signals.kev && <span className="pill pill-hot">exploited</span>}
+      {signals.exploit && <span className="pill pill-hot">exploit public</span>}
+      <SeverityWord severity={signals.severity} />
       {finding.verdict === "unknown" && (
         <span
-          className="pill pill-faint"
+          className="pill"
           title="The advisory does not say which versions are affected"
         >
           unverified
         </span>
       )}
-      {finding.muted && <span className="pill pill-faint plain">muted</span>}
+      {finding.muted && <span className="pill">muted</span>}
     </span>
   );
 }

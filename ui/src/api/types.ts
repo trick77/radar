@@ -85,6 +85,27 @@ export type RunningRow = {
   latestCheck: TargetCheck | null;
   // reported is true when a source other than the watchlist file lists the version.
   reported: boolean;
+  // upgrade is what to install for the version's open findings; null when
+  // there is nothing to install.
+  upgrade: RunningUpgrade | null;
+};
+
+// RunningUpgrade: version is the product release to go to ("" when only
+// libraries have a fix), closes how many of the open findings it closes.
+// components are the libraries with a fixed version of their own.
+export type RunningUpgrade = {
+  version: string;
+  closes: number;
+  open: number;
+  components: string[];
+};
+
+// ExposureRow is how long a finding has been open, or was (to set).
+export type ExposureRow = {
+  vulnId: string;
+  action: Action;
+  from: string;
+  to: string | null;
 };
 
 // TargetCheck is how many stored advisories affect an upgrade target and how
@@ -116,6 +137,10 @@ export type ProductRow = {
     summary: string;
     level: Action;
     firstSeen: string;
+    triggers: string[];
+    fixedIn: string;
+    nofixReason?: NofixReason;
+    nofixRelease?: string;
   } | null;
   baselined: boolean;
   // latestCheck is the check of latest; null when not checked.
@@ -145,14 +170,6 @@ export type ScanIssue = {
   reason: string;
 };
 
-// TrendPoint.week is the Monday of an ISO week, 2006-01-02.
-export type TrendPoint = {
-  week: string;
-  now: number;
-  soon: number;
-  watch: number;
-};
-
 export type ActivityRow = {
   at: string;
   kind: string;
@@ -174,7 +191,9 @@ export type Overview = {
   version: string;
   counts: Counts;
   products: ProductRow[];
-  trend: TrendPoint[];
+  // exposure is each product's open and recently closed findings, by product
+  // id: the open ones first, most urgent, then oldest.
+  exposure: Record<string, ExposureRow[]>;
   activity: ActivityRow[];
   sources: SourceRow[];
 };
@@ -232,7 +251,7 @@ export type ProductDetail = {
   versionVulns: Record<string, VulnRef>;
   findings: FindingRow[];
   resolved: FindingRow[];
-  trend: TrendPoint[];
+  exposure: ExposureRow[];
   hosts: ProductHost[];
 };
 

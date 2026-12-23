@@ -13,7 +13,7 @@ import { Link, sep } from "../router";
 import { Cell } from "./Cell";
 import { HostLinks } from "./HostLinks";
 import { formatDate } from "./RelTime";
-import { SeverityChip } from "./SignalChips";
+import { SeverityWord } from "./SignalChips";
 import { knownCount } from "./Upgrade";
 import { compareVersions } from "./VersionBar";
 
@@ -177,9 +177,9 @@ function gapText(
 const severities: string[] = ["low", "medium", "high", "critical"];
 
 function SevChip({ s }: { s: string }) {
-  if (severities.includes(s)) return <SeverityChip severity={s as Severity} />;
+  if (severities.includes(s)) return <SeverityWord severity={s as Severity} />;
   if (!s || s === "none") return null;
-  return <span className="pill plain">{s}</span>;
+  return <span className="pill">{s}</span>;
 }
 
 function VulnList({
@@ -215,15 +215,13 @@ function VulnList({
         const v = vulns[it.id];
         return (
           <li key={it.id}>
-            <Link className="lnk code" to={`/v/${encodeURIComponent(it.id)}`}>
+            <Link className="code" to={`/v/${encodeURIComponent(it.id)}`}>
               {it.id}
             </Link>
             <span className="pills">
               {v && <SevChip s={v.severity} />}
-              {it.unverified && (
-                <span className="pill pill-faint">unverified</span>
-              )}
-              {it.isNew && <span className="pill plain warn-t">new</span>}
+              {it.unverified && <span className="pill">unverified</span>}
+              {it.isNew && <span className="pill warn-t">new</span>}
             </span>
             {v?.summary && <span className="vlist-sum">{v.summary}</span>}
           </li>
@@ -343,15 +341,13 @@ function VersionLine({
           <span className="ver">{row.version}</span>
           <span className="pills vpills">
             {row.running && (
-              <span className="pill plain">
+              <span className="pill">
                 in use
                 {on.length === 0 && !reported && " · from watchlist"}
               </span>
             )}
-            {row.latestInLine && (
-              <span className="pill plain">latest in line</span>
-            )}
-            {row.latest && <span className="pill plain">latest</span>}
+            {row.latestInLine && <span className="pill">latest in line</span>}
+            {row.latest && <span className="pill">latest</span>}
           </span>
           {on.length > 0 && (
             <span className="l2">
@@ -453,7 +449,7 @@ export function VersionsTable({
       <h2 className="h2">
         Versions <small>{head}</small>
       </h2>
-      <div className="panel">
+      <div>
         <table className="t t-cards vtable">
           <thead>
             <tr>
@@ -477,7 +473,7 @@ export function VersionsTable({
                     {mine && (
                       <>
                         {sep}
-                        <span className="you ml-0">your line</span>
+                        <span className="text-ink">your line</span>
                       </>
                     )}
                   </Cell>
@@ -495,7 +491,7 @@ export function VersionsTable({
                           aria-expanded={isOpen}
                           onClick={() => toggle(key)}
                         >
-                          <span className="text-accent">
+                          <span className="text-muted">
                             {isOpen ? "▾" : "▸"}
                           </span>{" "}
                           {gapText(it, product)}

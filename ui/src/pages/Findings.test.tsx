@@ -60,7 +60,7 @@ test("renders a finding row and opens the vuln on a row click", async () => {
       name: "Memory corruption in stream filters",
     }),
   ).toHaveAttribute("href", "/v/CVE-2026-1");
-  expect(screen.getByText("→ 8.3.36")).toBeInTheDocument();
+  expect(screen.getByText("8.3.36")).toBeInTheDocument();
   expect(screen.getByText("no login")).toBeInTheDocument();
   fireEvent.click(screen.getByText("43 days"));
   expect(window.location.pathname).toBe("/v/CVE-2026-1");

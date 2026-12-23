@@ -24,9 +24,7 @@ const dash = <span className="text-faint">{"—"}</span>;
 
 function productLink(product: ProductRef) {
   return (
-    <Link className="lnk" to={`/p/${encodeURIComponent(product.id)}`}>
-      {product.name}
-    </Link>
+    <Link to={`/p/${encodeURIComponent(product.id)}`}>{product.name}</Link>
   );
 }
 
@@ -121,7 +119,7 @@ function ImageVersion({ im }: { im: HostImageRow }) {
 
 function ImagesTable({ images }: { images: HostImageRow[] }) {
   return (
-    <div className="panel">
+    <div>
       <table className="t t-cards">
         <thead>
           <tr>
@@ -167,7 +165,7 @@ function ImagesTable({ images }: { images: HostImageRow[] }) {
 
 function PackagesTable({ packages }: { packages: HostPackageRow[] }) {
   return (
-    <div className="panel">
+    <div>
       <table className="t t-cards">
         <thead>
           <tr>
@@ -198,7 +196,7 @@ function PackagesTable({ packages }: { packages: HostPackageRow[] }) {
 
 function Loading() {
   return (
-    <div className="panel">
+    <div>
       <table className="t">
         <tbody>
           <SkeletonRows cols={5} rows={3} />

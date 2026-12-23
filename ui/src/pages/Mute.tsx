@@ -48,7 +48,7 @@ function Card({
 
   const inside = f.component !== f.productId || f.version !== f.running;
   return (
-    <div className="panel pad">
+    <div className="slate">
       <div className="min-w-0">
         {f.productName} <span className="code">{f.running}</span>
         {inside && (
@@ -116,7 +116,7 @@ function Card({
         becomes more urgent or exploited.
       </p>
       <p className="l2 mt-1">
-        <Link className="lnk" to={`/v/${encodeURIComponent(f.vulnId)}`}>
+        <Link to={`/v/${encodeURIComponent(f.vulnId)}`}>
           Details of {f.vulnId}
         </Link>
       </p>
@@ -141,7 +141,7 @@ export function MutePage({ token }: { token: string }) {
   const state = posted && posted.over === data ? posted.state : data;
   return (
     <div className="mute">
-      <h1 className="h2">Mute a finding</h1>
+      <h1 className="title">Mute a finding</h1>
       {error && <ErrorNote error={error} onRetry={reload} stale={!!data} />}
       {state ? (
         <Card

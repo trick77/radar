@@ -121,7 +121,7 @@ export function UpgradeCell({ f }: { f: FindingRow }) {
   const u = upgradeFor(f.fixedIn, f.cleanIn, f.fixKnown);
   return (
     <>
-      {`→ ${u.target}`}
+      {u.target}
       {u.note && <span className="l2 warn-t whitespace-normal">{u.note}</span>}
     </>
   );
