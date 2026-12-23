@@ -89,6 +89,8 @@ body {
   font-family: var(--font-sans);
   font-size: 15px;
   line-height: 1.5;
+  /* macOS draws light text on dark too bold without it. */
+  -webkit-font-smoothing: antialiased;
 }
 
 /* In the base layer, so a component's own rules win. */
