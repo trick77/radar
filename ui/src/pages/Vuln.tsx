@@ -11,9 +11,10 @@ import type {
   VulnDetail,
 } from "../api/types";
 import { Cell } from "../components/Cell";
+import { Dot } from "../components/Dot";
 import { Empty } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
-import { epssText } from "../components/FindingsTable";
+import { epssText, epssUrgent } from "../components/FindingsTable";
 import { FixTrack } from "../components/FixTrack";
 import {
   findingAction,
@@ -165,7 +166,7 @@ export function reasons(v: Pick<VulnDetail, "signals">): Reason[] {
       more: severityMore,
     },
     {
-      hit: s.epss !== null && s.epss >= 0.5,
+      hit: s.epss !== null && s.epss >= epssUrgent,
       what:
         s.epss === null
           ? "No exploitation forecast yet"
@@ -183,9 +184,10 @@ function Why({ v }: { v: VulnDetail }) {
       <h2 className="h2">
         {urgent ? "Why it is urgent" : "How serious it is"}
       </h2>
-      <ul className="why plainlist">
+      <ul className="why panel rows plainlist">
         {reasons(v).map((r) => (
           <li key={r.what} className={r.hit ? "hit" : undefined}>
+            <Dot tone={r.hit ? "bad" : undefined} />
             <div>
               <div className="why-what">{r.what}</div>
               <div className="why-more">{r.more}</div>
@@ -247,7 +249,7 @@ function Verdict({ v }: { v: VulnDetail }) {
   const open = v.findings.filter(isOpen);
   if (open.length === 0) {
     return (
-      <section className="slate">
+      <section className="panel slate">
         <h2 className="verdict text-safe">{verdictTitle(v)}</h2>
       </section>
     );
@@ -263,7 +265,7 @@ function Verdict({ v }: { v: VulnDetail }) {
     [f.productId, f.component, f.version, f.fixedIn].join("\n"),
   );
   return (
-    <section className="slate">
+    <section className="panel slate">
       <div className="slate-head">
         <div>
           <h2 className="verdict">{verdictTitle(v)}</h2>
@@ -316,11 +318,15 @@ function Verdict({ v }: { v: VulnDetail }) {
   );
 }
 
-function Generated({ row }: { row: TextRow }) {
+// Prose is a generated text, always with who wrote it.
+function Prose({ row }: { row: TextRow }) {
   return (
-    <span className="l2 mt-3">
-      Written by {row.model} from the sources below, {formatDate(row.at)}.
-    </span>
+    <div className="panel pad">
+      <p className="prose">{row.text}</p>
+      <span className="l2 mt-3">
+        Written by {row.model} from the sources below, {formatDate(row.at)}.
+      </span>
+    </div>
   );
 }
 
@@ -472,7 +478,7 @@ function safeUrl(url: string): string | undefined {
 function Sources({ records }: { records: RecordRow[] }) {
   if (records.length === 0) return <Empty>No source record yet.</Empty>;
   return (
-    <ul className="srcs plainlist">
+    <ul className="srcs panel rows plainlist">
       {records.map((r) => {
         const url = safeUrl(r.url);
         const says = [
@@ -534,7 +540,9 @@ function Body({ v }: { v: VulnDetail }) {
       {table && (
         <>
           <h2 className="h2">What you run</h2>
-          <AffectsYou findings={v.findings} />
+          <div className="panel">
+            <AffectsYou findings={v.findings} />
+          </div>
         </>
       )}
       <div className="cols">
@@ -542,22 +550,22 @@ function Body({ v }: { v: VulnDetail }) {
           <Why v={v} />
           <section>
             <h2 className="h2">Affected versions</h2>
-            <Affected v={v} />
+            <div className="panel pad">
+              <Affected v={v} />
+            </div>
           </section>
         </div>
         <div className="min-w-0">
           {v.plain && (
             <section>
               <h2 className="h2">In plain words</h2>
-              <p className="prose">{v.plain.text}</p>
-              <Generated row={v.plain} />
+              <Prose row={v.plain} />
             </section>
           )}
           {v.needs && (
             <section>
               <h2 className="h2">What an attacker needs</h2>
-              <p className="prose">{v.needs.text}</p>
-              <Generated row={v.needs} />
+              <Prose row={v.needs} />
             </section>
           )}
           <section>
@@ -575,7 +583,7 @@ function Body({ v }: { v: VulnDetail }) {
           <h2 className="h2">
             Advisory text <small>as the source wrote it</small>
           </h2>
-          <div className="details">{v.details}</div>
+          <div className="panel pad details">{v.details}</div>
         </>
       )}
     </>

@@ -116,10 +116,32 @@ export function ExposureBars({
 }
 
 // Swatch is an action's bar as a key: colour, height and pattern as drawn.
-export function Swatch({ action }: { action: Action }) {
+export function Swatch({ action }: { action: Action | "closed" }) {
   return (
     <span className={`xbar xbar-${action} xkey`} aria-hidden="true">
       <i />
     </span>
+  );
+}
+
+const keyWords: [Action | "closed", string][] = [
+  ["now", "now"],
+  ["soon", "soon"],
+  ["nofix", "no fix"],
+  ["watch", "watch"],
+  ["closed", "closed"],
+];
+
+// ExposureKey says what the bars' colours mean.
+export function ExposureKey() {
+  return (
+    <div className="key">
+      {keyWords.map(([action, word]) => (
+        <span key={action}>
+          <Swatch action={action} />
+          {word}
+        </span>
+      ))}
+    </div>
   );
 }

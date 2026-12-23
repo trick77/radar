@@ -449,7 +449,7 @@ export function VersionsTable({
       <h2 className="h2">
         Versions <small>{head}</small>
       </h2>
-      <div>
+      <div className="panel">
         <table className="t t-cards vtable">
           <thead>
             <tr>
@@ -505,8 +505,8 @@ export function VersionsTable({
             );
           })}
         </table>
-        <p className="vfoot">{footer}</p>
       </div>
+      <p className="vfoot">{footer}</p>
     </>
   );
 }

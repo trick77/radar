@@ -3,6 +3,7 @@
 import { getHosts } from "../api/client";
 import type { HostRow, HostState } from "../api/types";
 import { Cell } from "../components/Cell";
+import { Dot } from "../components/Dot";
 import { Empty, SkeletonRows } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
 import { RelTime } from "../components/RelTime";
@@ -16,13 +17,27 @@ const dash = <span className="text-faint">{"—"}</span>;
 export function HostStateText({ state }: { state: HostState }) {
   switch (state) {
     case "ok":
-      return <span className="text-muted">reporting</span>;
+      return (
+        <span className="text-muted">
+          <Dot tone="ok" />
+          reporting
+        </span>
+      );
     case "stale":
-      return <span className="warn-t">silent</span>;
     case "dropped":
-      return <span className="warn-t">dropped</span>;
+      return (
+        <span className="warn-t">
+          <Dot tone="warn" />
+          {state === "stale" ? "silent" : "dropped"}
+        </span>
+      );
     default:
-      return <span className="text-faint">never reported</span>;
+      return (
+        <span className="text-faint">
+          <Dot />
+          never reported
+        </span>
+      );
   }
 }
 
@@ -72,7 +87,7 @@ export function HostsPage() {
     <>
       <h1 className="title">Hosts</h1>
       {error && <ErrorNote error={error} onRetry={reload} stale={!!data} />}
-      <div>
+      <div className="panel">
         <table className="t t-cards">
           <thead>
             <tr>

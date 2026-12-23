@@ -137,12 +137,14 @@ test("a lane: what runs, what is open, what to install", () => {
     "href",
     "/p/php",
   );
-  expect(php).toHaveTextContent("Running 8.3.30, runtime");
+  expect(php).toHaveTextContent("Running 8.3.30runtime");
   expect(php).toHaveTextContent("Upgrade to 8.3.37Closes all 3 findings");
   expect(
     l.getByRole("link", { name: "Memory corruption in stream filters" }),
   ).toHaveAttribute("href", "/v/CVE-2026-1");
-  expect(php).toHaveTextContent(", exploited, open 43 days");
+  expect(l.getByText("exploited")).toHaveClass("do-now");
+  expect(l.getByText("open 43 days")).toBeInTheDocument();
+  expect(php.querySelectorAll(".meter .on")).toHaveLength(3);
   expect(l.getByRole("img")).toHaveAccessibleName(
     "PHP: 1 open finding, the most urgent open for 43 days",
   );
@@ -246,7 +248,40 @@ test("a fix only in a prerelease is no upgrade", () => {
   );
 });
 
-test("groups go by urgency; products with nothing open fold into a line", () => {
+test("tiles count the open findings per action", () => {
+  render(<OverviewPage state={state()} />);
+  const tile = (name: RegExp) => screen.getByRole("link", { name });
+  const soon = tile(/^Patch soon 2/);
+  expect(soon).toHaveTextContent("2in 1 product");
+  expect(soon).toHaveAttribute("href", "/findings?level=soon");
+  expect(soon.querySelectorAll(".seg-soon")).toHaveLength(2);
+  // Nothing open: no colour, no products.
+  const watch = tile(/^Watch 0/);
+  expect(watch).toHaveTextContent(/^Watch0$/);
+  expect(watch).not.toHaveClass("tile-watch");
+});
+
+test("an upgrade that leaves something open never fills the meter", () => {
+  const up = upgrade({ closes: 299, open: 300 });
+  const p = product({ running: [running({ upgrade: up })] });
+  render(<OverviewPage state={state({ data: overview({ products: [p] }) })} />);
+  const segments = lane("PHP").querySelectorAll(".meter i");
+  expect(segments).toHaveLength(24);
+  expect(segments[22]).toHaveClass("on");
+  expect(segments[23]).not.toHaveClass("on");
+});
+
+test("a long list of quiet products folds", () => {
+  const products = Array.from({ length: 10 }, (_, i) =>
+    product({ id: `p${i}`, name: `Quiet ${i}`, ...clear }),
+  );
+  render(<OverviewPage state={state({ data: overview({ products }) })} />);
+  expect(screen.queryByRole("link", { name: "Quiet 9" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Show 2 more" }));
+  expect(screen.getByRole("link", { name: "Quiet 9" })).toBeInTheDocument();
+});
+
+test("groups go by urgency; products with nothing open are listed apart", () => {
   const current = [running({ behind: false })];
   const products = [
     product({ id: "zz", name: "Zed", ...clear, running: current }),
@@ -277,10 +312,17 @@ test("groups go by urgency; products with nothing open fold into a line", () => 
   const quiet = screen
     .getByRole("heading", { name: "Nothing open" })
     .closest("section")!;
-  expect(quiet).toHaveTextContent(
-    "part (scan incomplete: npm unknown: package-lock.json: 404 Not Found), " +
-      "Risky, Upper (8.6.0 is out), Zed",
-  );
+  // What is worth knowing goes first.
+  expect(
+    within(quiet)
+      .getAllByRole("listitem")
+      .map((li) => li.textContent),
+  ).toEqual([
+    "part 8.3.30scan incomplete: npm unknown: package-lock.json: 404 Not Found",
+    "Upper 8.3.308.6.0 is out",
+    "Risky 8.3.30",
+    "Zed 8.3.30",
+  ]);
   expect(quiet).not.toHaveTextContent("Fresh");
   // Radar cannot know there is nothing open before the first scan.
   expect(
@@ -330,12 +372,18 @@ test("activity and sources", () => {
   fireEvent.click(screen.getByRole("button", { name: "Show 2 more" }));
   expect(screen.getByText(/8\.3\.8 released/)).toBeInTheDocument();
 
-  expect(screen.getByText(/^nvd is failing/)).toHaveTextContent(
-    "nvd is failing: rate limited, never answered.",
-  );
-  expect(screen.queryByText("osv")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Show all" }));
-  expect(screen.getByText("osv")).toBeInTheDocument();
+  expect(screen.getByText("1 of 2 working")).toBeInTheDocument();
+  const sources = screen
+    .getByRole("heading", { name: "Sources" })
+    .closest("section")!;
+  expect(
+    within(sources)
+      .getAllByRole("listitem")
+      .map((li) => li.textContent),
+  ).toEqual([
+    "nvdfailing: rate limited, never answered",
+    "osvlast answer 1 h ago",
+  ]);
 });
 
 test("loading shows skeletons; errors keep the data", () => {

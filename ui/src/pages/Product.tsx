@@ -9,12 +9,13 @@ import type {
   RunningRow,
 } from "../api/types";
 import { Cell } from "../components/Cell";
+import { Dot } from "../components/Dot";
 import { Empty } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
-import { AxisLabels, ExposureBars } from "../components/Exposure";
+import { AxisLabels, ExposureBars, ExposureKey } from "../components/Exposure";
 import { FindingsTable } from "../components/FindingsTable";
 import { HostLinks } from "../components/HostLinks";
-import { actions, levelLabel } from "../components/LevelBadge";
+import { actions, LevelBadge, levelLabel } from "../components/LevelBadge";
 import { isNotFound, NotFound } from "../components/NotFound";
 import { ProductIcon } from "../components/ProductIcon";
 import { useNow } from "../components/RelTime";
@@ -77,9 +78,10 @@ function Header({ d }: { d: ProductDetail }) {
     <>
       <div className="phead">
         <ProductIcon product={p} size="lg" />
-        <h1 className="title pname my-0">{p.name}</h1>
+        <h1 className="title">{p.name}</h1>
+        {p.level !== "clear" && <LevelBadge level={p.level} />}
+        {p.note && <span className="text-muted">{p.note}</span>}
       </div>
-      {p.note && <span className="l2 mt-2">{p.note}</span>}
       {own && (p.image || p.repo) && (
         <p className="srcline">
           {p.image && <span className="code">{p.image}</span>}
@@ -110,14 +112,25 @@ function OpenForHowLong({ d }: { d: ProductDetail }) {
   if (d.exposure.length === 0) return null;
   return (
     <>
-      <h2 className="h2">
-        Open for how long{" "}
-        <small>one bar per finding, grey bars are closed</small>
-      </h2>
-      <AxisLabels now={now} />
-      <ExposureBars rows={d.exposure} name={d.product.name} now={now} />
+      <div className="sec">
+        <h2 className="h2">Open for how long</h2>
+        <p>one bar per finding</p>
+        <ExposureKey />
+      </div>
+      <div className="panel pad">
+        <AxisLabels now={now} />
+        <ExposureBars rows={d.exposure} name={d.product.name} now={now} />
+      </div>
     </>
   );
+}
+
+// supportTone is red only for an ended line that runs: the rest of the ended
+// ones are history.
+function supportTone(l: LineRow) {
+  if (l.support === "supported") return "ok";
+  if (l.support === "ending") return "warn";
+  return l.support === "eol" && l.running ? "bad" : undefined;
 }
 
 function LinesTable({
@@ -130,42 +143,45 @@ function LinesTable({
   if (lines.length === 0) return <Empty>No release lines known yet.</Empty>;
   const sorted = lines.slice().sort((a, b) => compareVersions(b.line, a.line));
   return (
-    <table className="t t-cards">
-      <thead>
-        <tr>
-          <th>Line</th>
-          <th>Latest</th>
-          <th>Support</th>
-          <th>Long-term support</th>
-        </tr>
-      </thead>
-      <tbody>
-        {sorted.map((l) => {
-          const mine = running
-            .filter((r) => r.line === l.line)
-            .map((r) => r.version);
-          return (
-            <tr key={l.line} className={l.running ? "row-you" : undefined}>
-              <Cell className="cell-head">
-                <span className="ver">{l.line}</span>
-                {l.running && (
-                  <span className="you">
-                    in use{mine.length > 0 && `: ${mine.join(", ")}`}
-                  </span>
-                )}
-              </Cell>
-              <Cell label="Latest" className="ver">
-                {l.latest || dash}
-              </Cell>
-              <Cell label="Support">
-                <SupportText r={l} quiet={!l.running} />
-              </Cell>
-              <Cell label="Long-term support">{l.lts ? "yes" : dash}</Cell>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
+    <div className="panel">
+      <table className="t t-cards">
+        <thead>
+          <tr>
+            <th>Line</th>
+            <th>Latest</th>
+            <th>Support</th>
+            <th>Long-term support</th>
+          </tr>
+        </thead>
+        <tbody>
+          {sorted.map((l) => {
+            const mine = running
+              .filter((r) => r.line === l.line)
+              .map((r) => r.version);
+            return (
+              <tr key={l.line} className={l.running ? "row-you" : undefined}>
+                <Cell className="cell-head">
+                  <span className="ver">{l.line}</span>
+                  {l.running && (
+                    <span className="you">
+                      in use{mine.length > 0 && `: ${mine.join(", ")}`}
+                    </span>
+                  )}
+                </Cell>
+                <Cell label="Latest" className="ver">
+                  {l.latest || dash}
+                </Cell>
+                <Cell label="Support">
+                  <Dot tone={supportTone(l)} />
+                  <SupportText r={l} quiet={!l.running} />
+                </Cell>
+                <Cell label="Long-term support">{l.lts ? "yes" : dash}</Cell>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -185,49 +201,53 @@ function ComponentsTable({
 }) {
   const several = running.length > 1;
   return (
-    <table className="t t-cards">
-      <thead>
-        <tr>
-          <th>Component</th>
-          <th>Version</th>
-          {actions.map((lv) => (
-            <th key={lv}>{levelLabel[lv]}</th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>
-        {components.map((c) => (
-          <tr key={c.name}>
-            <Cell className="cell-head">
-              {c.name}
-              <span className="l2">{roleLabel[c.role] ?? c.role}</span>
-              {c.role === "bundled"
-                ? c.ecosystem && <span className="l2 code">{c.ecosystem}</span>
-                : c.packages.length > 0 && (
-                    <span className="l2 code">{c.packages.join(", ")}</span>
-                  )}
-            </Cell>
-            <Cell label="Version" className="ver">
-              {c.versions.length === 0
-                ? dash
-                : c.versions.map((v) => (
-                    <span key={v.running} className="block">
-                      {v.version || "—"}
-                      {several && (
-                        <span className="text-muted"> in {v.running}</span>
-                      )}
-                    </span>
-                  ))}
-            </Cell>
+    <div className="panel">
+      <table className="t t-cards">
+        <thead>
+          <tr>
+            <th>Component</th>
+            <th>Version</th>
             {actions.map((lv) => (
-              <Cell key={lv} label={levelLabel[lv]}>
-                <Count n={c.counts[lv]} level={lv} />
-              </Cell>
+              <th key={lv}>{levelLabel[lv]}</th>
             ))}
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {components.map((c) => (
+            <tr key={c.name}>
+              <Cell className="cell-head">
+                {c.name}
+                <span className="l2">{roleLabel[c.role] ?? c.role}</span>
+                {c.role === "bundled"
+                  ? c.ecosystem && (
+                      <span className="l2 code">{c.ecosystem}</span>
+                    )
+                  : c.packages.length > 0 && (
+                      <span className="l2 code">{c.packages.join(", ")}</span>
+                    )}
+              </Cell>
+              <Cell label="Version" className="ver">
+                {c.versions.length === 0
+                  ? dash
+                  : c.versions.map((v) => (
+                      <span key={v.running} className="block">
+                        {v.version || "—"}
+                        {several && (
+                          <span className="text-muted"> in {v.running}</span>
+                        )}
+                      </span>
+                    ))}
+              </Cell>
+              {actions.map((lv) => (
+                <Cell key={lv} label={levelLabel[lv]}>
+                  <Count n={c.counts[lv]} level={lv} />
+                </Cell>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 

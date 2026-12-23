@@ -1,6 +1,7 @@
 // The top bar: wordmark, nav, how fresh the data is, and who is signed in.
 import type { Overview } from "../api/types";
 import { Link, type Route } from "../router";
+import { Dot } from "./Dot";
 import { RelTime } from "./RelTime";
 
 const nav = [
@@ -59,6 +60,7 @@ export function Header({
           <div className="meta">
             {checked && (
               <span>
+                <Dot tone={failing > 0 ? "warn" : "ok"} />
                 Checked <RelTime at={checked} />
               </span>
             )}

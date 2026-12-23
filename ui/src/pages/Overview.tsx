@@ -15,9 +15,16 @@ import type {
   ScanState,
   SourceRow,
 } from "../api/types";
+import { Dot } from "../components/Dot";
+import { Empty } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
-import { AxisLabels, ExposureBars, Swatch } from "../components/Exposure";
-import { actions, levelLabel, updateOnly } from "../components/LevelBadge";
+import { AxisLabels, ExposureBars, ExposureKey } from "../components/Exposure";
+import {
+  actions,
+  type BadgeLevel,
+  levelLabel,
+  updateOnly,
+} from "../components/LevelBadge";
 import { ProductIcon } from "../components/ProductIcon";
 import { RelTime, span, useNow } from "../components/RelTime";
 import { supportWarning } from "../components/Support";
@@ -221,6 +228,23 @@ function names(xs: string[], max = 3): string {
     : xs.join(", ");
 }
 
+// maxSegments is how many findings a row of segments still shows one by one.
+const maxSegments = 24;
+
+// Meter shows how many of the open findings an upgrade closes; the words
+// below say the same.
+function Meter({ u }: { u: RunningUpgrade }) {
+  const n = Math.min(u.open, maxSegments);
+  const on = Math.floor((u.closes / Math.max(u.open, 1)) * n);
+  return (
+    <div className="meter" aria-hidden="true">
+      {Array.from({ length: n }, (_, i) => (
+        <i key={i} className={i < on ? "on" : undefined} />
+      ))}
+    </div>
+  );
+}
+
 // TargetNote warns of an upgrade target with known vulnerabilities of its own.
 function TargetNote({ p, u }: { p: ProductRow; u: RunningUpgrade }) {
   const known = knownText(u.check, p.checkScope, p.name);
@@ -267,16 +291,10 @@ function UpgradeTodo({
   return (
     <div className="todo">
       <div className="todo-act">
-        Upgrade to{" "}
-        <span
-          className={
-            knownText(u.check, p.checkScope, p.name)?.warn ? "ver" : "ver fix"
-          }
-        >
-          {u.version}
-        </span>
+        Upgrade to <span className="ver">{u.version}</span>
       </div>
       {from}
+      <Meter u={u} />
       <span className="l2">{closesText(u)}</span>
       {libs.length > 0 && (
         <span className="l2">Fixes are also out for {names(libs)}</span>
@@ -372,44 +390,35 @@ function Lane({
       <div className="min-w-0">
         <div className="prod">
           <ProductIcon product={p} />
-          <h3>
-            <Link className="pname" to={productUrl(p.id)}>
-              {p.name}
-            </Link>
-          </h3>
+          <div className="min-w-0">
+            <h3>
+              <Link to={productUrl(p.id)}>{p.name}</Link>
+            </h3>
+            {p.running.length > 0 && (
+              <span className="l2">
+                Running <Versions rows={p.running} />
+              </span>
+            )}
+            {p.note && <span className="l2">{p.note}</span>}
+            {!p.baselined && <span className="l2">First scan running</span>}
+            {scanIncomplete(p) && (
+              <span className="l2 warn-t">Scan incomplete: {note}</span>
+            )}
+          </div>
         </div>
-        <span className="l2 mt-1">
-          {p.running.length > 0 && (
-            <>
-              Running <Versions rows={p.running} />
-            </>
-          )}
-          {p.running.length > 0 && p.note && ", "}
-          {p.note}
-        </span>
-        {!p.baselined && <span className="l2">First scan running</span>}
-        {scanIncomplete(p) && (
-          <span className="l2 warn-t">Scan incomplete: {note}</span>
-        )}
       </div>
       <div className="min-w-0">
         <ExposureBars rows={rows} name={p.name} now={now} />
         {n && (
           <div className="lane-why">
-            <span>
-              <Link
-                to={`/v/${encodeURIComponent(n.vulnId)}`}
-                title={`${n.vulnId}: ${n.summary}`}
-              >
-                {clip(n.summary || n.vulnId, 80)}
-              </Link>
-              {why && (
-                <>
-                  , <span className={`lv-${level}`}>{why}</span>
-                </>
-              )}
-              {since && `, open ${span(since, now)}`}
-            </span>
+            {why && <span className={`do do-${level}`}>{why}</span>}
+            <Link
+              to={`/v/${encodeURIComponent(n.vulnId)}`}
+              title={`${n.vulnId}: ${n.summary}`}
+            >
+              {clip(n.summary || n.vulnId, 80)}
+            </Link>
+            {since && <span>open {span(since, now)}</span>}
           </div>
         )}
       </div>
@@ -436,35 +445,71 @@ function Lanes({ data, now }: { data: OverviewData; now: number }) {
     .filter((g) => g.of.length > 0);
   return groups.map(({ lv, of }, i) => (
     <Fragment key={lv}>
-      <div className="group">
-        <Swatch action={lv} />
-        <h2 className={`lv-${lv}`}>
+      <div className="sec">
+        <h2 className="h2">
           <Link to={`/findings?level=${lv}`}>{levelLabel[lv]}</Link>
         </h2>
         <p>{groupHint[lv]}</p>
+        {i === 0 && <ExposureKey />}
       </div>
-      {i === 0 && (
+      <div className="panel">
         <div className="lane-head" aria-hidden="true">
-          <span>One bar per finding</span>
+          <span>Product</span>
           <AxisLabels now={now} />
-          <span>Grey bars are closed</span>
+          <span>What to do</span>
         </div>
-      )}
-      {of.map((p) => (
-        <Lane
-          key={p.id}
-          p={p}
-          level={lv}
-          rows={data.exposure[p.id] ?? []}
-          now={now}
-        />
-      ))}
+        {of.map((p) => (
+          <Lane
+            key={p.id}
+            p={p}
+            level={lv}
+            rows={data.exposure[p.id] ?? []}
+            now={now}
+          />
+        ))}
+      </div>
     </Fragment>
   ));
 }
 
-// quietNote is what is still worth knowing about a product with nothing open.
-function quietNote(p: ProductRow): ReactNode {
+// Tiles count the open findings per action, a segment each.
+function Tiles({ data }: { data: OverviewData }) {
+  return (
+    <div className="tiles">
+      {actions.map((lv) => {
+        const n = data.counts[lv];
+        const within = data.products.filter((p) => p.counts[lv] > 0).length;
+        return (
+          <Link
+            key={lv}
+            to={`/findings?level=${lv}`}
+            className={n > 0 ? `panel tile tile-${lv}` : "panel tile"}
+          >
+            <div className="tile-k">{levelLabel[lv]}</div>
+            <div className="tile-v">
+              {n}
+              {within > 0 && (
+                <small>
+                  in {within} {within === 1 ? "product" : "products"}
+                </small>
+              )}
+            </div>
+            <div className="segs" aria-hidden="true">
+              {n === 0 && <i />}
+              {Array.from({ length: Math.min(n, maxSegments) }, (_, i) => (
+                <i key={i} className={`seg-${lv}`} />
+              ))}
+            </div>
+          </Link>
+        );
+      })}
+    </div>
+  );
+}
+
+// quietNote is what is still worth knowing about a product with nothing open,
+// null when that is nothing.
+function quietNote(p: ProductRow): { text: ReactNode; warn: boolean } | null {
   const parts: { text: ReactNode; warn?: boolean }[] = [];
   if (scanIncomplete(p))
     parts.push({
@@ -484,43 +529,68 @@ function quietNote(p: ProductRow): ReactNode {
     if (s) parts.push({ text: s, warn: true });
   }
   if (parts.length === 0) return null;
-  return (
-    <>
-      {" ("}
-      {parts.map((x, i) => (
-        <Fragment key={i}>
-          {i > 0 && ", "}
-          {x.warn ? <span className="warn-t">{x.text}</span> : x.text}
-        </Fragment>
-      ))}
-      )
-    </>
-  );
+  return {
+    warn: parts.some((x) => x.warn),
+    text: parts.map((x, i) => (
+      <Fragment key={i}>
+        {i > 0 && ", "}
+        {x.warn ? <span className="warn-t">{x.text}</span> : x.text}
+      </Fragment>
+    )),
+  };
 }
 
-// Quiet names the products without an open finding in one paragraph.
+const quietMax = 8;
+
+// Quiet lists the products without an open finding, those with something
+// worth knowing first.
 function Quiet({ title, products }: { title: string; products: ProductRow[] }) {
+  const [all, setAll] = useState(false);
   const quiet = products
     .filter((p) => p.level === "clear")
-    .sort((a, b) =>
-      a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+    .map((p) => ({ p, note: quietNote(p) }))
+    .sort(
+      (a, b) =>
+        Number(b.note?.warn ?? false) - Number(a.note?.warn ?? false) ||
+        Number(b.note !== null) - Number(a.note !== null) ||
+        a.p.name.localeCompare(b.p.name, undefined, { sensitivity: "base" }),
     );
   if (quiet.length === 0) return null;
   return (
     <section>
-      <h2>{title}</h2>
-      <p>
-        {quiet.map((p, i) => (
-          <Fragment key={p.id}>
-            {i > 0 && ", "}
-            <Link className="pname" to={productUrl(p.id)}>
-              {p.name}
-            </Link>
-            {quietNote(p)}
-          </Fragment>
+      <h2 className="h2">{title}</h2>
+      <ul className="panel rows facts plainlist">
+        {quiet.slice(0, all ? undefined : quietMax).map(({ p, note }) => (
+          <li key={p.id}>
+            <Dot
+              tone={
+                note?.warn ? "warn" : p.baselined && !note ? "ok" : undefined
+              }
+            />
+            <span>
+              <Link to={productUrl(p.id)}>{p.name}</Link>{" "}
+              <span className="text-muted">
+                <Versions rows={p.running} />
+              </span>
+            </span>
+            <span className="text-muted">{note?.text}</span>
+          </li>
         ))}
-      </p>
+      </ul>
+      {!all && (
+        <More n={quiet.length - quietMax} onClick={() => setAll(true)} />
+      )}
     </section>
+  );
+}
+
+// More offers the n rows a list left out, nothing when there are none.
+function More({ n, onClick }: { n: number; onClick: () => void }) {
+  if (n <= 0) return null;
+  return (
+    <button type="button" className="textbtn mt-2" onClick={onClick}>
+      Show {n} more
+    </button>
   );
 }
 
@@ -534,45 +604,31 @@ function LastOk({ s }: { s: SourceRow }) {
   );
 }
 
+// Sources lists where the advisories come from, the failing ones first.
 function Sources({ sources }: { sources: SourceRow[] }) {
-  const [all, setAll] = useState(false);
   const bad = sources.filter((s) => !s.healthy);
-  const ok = sources.length - bad.length;
+  const ok = sources.filter((s) => s.healthy);
   return (
     <section>
-      <h2>Sources</h2>
+      <div className="sec">
+        <h2 className="h2">Sources</h2>
+        {sources.length > 0 && (
+          <p>
+            {ok.length} of {sources.length} working
+          </p>
+        )}
+      </div>
       {sources.length === 0 ? (
-        <p>No source polled yet.</p>
+        <Empty>No source polled yet.</Empty>
       ) : (
-        <p>
-          {bad.map((s) => (
-            <Fragment key={s.source}>
-              <span className="warn-t">
-                {s.source} is failing{s.error && `: ${s.error}`},{" "}
-                <LastOk s={s} />.
-              </span>{" "}
-            </Fragment>
-          ))}
-          {bad.length === 0
-            ? `${ok === 1 ? "The one source" : `All ${ok} sources`} answered.`
-            : ok > 0 && `The other ${ok} answered.`}{" "}
-          <button
-            type="button"
-            className="textbtn"
-            aria-expanded={all}
-            onClick={() => setAll(!all)}
-          >
-            {all ? "Hide the list" : "Show all"}
-          </button>
-        </p>
-      )}
-      {all && (
-        <ul className="plainlist mt-2">
-          {sources.map((s) => (
-            <li key={s.source} className="src">
+        <ul className="panel rows facts plainlist">
+          {[...bad, ...ok].map((s) => (
+            <li key={s.source}>
+              <Dot tone={s.healthy ? "ok" : "bad"} />
               <span>{s.source}</span>
-              <span className={s.healthy ? undefined : "warn-t"}>
-                {s.healthy ? "ok" : "failing"}, <LastOk s={s} />
+              <span className={s.healthy ? "text-muted" : "warn-t"}>
+                {!s.healthy && `failing${s.error && `: ${s.error}`}, `}
+                <LastOk s={s} />
               </span>
             </li>
           ))}
@@ -582,15 +638,17 @@ function Sources({ sources }: { sources: SourceRow[] }) {
   );
 }
 
-const kindLabel: Record<string, string> = {
-  "finding-new": "New",
-  kev: "Exploited",
-  exploit: "Exploit public",
-  "level-up": "More urgent",
-  "level-down": "Less urgent",
-  "source-error": "Source",
-  "fix-available": "Fix out",
-  release: "Release",
+// kinds are the words for what happened, on the colour of what they ask for.
+const kinds: Record<string, { word: string; tone?: BadgeLevel }> = {
+  "finding-new": { word: "New" },
+  "finding-resolved": { word: "Closed", tone: "clear" },
+  kev: { word: "Exploited", tone: "now" },
+  exploit: { word: "Exploit public", tone: "now" },
+  "level-up": { word: "More urgent", tone: "soon" },
+  "level-down": { word: "Less urgent" },
+  "source-error": { word: "Source", tone: "soon" },
+  "fix-available": { word: "Fix out", tone: "clear" },
+  release: { word: "Release" },
 };
 
 const latelyMax = 8;
@@ -603,31 +661,28 @@ function Lately({ data }: { data: OverviewData }) {
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   const item = (a: ActivityRow, i: number) => {
     const p = products.get(a.productId);
-    const kind = kindLabel[a.kind];
+    const kind = kinds[a.kind];
     return (
       <li key={`${a.at}-${i}`}>
         <RelTime at={a.at} />
         <span>
+          {kind && (
+            <span className={kind.tone ? `do do-${kind.tone}` : "do"}>
+              {kind.word}
+            </span>
+          )}
+        </span>
+        <span className="prod">
           {p ? (
-            <Link className="pname" to={productUrl(p.id)}>
-              {p.name}
-            </Link>
+            <>
+              <ProductIcon product={p} size="sm" />
+              <Link to={productUrl(p.id)}>{p.name}</Link>
+            </>
           ) : (
             a.productId
           )}
         </span>
         <span>
-          {kind && (
-            <span
-              className={
-                a.kind === "exploit" || a.kind === "kev"
-                  ? "lv-now"
-                  : "text-muted"
-              }
-            >
-              {kind}:{" "}
-            </span>
-          )}
           {a.vulnId ? (
             <Link to={`/v/${encodeURIComponent(a.vulnId)}`}>{a.text}</Link>
           ) : (
@@ -639,22 +694,16 @@ function Lately({ data }: { data: OverviewData }) {
   };
   return (
     <section>
-      <h2>Lately</h2>
+      <h2 className="h2">Lately</h2>
       {rows.length === 0 ? (
-        <p>Nothing happened yet.</p>
+        <Empty>Nothing happened yet.</Empty>
       ) : (
-        <ul className="act plainlist">
+        <ul className="panel rows act plainlist">
           {rows.slice(0, all ? undefined : latelyMax).map(item)}
         </ul>
       )}
-      {!all && rows.length > latelyMax && (
-        <button
-          type="button"
-          className="textbtn mt-2"
-          onClick={() => setAll(true)}
-        >
-          Show {rows.length - latelyMax} more
-        </button>
+      {!all && (
+        <More n={rows.length - latelyMax} onClick={() => setAll(true)} />
       )}
     </section>
   );
@@ -666,9 +715,19 @@ function Loaded({ data }: { data: OverviewData }) {
   return (
     <>
       <h1 className="title">{title}</h1>
-      <p className="lead">{sub}</p>
+      <p className="lead">
+        {/* The figures stand out; every second part is one. */}
+        {sub
+          .split(/(\d+(?: of \d+)?(?: (?:h|days?|months?|years?)\b)?)/)
+          .map((part, i) => (i % 2 ? <b key={i}>{part}</b> : part))}
+      </p>
+      {data.products.length > 0 && <Tiles data={data} />}
       <Lanes data={data} now={now} />
-      <div className="rest mt-6">
+      <div className="rest">
+        <div className="min-w-0">
+          <Lately data={data} />
+          <Sources sources={data.sources} />
+        </div>
         <div className="min-w-0">
           <Quiet
             title="Nothing open"
@@ -678,10 +737,6 @@ function Loaded({ data }: { data: OverviewData }) {
             title="Waiting for the first scan"
             products={data.products.filter((p) => !p.baselined)}
           />
-          <Sources sources={data.sources} />
-        </div>
-        <div className="min-w-0">
-          <Lately data={data} />
         </div>
       </div>
     </>
