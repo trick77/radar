@@ -3,6 +3,7 @@
 package httpapi
 
 import (
+	"context"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -45,6 +46,9 @@ type Deps struct {
 	MCPToken string
 	// PublicURL is the base of the links in MCP answers, without a trailing slash; "" leaves them out.
 	PublicURL string
+	// Kick asks the poller for an early pass after a running version was set by hand, a full one for a product's
+	// first version; nil when there is no poller (offline).
+	Kick func(full bool)
 }
 
 // api holds the handlers' dependencies.
@@ -88,6 +92,7 @@ func New(d Deps) http.Handler {
 	apiMux.HandleFunc("GET /api/v1/overview", a.overview)
 	apiMux.HandleFunc("GET /api/v1/findings", a.findings)
 	apiMux.HandleFunc("GET /api/v1/products/{id}", a.product)
+	apiMux.HandleFunc("POST /api/v1/products/{id}/running", a.postRunning)
 	apiMux.HandleFunc("GET /api/v1/hosts", a.hosts)
 	apiMux.HandleFunc("GET /api/v1/hosts/{name}", a.host)
 	apiMux.HandleFunc("GET /api/v1/vulns/{id}", a.vuln)
@@ -124,7 +129,7 @@ func New(d Deps) http.Handler {
 
 	// The API answers 401 to a caller without a credential; the UI sends the browser to the sign-in page, which
 	// returns it to the page it asked for (a mute link included).
-	mux.Handle("/api/v1/", RequireAdmin(d.AdminToken, false, apiMux))
+	mux.Handle("/api/v1/", RequireAdmin(d.AdminToken, false, a.markPolled(apiMux)))
 	mux.Handle("/", RequireAdmin(d.AdminToken, true, web.Handler(d.Dist)))
 
 	// CrossOrigin: SameSite=Lax still sends the session cookie on a form POST from a sibling subdomain, so a
@@ -137,6 +142,20 @@ func New(d Deps) http.Handler {
 		httpx.CrossOrigin,
 		httpx.MaxBody(maxBodyBytes),
 	)
+}
+
+// polledKey marks a request's context when a poller judges the running versions.
+type polledKey struct{}
+
+// markPolled tells every reader of a request whether a poller runs: without one nothing is ever judged, so no
+// version may show as waiting for it.
+func (a *api) markPolled(next http.Handler) http.Handler {
+	if a.d.Kick == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), polledKey{}, true)))
+	})
 }
 
 // notFound answers 404 in kit's error shape.

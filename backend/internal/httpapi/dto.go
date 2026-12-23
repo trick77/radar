@@ -123,8 +123,13 @@ type RunningRow struct {
 	// checked.
 	LatestInLineCheck *TargetCheck `json:"latestInLineCheck"`
 	LatestCheck       *TargetCheck `json:"latestCheck"`
-	// Reported is true when a source other than the watchlist file lists the version.
+	// Reported is true when a source other than manual lists the version.
 	Reported bool `json:"reported"`
+	// Manual is true when the version was set by hand; it can be Reported too.
+	Manual bool `json:"manual"`
+	// Pending is true while no pass has judged the version: its missing findings do not mean it is clean yet. Always
+	// false without a poller, where nothing is ever judged.
+	Pending bool `json:"pending"`
 	// Upgrade is what to install for the version's open findings; nil when there is nothing to install.
 	Upgrade *RunningUpgrade `json:"upgrade"`
 }
@@ -616,8 +621,11 @@ type productFacts struct {
 	scheme vercmp.Scheme
 	// running is the product's versions in use, one per version over all sources, newest first.
 	running []store.RunningVersion
-	// reported is the set of versions a source other than the watchlist file lists.
-	reported map[string]bool
+	// reported is the set of versions a source other than manual lists, manual the set of those set by hand; a version
+	// can be in both.
+	reported, manual map[string]bool
+	// judged is the set of versions a pass has judged, whatever their source.
+	judged map[string]bool
 	// stable is the self component's releases that count as "latest": not pre-release, not yanked, parsable;
 	// ascending.
 	stable []string
@@ -688,6 +696,8 @@ type reader struct {
 	mutes    map[int64]store.Mute
 	vulns    map[string]*vulnInfo
 	facts    map[string]*productFacts
+	// polled is true when a poller judges the running versions (markPolled).
+	polled bool
 }
 
 // newReader reads the products and mutes every builder needs.
@@ -702,6 +712,7 @@ func newReader(ctx context.Context, st *store.Store, now time.Time) (*reader, er
 	}
 	r := &reader{ctx: ctx, st: st, now: now, products: prods, byID: map[string]store.Product{}, mutes: mutes,
 		vulns: map[string]*vulnInfo{}, facts: map[string]*productFacts{}}
+	r.polled, _ = ctx.Value(polledKey{}).(bool)
 	for _, p := range prods {
 		r.byID[p.ID] = p
 	}
@@ -870,17 +881,22 @@ func (r *reader) productFacts(p store.Product) (*productFacts, error) {
 	if err != nil {
 		return nil, err
 	}
-	counted := map[string]bool{}
+	pf.reported, pf.manual, pf.judged = map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, rv := range running {
-		if rv.Source != store.SourceManual {
-			counted[rv.Version] = true
+		if rv.Source == store.SourceManual {
+			pf.manual[rv.Version] = true
+		} else {
+			pf.reported[rv.Version] = true
+		}
+		if rv.JudgedAt != nil {
+			pf.judged[rv.Version] = true
 		}
 	}
 	byVersion := map[string]*store.RunningVersion{}
 	var versions []string
 	for _, rv := range running {
-		// Only hosts an agent reports count: a watchlist row is in use by its row, not by a host (older rows still
-		// say 1 until the next start's sync rewrites them).
+		// Only hosts an agent reports count: a manual version is in use by its row, not by a host, so rows that are
+		// not an agent's carry no host count.
 		if rv.Source != store.SourceAgent {
 			rv.Hosts = 0
 		}
@@ -894,7 +910,6 @@ func (r *reader) productFacts(p store.Product) (*productFacts, error) {
 		byVersion[rv.Version] = &rv
 		versions = append(versions, rv.Version)
 	}
-	pf.reported = counted
 	for _, v := range newestFirst(pf.scheme, versions) {
 		pf.running = append(pf.running, *byVersion[v])
 	}
@@ -1041,7 +1056,8 @@ func (r *reader) productRow(p store.Product, open []store.Finding) (ProductRow, 
 		row.Running = append(row.Running, RunningRow{Version: rv.Version, Line: line, Hosts: rv.Hosts,
 			Since: ts(rv.Since), Support: state, EOL: eol, LatestInLine: inLine, Latest: latest, Behind: behind,
 			LatestInLineCheck: targetCheck(counts, inLine), LatestCheck: targetCheck(counts, latest),
-			Reported: pf.reported[rv.Version], Upgrade: up})
+			Reported: pf.reported[rv.Version], Manual: pf.manual[rv.Version],
+			Pending: r.polled && !pf.judged[rv.Version], Upgrade: up})
 	}
 	for _, f := range open {
 		if f.ResolvedAt == nil {
