@@ -3,7 +3,13 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { getFindings } from "../api/client";
 import type { FindingRow, Overview } from "../api/types";
 import type { ApiState } from "../data";
-import { bazarrFinding, finding, overview } from "../test/fixtures";
+import {
+  bazarrFinding,
+  finding,
+  overview,
+  product,
+  running,
+} from "../test/fixtures";
 import {
   epssText,
   FindingsPage,
@@ -114,6 +120,20 @@ test("search is debounced", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+test.each([
+  [false, "Nothing open. Radar is watching 1 products."],
+  [true, "Nothing found yet, a running version is still being checked."],
+])("nothing open, a version pending %s", async (pending, text) => {
+  getFindingsMock.mockResolvedValue({ findings: [] });
+  const data = overview({
+    products: [
+      product({ running: [running(), running({ version: "8.4.1", pending })] }),
+    ],
+  });
+  render(<FindingsPage query={new URLSearchParams()} overview={ov(data)} />);
+  expect(await screen.findByText(text)).toBeInTheDocument();
 });
 
 test("empty filters, an error with retry", async () => {

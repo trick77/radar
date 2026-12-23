@@ -214,7 +214,13 @@ func takeImageProduct(ctx context.Context, tx *sql.Tx, id string) error {
 			return err
 		}
 	}
-	return nil
+	return clearJudged(ctx, tx, id)
+}
+
+// clearJudged makes every running version of a product wait for its judging again: the marks spoke for other packages.
+func clearJudged(ctx context.Context, tx *sql.Tx, productID string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE running_version SET judged_at = NULL WHERE product_id = ?`, productID)
+	return err
 }
 
 // githubPackage is the self package of a github product of repo, as components names it.
@@ -310,6 +316,9 @@ func syncComponents(ctx context.Context, tx *sql.Tx, productID string, want []wa
 	}
 	if fingerprint(have) == fingerprint(want) {
 		return nil
+	}
+	if err := clearJudged(ctx, tx, productID); err != nil {
+		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM component WHERE product_id = ?`, productID); err != nil {
 		return err

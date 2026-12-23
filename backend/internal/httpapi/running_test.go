@@ -125,6 +125,57 @@ func TestRunning_goVersionPrefix(t *testing.T) {
 	}
 }
 
+// from names a stored row whatever it looks like: exactly as sent first, then without the "v" the store drops.
+func TestRunning_storedFrom(t *testing.T) {
+	long := strings.Repeat("9", 65)
+	for _, c := range []struct {
+		name     string
+		stored   []string
+		from, to string
+		want     []string
+	}{
+		{"remove a stored v", []string{"v4.5.15"}, "v4.5.15", "", []string{}},
+		{"replace a stored v", []string{"v4.5.15"}, "v4.5.15", "v4.6.0", []string{"4.6.0"}},
+		{"replace a stored v by the same without", []string{"v4.5.15"}, "v4.5.15", "4.5.15", []string{"4.5.15"}},
+		{"the exact row goes first", []string{"4.5.15", "v4.5.15"}, "v4.5.15", "", []string{"4.5.15"}},
+		{"else the trimmed one", []string{"4.5.15"}, "v4.5.15", "", []string{}},
+		{"remove an over-long one", []string{long}, long, "", []string{}},
+		{"remove one with a control character", []string{"3.4\x1b.2"}, "3.4\x1b.2", "", []string{}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fx := newFixture(t)
+			fx.goProducts(t)
+			for i, v := range c.stored {
+				from := ""
+				if i == 0 {
+					from = "3.0.0"
+				}
+				_, err := fx.st.SetManualRunning(ctx, "ghrel", from, v, now)
+				must(t, err)
+			}
+			if rec := fx.setRunning("ghrel", c.from, c.to); rec.Code != http.StatusOK {
+				t.Fatalf("status = %d %s", rec.Code, rec.Body.String())
+			}
+			rvs, err := fx.st.Running(ctx, "ghrel")
+			must(t, err)
+			got := []string{}
+			for _, rv := range rvs {
+				got = append(got, rv.Version)
+			}
+			if !reflect.DeepEqual(got, c.want) {
+				t.Errorf("stored = %q, want %q", got, c.want)
+			}
+		})
+	}
+
+	fx := newFixture(t)
+	fx.goProducts(t)
+	wantError(t, fx.setRunning("ghrel", "v3.0.0", "v3.0.0"), http.StatusBadRequest, "from and to are the same version")
+	// A bare "v" is no row, and must not turn into an add.
+	wantError(t, fx.setRunning("ghrel", "v", "4.0.0"), http.StatusConflict, "v is not a version set by hand")
+	wantError(t, fx.setRunning("ghrel", "v2.0.0", ""), http.StatusConflict, "v2.0.0 is not a version set by hand")
+}
+
 func TestRunning_refusals(t *testing.T) {
 	fx := newFixture(t)
 	fx.ownImages(t)
@@ -143,11 +194,10 @@ func TestRunning_refusals(t *testing.T) {
 		{"same", "boot", "3.4.1", "3.4.1", http.StatusBadRequest, "from and to are the same version"},
 		{"to whitespace", "boot", "", " 3.4.2", http.StatusBadRequest, "to has surrounding whitespace"},
 		{"only whitespace", "boot", "3.4.1", " ", http.StatusBadRequest, "to has surrounding whitespace"},
-		{"from whitespace", "boot", "3.4.1\n", "", http.StatusBadRequest, "from has surrounding whitespace"},
+		{"from whitespace", "boot", "3.4.1\n", "", http.StatusConflict, "3.4.1\n is not a version set by hand"},
 		{"to too long", "boot", "", long, http.StatusBadRequest, "to is longer than 64 characters"},
-		{"from too long", "boot", long, "", http.StatusBadRequest, "from is longer than 64 characters"},
+		{"from too long", "boot", long, "", http.StatusConflict, long + " is not a version set by hand"},
 		{"to control", "boot", "", "3.4\x00.2", http.StatusBadRequest, "to contains a control character"},
-		{"from control", "boot", "3.4\x1b.2", "", http.StatusBadRequest, "from contains a control character"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			wantError(t, fx.setRunning(c.id, c.from, c.to), c.status, c.msg)

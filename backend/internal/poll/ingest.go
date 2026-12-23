@@ -311,14 +311,16 @@ func backfilled(prod store.Product, t Target, known []store.Release, r source.Re
 	return err == nil && c <= 0
 }
 
-// ingestBoot stores the component versions each running Spring Boot version carries.
-func (p *Poller) ingestBoot(ctx context.Context, ps *pass, prod store.Product, targets []Target) error {
+// ingestBoot stores the component versions each running Spring Boot version carries. failed lists the running versions
+// whose BOM could not be fetched, so their managed components cannot be judged; a version without a BOM upstream is
+// not among them: no later pass would find one either.
+func (p *Poller) ingestBoot(ctx context.Context, ps *pass, prod store.Product, targets []Target) (failed []string, err error) {
 	if len(targets) == 0 {
-		return nil
+		return nil, nil
 	}
 	stored, err := p.o.Store.ComponentVersions(ctx, prod.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	have := map[string]map[string]string{}
 	for _, cv := range stored {
@@ -332,6 +334,8 @@ func (p *Poller) ingestBoot(ctx context.Context, ps *pass, prod store.Product, t
 		if err != nil {
 			if errors.Is(err, bom.ErrNoRelease) {
 				err = fmt.Errorf("%s %s: %w", prod.ID, run, bom.ErrNoRelease)
+			} else {
+				failed = append(failed, run)
 			}
 			ps.fail(SrcBOM, err)
 			continue
@@ -341,11 +345,11 @@ func (p *Poller) ingestBoot(ctx context.Context, ps *pass, prod store.Product, t
 			continue
 		}
 		if err := p.o.Store.PutComponentVersions(ctx, prod.ID, run, m); err != nil {
-			return err
+			return nil, err
 		}
 		ps.changed = true
 	}
-	return nil
+	return failed, nil
 }
 
 // cvesByVuln groups the CVE aliases by vuln, each list sorted.

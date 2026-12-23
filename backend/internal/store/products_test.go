@@ -446,3 +446,69 @@ func TestMarkJudged(t *testing.T) {
 		t.Errorf("judged = %v, want %v", got, want)
 	}
 }
+
+// A judged mark speaks for the packages judged then: a sync that changes them clears it, for every source.
+func TestSyncWatchlist_packageChangeClearsJudged(t *testing.T) {
+	ctx := t.Context()
+	app := watch.Product{ID: "app", Name: "App", Kind: watch.KindGitHub, Repo: "acme/app", Running: []string{"1.0"}}
+	other := watch.Product{ID: "php", Name: "PHP", Kind: watch.KindPHP, Running: []string{"8.3"}}
+	for _, tc := range []struct {
+		name    string
+		change  func(p *watch.Product)
+		cleared bool
+	}{
+		{"other package", func(p *watch.Product) { p.Repo = "acme/fork" }, true},
+		{"name only", func(p *watch.Product) { p.Name = "Renamed" }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := open(t)
+			sync := func(p watch.Product) {
+				t.Helper()
+				if _, err := s.SyncWatchlist(ctx, watch.Watchlist{Products: []watch.Product{p, other}}, t0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sync(app)
+			if _, err := s.DB().ExecContext(ctx, `INSERT INTO running_version (product_id, version, source, hosts, since)
+				VALUES ('app', '1.1', 'agent', 1, 1)`); err != nil {
+				t.Fatal(err)
+			}
+			for id, vs := range map[string][]string{"app": {"1.0", "1.1"}, "php": {"8.3"}} {
+				if err := s.MarkJudged(ctx, id, vs, t0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p := app
+			tc.change(&p)
+			sync(p)
+			rv := running(t, s, "app")
+			if len(rv) != 2 {
+				t.Fatalf("running = %+v, want both versions kept", rv)
+			}
+			for k, v := range rv {
+				if (v.JudgedAt == nil) != tc.cleared {
+					t.Errorf("%s judged at %v, want cleared %v", k, v.JudgedAt, tc.cleared)
+				}
+			}
+			if running(t, s, "php")["8.3/manual"].JudgedAt == nil {
+				t.Error("the other product lost its mark")
+			}
+		})
+	}
+}
+
+func TestSyncWatchlist_takeoverClearsJudged(t *testing.T) {
+	s := open(t)
+	ctx := t.Context()
+	addImageProduct(t, s, "litellm", "ghcr.io/trick77/litellm")
+	if _, err := s.DB().ExecContext(ctx, `INSERT INTO running_version (product_id, version, source, hosts, since, judged_at)
+		VALUES ('litellm', '1.0', 'agent', 1, 1, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SyncWatchlist(ctx, load(t, hostsWatchlist), t0); err != nil {
+		t.Fatal(err)
+	}
+	if rv, ok := running(t, s, "litellm")["1.0/agent"]; !ok || rv.JudgedAt != nil {
+		t.Errorf("running = %+v, %v; want 1.0 kept, not judged", rv, ok)
+	}
+}

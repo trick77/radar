@@ -151,10 +151,30 @@ test.each<["file" | "image", boolean, number]>([
   render(
     <ReplaceRunning
       product={{ id: "x", origin }}
-      running={{ version: "1.0", manual }}
+      running={{ version: "1.0", manual, reported: !manual }}
       to="1.1"
       label="Done"
     />,
   );
   expect(screen.queryAllByRole("button")).toHaveLength(n);
+});
+
+test.each([
+  [false, "Now running 1.99.0 instead of 1.98.1?"],
+  [true, "Also running 1.99.0? A host still reports 1.98.1."],
+])("ReplaceRunning, also reported %s: %s", async (reported, question) => {
+  setRunningMock.mockResolvedValue(ok);
+  render(
+    <ReplaceRunning
+      product={{ id: "litellm", origin: "file" }}
+      running={{ version: "1.98.1", manual: true, reported }}
+      to="1.99.0"
+      label="Done"
+    />,
+  );
+  press("Done");
+  expect(screen.getByText(question)).toBeInTheDocument();
+  press("Yes");
+  await screen.findByRole("button", { name: "Done" });
+  expect(setRunningMock.mock.calls).toEqual([["litellm", "1.98.1", "1.99.0"]]);
 });

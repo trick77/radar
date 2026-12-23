@@ -3,10 +3,12 @@ package poll
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/trick77/radar/internal/source"
+	"github.com/trick77/radar/internal/source/bom"
 	"github.com/trick77/radar/internal/store"
 )
 
@@ -80,6 +82,42 @@ func TestFailedAdvisoriesAreNotJudged(t *testing.T) {
 	e.run(t, e.p.PassFast)
 	first := e.clk.Now()
 	e.wantJudged(t, "litellm", "1.82.0", first)
+}
+
+// bootErr fails the BOM fetch of single Boot versions.
+type bootErr struct {
+	*fake
+	errs map[string]error
+}
+
+func (b *bootErr) BootVersions(ctx context.Context, v string, ts []Target) (map[string]string, error) {
+	if err := b.errs[v]; err != nil {
+		return nil, err
+	}
+	return b.fake.BootVersions(ctx, v, ts)
+}
+
+// Without its BOM a Boot version's managed components were not judged; one that has no BOM upstream never will have
+// one and must not wait forever.
+func TestFailedBootBOMIsNotJudged(t *testing.T) {
+	prod := bootProduct
+	prod.Running = []string{"3.4.0", "3.4.1", "3.4.99"}
+	e := newEnv(t, prod)
+	src := &bootErr{fake: e.src, errs: map[string]error{
+		"3.4.1":  errors.New("status 502"),
+		"3.4.99": fmt.Errorf("boot 3.4.99: %w", bom.ErrNoRelease),
+	}}
+	e.p.o.Sources = src
+	e.run(t, e.p.PassFast)
+	first := e.clk.Now()
+	e.wantJudged(t, "spring", "3.4.0", first)
+	e.wantJudged(t, "spring", "3.4.1", time.Time{})
+	e.wantJudged(t, "spring", "3.4.99", first)
+
+	delete(src.errs, "3.4.1")
+	e.run(t, e.p.PassFast)
+	e.wantJudged(t, "spring", "3.4.0", first)
+	e.wantJudged(t, "spring", "3.4.1", e.clk.Now())
 }
 
 // A version added while its product is being fetched was not part of the fetch: the next fast pass judges it.

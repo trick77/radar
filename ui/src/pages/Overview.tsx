@@ -64,6 +64,12 @@ export function beingChecked(p: Pick<ProductRow, "running">): boolean {
   return p.running.some((r) => r.pending);
 }
 
+// findingsStale reports a product whose open findings can only be those of a
+// version no longer running: none of its running versions is judged yet.
+function findingsStale(p: Pick<ProductRow, "running">): boolean {
+  return p.running.every((r) => r.pending);
+}
+
 function issueText(i: ScanIssue): string {
   if (i.status === "pending") {
     return i.part === "npm" ? "npm scan pending" : "Scan pending";
@@ -154,7 +160,7 @@ export function headline(
     const title = `${inWords(n)} ${n === 1 ? "upgrade" : "upgrades"} to do ${level}`;
     // What is most urgent goes first, also when nothing can be installed.
     const stuck = o.products.filter(
-      (p) => p.level === "now" && !beingChecked(p),
+      (p) => p.level === "now" && !findingsStale(p),
     );
     if (level === "soon" && stuck.length > 0) {
       const who =
@@ -186,7 +192,7 @@ export function headline(
   );
   if (urgent.length > 0)
     return {
-      title: urgent.every(beingChecked)
+      title: urgent.every(findingsStale)
         ? "Being checked"
         : "Nothing to install yet",
       sub: openText,
@@ -384,10 +390,10 @@ function Todo({
       {due.length === 0 && (
         <div className="todo">
           <div className="todo-act todo-quiet">
-            {beingChecked(p) ? "No upgrade known yet" : "No upgrade known"}
+            {findingsStale(p) ? "No upgrade known yet" : "No upgrade known"}
           </div>
           <span className="l2">
-            {beingChecked(p)
+            {findingsStale(p)
               ? "The running version is being checked"
               : n?.fixedIn
                 ? `The advisory names ${n.fixedIn}`

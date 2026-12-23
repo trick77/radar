@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	// maxVersion is the longest running version set by hand, in characters.
+	// maxVersion is the longest running version the API takes to set, in characters.
 	maxVersion = 64
 	// runningBodyLimit bounds a running-version request body.
 	runningBodyLimit = 4 << 10
@@ -29,51 +29,68 @@ type runningRequest struct {
 	To   string `json:"to"`
 }
 
-// normalize checks both versions and brings them into the form the store holds for a product of kind; the error is
-// for the caller. Whether a version was ever released is not checked, as in the watchlist.
+// errSameVersion refuses a replacement that would change nothing.
+var errSameVersion = errors.New("from and to are the same version")
+
+// normalize checks To and brings it into the form the store holds for a product of kind; the error is for the caller.
+// Whether a version was ever released is not checked, as in the watchlist. From is not checked: it only has to name a
+// stored version, and the store holds some (from a watchlist) that To would be refused for.
 func (q *runningRequest) normalize(kind watch.Kind) error {
-	for _, f := range []struct {
-		name string
-		v    *string
-	}{{"from", &q.From}, {"to", &q.To}} {
-		if *f.v == "" {
-			continue
-		}
-		if err := checkVersion(f.name, *f.v); err != nil {
+	if q.To != "" {
+		if err := checkTo(q.To); err != nil {
 			return err
 		}
-		if kind != watch.KindGo && kind != watch.KindGitHub {
-			continue
-		}
-		// Checked again: a bare "v" must not turn into "", which would remove or add instead of replace.
-		*f.v = watch.TrimGoVersionPrefix(*f.v)
-		if *f.v == "" {
-			return fmt.Errorf("%s is not a version", f.name)
-		}
-		if err := checkVersion(f.name, *f.v); err != nil {
-			return err
+		if trimsPrefix(kind) {
+			// Checked again: a bare "v" must not turn into "", which would remove instead of replace.
+			q.To = watch.TrimGoVersionPrefix(q.To)
+			if q.To == "" {
+				return errors.New("to is not a version")
+			}
+			if err := checkTo(q.To); err != nil {
+				return err
+			}
 		}
 	}
 	switch {
 	case q.From == "" && q.To == "":
 		return errors.New("from and to are both empty")
 	case q.From == q.To:
-		return errors.New("from and to are the same version")
+		return errSameVersion
 	}
 	return nil
 }
 
-// checkVersion refuses a version no release could have; name is its field.
-func checkVersion(name, v string) error {
+// trimsPrefix reports whether the versions of a product of kind are stored without their leading "v".
+func trimsPrefix(kind watch.Kind) bool { return kind == watch.KindGo || kind == watch.KindGitHub }
+
+// checkTo refuses a version no release could have.
+func checkTo(v string) error {
 	switch {
 	case strings.TrimSpace(v) != v:
-		return fmt.Errorf("%s has surrounding whitespace", name)
+		return errors.New("to has surrounding whitespace")
 	case utf8.RuneCountInString(v) > maxVersion:
-		return fmt.Errorf("%s is longer than %d characters", name, maxVersion)
+		return fmt.Errorf("to is longer than %d characters", maxVersion)
 	case strings.ContainsFunc(v, unicode.IsControl):
-		return fmt.Errorf("%s contains a control character", name)
+		return errors.New("to contains a control character")
 	}
 	return nil
+}
+
+// applyRunning makes the change of a normalized request. From is taken as sent first, since a row stored with its "v"
+// must stay reachable, then without the prefix.
+func (a *api) applyRunning(r *http.Request, p store.Product, q runningRequest) (first bool, err error) {
+	first, err = a.d.Store.SetManualRunning(r.Context(), p.ID, q.From, q.To, a.now())
+	if !errors.Is(err, store.ErrConflict) || !trimsPrefix(watch.Kind(p.Kind)) {
+		return first, err
+	}
+	trimmed := watch.TrimGoVersionPrefix(q.From)
+	switch trimmed {
+	case "", q.From: // "" would add instead of replace
+		return first, err
+	case q.To:
+		return false, errSameVersion
+	}
+	return a.d.Store.SetManualRunning(r.Context(), p.ID, trimmed, q.To, a.now())
 }
 
 // postRunning answers POST /api/v1/products/{id}/running: adds, replaces or removes a running version set by hand and
@@ -96,8 +113,11 @@ func (a *api) postRunning(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	first, err := a.d.Store.SetManualRunning(r.Context(), p.ID, req.From, req.To, a.now())
+	first, err := a.applyRunning(r, p, req)
 	switch {
+	case errors.Is(err, errSameVersion):
+		httpx.WriteError(w, http.StatusBadRequest, err.Error())
+		return
 	case errors.Is(err, store.ErrNotFound):
 		notFound(w)
 		return

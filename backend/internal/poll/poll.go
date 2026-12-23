@@ -323,7 +323,8 @@ func (ps *pass) finish(ctx context.Context) error {
 
 // PassFast scans the own images not read yet and fetches their bundled advisories, fetches the fast advisory
 // sources and the releases of every product (and the Boot BOMs), then judges and marks the running versions it
-// ingested as judged. No other pass marks: the per-version sources are fetched only here.
+// ingested as judged, except those whose Boot BOM fetch failed. No other pass marks: the per-version sources are
+// fetched only here.
 func (p *Poller) PassFast(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -360,9 +361,13 @@ func (p *Poller) PassFast(ctx context.Context) error {
 			return err
 		}
 		if prod.Kind == string(watch.KindMavenBoot) {
-			if err := p.ingestBoot(ctx, ps, prod, targets); err != nil {
+			failed, err := p.ingestBoot(ctx, ps, prod, targets)
+			if err != nil {
 				return err
 			}
+			pending[prod.ID] = slices.DeleteFunc(pending[prod.ID], func(v string) bool {
+				return slices.Contains(failed, v)
+			})
 		}
 	}
 	if err := p.judgeAll(ctx, ps); err != nil {
