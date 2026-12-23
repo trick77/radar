@@ -83,9 +83,10 @@ func New(o Options) *Deliverer {
 
 // Run delivers what is due, once. It returns the first store error; a failed delivery is not an error.
 //
-// Source state: a pass that attempted a delivery writes SourceOK when all attempted ones succeeded, else
-// SourceFailed. A pass that attempted none writes SourceOK only when the stored state is failing and no pending
-// delivery has a failed attempt any more (the failed ones were given up), else nothing.
+// Source state: a pass with a failed attempt writes SourceFailed, one whose attempts all succeeded SourceOK, unless a
+// delivery that failed before still waits for its retry: the state stays failing then. A pass that attempted none
+// writes SourceOK only when the stored state is failing and no pending delivery has a failed attempt any more (the
+// failed ones were given up), else nothing.
 func (d *Deliverer) Run(ctx context.Context) error {
 	if d.o.URL == "" {
 		return nil
@@ -133,19 +134,15 @@ func (d *Deliverer) Run(ctx context.Context) error {
 			break // endpoint down: the rest would fail the same way and only burn attempts
 		}
 	}
-	if attempted > 0 {
-		if failed == 0 {
-			return st.SourceOK(ctx, Source, now, "")
-		}
+	if failed > 0 {
 		return st.SourceFailed(ctx, Source, now, fmt.Sprintf("%d of %d deliveries failed: %s", failed, attempted,
 			lastErr))
 	}
-	state, err := st.SourceState(ctx, Source)
-	if err != nil {
-		return err
-	}
-	if state.ErrText == "" {
-		return nil
+	if attempted == 0 {
+		state, err := st.SourceState(ctx, Source)
+		if err != nil || state.ErrText == "" {
+			return err
+		}
 	}
 	n, _, err := st.FailingHooks(ctx)
 	if err != nil || n > 0 {

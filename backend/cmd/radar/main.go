@@ -304,6 +304,9 @@ func serve(log *slog.Logger) error {
 						log.Error("llm texts", logging.Err(err))
 					}
 				}
+				if err := hooks.RunTexts(ctx); err != nil && ctx.Err() == nil {
+					log.Error("hook texts", logging.Err(err))
+				}
 			},
 		})
 	}

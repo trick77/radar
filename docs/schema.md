@@ -2,7 +2,7 @@
 
 # Database schema
 
-28 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+29 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## activity
 
@@ -213,7 +213,7 @@ Checks:
 
 Go types:
 
-- `store.HookDelivery` (internal/store): HookDelivery is a POST to the configured hook URL, queued together with the alert it goes with.
+- `store.HookDelivery` (internal/store): HookDelivery is a POST to the configured hook URL: findings, queued together with the alert they go with, or texts.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -230,6 +230,22 @@ Go types:
 Foreign keys:
 
 - `alert_id` → `alert` (`id`), on delete SET NULL
+
+## hook_text
+
+Go types:
+
+- `store.HookText` (internal/store): HookText is a vuln's plain text for the hook.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `vuln_id` | TEXT | no |  | 1 |
+| `written_at` | INTEGER | no |  |  |
+| `delivery_id` | INTEGER | no |  |  |
+
+Foreign keys:
+
+- `delivery_id` → `hook_delivery` (`id`), on delete CASCADE
 
 ## host
 
@@ -733,6 +749,11 @@ erDiagram
         INTEGER last_attempt
         INTEGER gave_up_at
     }
+    hook_text {
+        TEXT vuln_id PK
+        INTEGER written_at
+        INTEGER delivery_id FK
+    }
     host {
         INTEGER id PK
         TEXT name
@@ -928,6 +949,7 @@ erDiagram
     finding }o--|| product : "product_id"
     finding }o--|| vuln : "vuln_id"
     hook_delivery }o--o| alert : "alert_id"
+    hook_text }o--|| hook_delivery : "delivery_id"
     host_image }o--o| product : "product_id"
     host_image }o--|| host : "host_id"
     host_image_product }o--|| host_image : "host_id, socket, container"
