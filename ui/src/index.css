@@ -676,6 +676,9 @@ body {
   .pill.pill-hot {
     color: var(--color-now);
   }
+  tr.quiet .pill.pill-hot {
+    color: inherit;
+  }
   .pill.warn-t {
     color: var(--color-soon);
   }

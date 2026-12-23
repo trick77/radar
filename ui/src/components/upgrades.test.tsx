@@ -181,6 +181,8 @@ test("UpgradeCell: green only for a target without known vulnerabilities", () =>
   expect(cell({ fixKnown: 0 })).toBe("1.1");
   expect(cell({ fixKnown: 2, cleanIn: "1.2" })).toBe("1.2");
   expect(cell({ fixKnown: 2, cleanIn: "" })).toBeUndefined();
+  expect(cell({ fixKnown: 2, cleanIn: "", fixRelease: "1.2" })).toBeUndefined();
+  expect(cell({ fixKnown: null })).toBe("1.1");
 });
 
 test("nofixReason leaves versions with letters to the hub", () => {
