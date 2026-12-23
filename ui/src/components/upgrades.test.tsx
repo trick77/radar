@@ -1,6 +1,11 @@
 import { render, screen } from "@testing-library/react";
 
-import type { ExposureRow, LineRow, VersionRow } from "../api/types";
+import type {
+  ExposureRow,
+  FindingRow,
+  LineRow,
+  VersionRow,
+} from "../api/types";
 import {
   bazarrFinding,
   finding,
@@ -81,7 +86,13 @@ const line: LineRow = {
 const r = running({
   latestInLine: "8.3.37",
   latest: "8.6.0",
-  upgrade: { version: "8.3.37", closes: 1, open: 3, components: ["lib"] },
+  upgrade: {
+    version: "8.3.37",
+    level: "now",
+    closes: 1,
+    open: 3,
+    components: ["lib"],
+  },
 });
 
 const args = {
@@ -110,16 +121,16 @@ test("stepsFor: what each release leaves open", () => {
     role: "running",
     blocks: ["now", "now", "watch"],
   });
-  // B stays, N is new, A is unverified, the library's is not checked.
+  // B stays, N is new, A and X are unverified, the library's is not checked.
   expect(pick).toMatchObject({
     version: "8.3.37",
     role: "pick",
-    blocks: ["soon", "watch", "unsure", "unsure"],
+    blocks: ["soon", "watch", "unsure", "unsure", "unsure"],
     added: 1,
     libraries: 1,
   });
   expect(openText(pick)).toBe(
-    "2 open, 1 of them new, 1 unverified, 1 in libraries not checked",
+    "2 open, 1 of them new, 2 unverified, 1 in libraries not checked",
   );
   expect(latest.role).toBe("latest");
   expect(openText(latest)).toBe(
@@ -149,6 +160,37 @@ test("UpgradeSteps marks the upgrade to do, green when it closes all", () => {
     "8.3.37Nothing openThe upgrade to do, supported until 31.12.2027",
   );
   expect(screen.getByText("Nothing open")).toHaveClass("text-safe");
+});
+
+test.each<[string, Partial<FindingRow>, string]>([
+  // The advisory names a beta; the release that carries the fix is 8.3.36.
+  [
+    "the release over the advisory's version",
+    { fixedIn: "8.3.36-beta.1", fixRelease: "8.3.36" },
+    "8.3.36: first fixed",
+  ],
+  ["no known fix", { fixedIn: "" }, "no release with the fix known"],
+  // Never a downgrade, also where the hub names no reason.
+  [
+    "a version below the running one",
+    { action: "watch", fixedIn: "8.2.9" },
+    "fixed only in 8.2.9, an older line",
+  ],
+  [
+    "a watch finding fixed in a prerelease",
+    { action: "watch", fixedIn: "8.4.0-rc1", nofixReason: "prerelease" },
+    "8.4.0-rc1: no stable fix yet",
+  ],
+])("FixTrack: %s", (name, over, want) => {
+  const { container } = render(<FixTrack f={finding(over)} named={false} />);
+  expect(screen.getByRole("img")).toHaveAccessibleName(
+    `php 8.3.30, which you run, is affected; ${want}`,
+  );
+  // What the label says is on the page too.
+  expect(container).toHaveTextContent(want.replace(/^.*: /, ""));
+  expect(container.querySelectorAll(".track-fix")).toHaveLength(
+    name.startsWith("the release") ? 1 : 0,
+  );
 });
 
 test("FixTrack marks a fix ahead, never one on an older line", () => {

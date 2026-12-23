@@ -19,6 +19,7 @@ import { isNotFound, NotFound } from "../components/NotFound";
 import { ProductIcon } from "../components/ProductIcon";
 import { useNow } from "../components/RelTime";
 import { Count, supportWarning, SupportText } from "../components/Support";
+import { knownCount } from "../components/Upgrade";
 import { UpgradeSteps } from "../components/UpgradeSteps";
 import { compareVersions } from "../components/VersionBar";
 import { hostsOn, VersionsTable } from "../components/VersionsTable";
@@ -56,7 +57,13 @@ function Running({ d, r }: { d: ProductDetail; r: RunningRow }) {
       {n === 0 && r.behind && r.latest && (
         <>
           {" "}
-          <span className="ver">{r.latest}</span> is out.
+          <span className="ver">{r.latest}</span> is out
+          {r.latestCheck && r.latestCheck.affected > 0 && (
+            <span className="warn-t">
+              , with {knownCount(r.latestCheck.affected)} of its own
+            </span>
+          )}
+          .
         </>
       )}
     </p>

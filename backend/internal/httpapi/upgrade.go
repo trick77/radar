@@ -17,6 +17,8 @@ const exposureWindow = 26 * 7 * 24 * time.Hour
 type RunningUpgrade struct {
 	// Version is the product release to go to, "" when no finding of the product itself has a release to patch to.
 	Version string `json:"version"`
+	// Level is the most urgent level among the findings it is for.
+	Level string `json:"level"`
 	// Closes is how many of the Open findings Version closes.
 	Closes int `json:"closes"`
 	Open   int `json:"open"`
@@ -34,16 +36,19 @@ type ExposureRow struct {
 }
 
 // upgrade is the RunningUpgrade of version running from the product's open findings, nil when nothing can be
-// installed. The version is the highest of the releases its now and soon findings need; the watch findings choose
-// only when there is no other. A finding counts as closed when its own release is at or below that version and the
-// version's check does not list its vuln.
+// installed. The version is the highest of the releases its now and soon findings need; the watch findings, of the
+// product and its libraries, choose only when there is no other. A finding counts as closed when its own release is
+// at or below that version and the version's check does not list its vuln; without a complete check only when its
+// release is that version or on its line, as a newer line is no evidence of the fix.
 func (r *reader) upgrade(p store.Product, pf *productFacts, running string, open []store.Finding) (*RunningUpgrade, error) {
 	type target struct {
-		vuln, version string
-		urgent        bool
+		vuln string
+		// version is the product release to go to, "" for a library's finding.
+		version, component, level string
 	}
 	out := &RunningUpgrade{Components: []string{}}
 	var targets []target
+	urgent := false
 	for _, f := range open {
 		if f.ResolvedAt != nil || f.Running != running {
 			continue
@@ -52,31 +57,33 @@ func (r *reader) upgrade(p store.Product, pf *productFacts, running string, open
 		if f.FixedIn == "" || !pf.fix.Patchable(f) {
 			continue
 		}
-		if pf.self == "" || f.Component != pf.self {
-			if !slices.Contains(out.Components, f.Component) {
-				out.Components = append(out.Components, f.Component)
+		t := target{vuln: f.VulnID, component: f.Component, level: f.Level}
+		if pf.self != "" && f.Component == pf.self {
+			if t.version = productTarget(pf, f); t.version == "" {
+				continue
 			}
+		}
+		targets = append(targets, t)
+		urgent = urgent || f.Level != store.LevelWatch
+	}
+	for _, t := range targets {
+		if urgent && t.level == store.LevelWatch {
 			continue
 		}
-		// Without a stored release list only the advisory names a version.
-		v := cmp.Or(pf.fix.Release(f), f.FixedIn)
-		if f.FixKnown != nil && *f.FixKnown > 0 && f.CleanIn != "" {
-			v = f.CleanIn
+		if patch.ActionRank(t.level) > patch.ActionRank(out.Level) {
+			out.Level = t.level
 		}
-		if vercmp.Valid(pf.scheme, v) {
-			targets = append(targets, target{f.VulnID, v, f.Level != store.LevelWatch})
-		}
-	}
-	slices.Sort(out.Components)
-	urgent := slices.ContainsFunc(targets, func(t target) bool { return t.urgent })
-	for _, t := range targets {
-		if urgent && !t.urgent {
+		if t.version == "" {
+			if !slices.Contains(out.Components, t.component) {
+				out.Components = append(out.Components, t.component)
+			}
 			continue
 		}
 		if out.Version == "" || versionAbove(pf.scheme, t.version, out.Version) {
 			out.Version = t.version
 		}
 	}
+	slices.Sort(out.Components)
 	if out.Version == "" {
 		if len(out.Components) == 0 {
 			return nil, nil
@@ -88,13 +95,37 @@ func (r *reader) upgrade(p store.Product, pf *productFacts, running string, open
 		return nil, err
 	}
 	check := checks[out.Version]
+	line := lineOf(pf.scheme, out.Version)
 	for _, t := range targets {
-		if !versionAbove(pf.scheme, t.version, out.Version) && !slices.Contains(check.Affected, t.vuln) &&
-			!slices.Contains(check.Unknown, t.vuln) {
+		if t.version == "" || versionAbove(pf.scheme, t.version, out.Version) ||
+			slices.Contains(check.Affected, t.vuln) || slices.Contains(check.Unknown, t.vuln) {
+			continue
+		}
+		if check.Complete || t.version == out.Version || line != "" && lineOf(pf.scheme, t.version) == line {
 			out.Closes++
 		}
 	}
 	return out, nil
+}
+
+// productTarget is the product release that closes f, a finding of the product itself; "" when none is known.
+func productTarget(pf *productFacts, f store.Finding) string {
+	v := pf.fix.Release(f)
+	if v == "" {
+		// Without a stored release list only the advisory names a version, and it may be a pre-release or on an
+		// older line.
+		if vercmp.Prerelease(pf.scheme, f.FixedIn) || pf.fix.FixedBelow(f) {
+			return ""
+		}
+		v = f.FixedIn
+	}
+	if f.FixKnown != nil && *f.FixKnown > 0 && f.CleanIn != "" {
+		v = f.CleanIn
+	}
+	if !vercmp.Valid(pf.scheme, v) {
+		return ""
+	}
+	return v
 }
 
 // versionAbove reports whether a orders above b.
@@ -136,7 +167,8 @@ func (r *reader) exposure(all []store.Finding) (map[string][]ExposureRow, error)
 	}
 	items := map[string][]item{}
 	for _, f := range all {
-		if f.SuccessorID != 0 || f.ResolvedAt != nil && r.now.Sub(*f.ResolvedAt) > exposureWindow {
+		// A finding reopened by a rollback keeps the successor it once had: only a resolved one was handed over.
+		if f.ResolvedAt != nil && (f.SuccessorID != 0 || r.now.Sub(*f.ResolvedAt) > exposureWindow) {
 			continue
 		}
 		if _, ok := r.byID[f.ProductID]; !ok {

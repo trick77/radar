@@ -50,6 +50,13 @@ test("inRange and rangeText", () => {
   );
 });
 
+test("a Python post release sorts after its release, before the next", () => {
+  const sorted = ["1.82.3rc1", "1.82.3", "1.82.3.post1", "1.82.3.1", "1.82.4"];
+  expect(sorted.slice().reverse().sort(compareVersions)).toEqual(sorted);
+  expect(compareVersions("1.0.post1", "1.0rc1")).toBeGreaterThan(0);
+  expect(compareVersions("1.0rc1", "1.0.post1")).toBeLessThan(0);
+});
+
 test("VersionBar draws a bar per range and marks the running version", () => {
   const { container } = render(
     <VersionBar

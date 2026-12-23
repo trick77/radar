@@ -18,6 +18,7 @@ const clear = {
   level: "clear" as const,
   newest: null,
   counts: { now: 0, soon: 0, nofix: 0, watch: 0 },
+  running: [running()],
 };
 
 function state(over: Partial<ApiState<Overview>> = {}): ApiState<Overview> {
@@ -39,7 +40,9 @@ afterEach(() => {
 
 test("the headline counts upgrades and says what they close", () => {
   const up = (version: string, closes: number, open: number) =>
-    running({ upgrade: { version, closes, open, components: [] } });
+    running({
+      upgrade: { version, level: "now", closes, open, components: [] },
+    });
   expect(headline(overview(), now)).toEqual({
     title: "One upgrade to do now",
     sub: "It closes all 3 open findings. It has been open for 43 days.",
@@ -64,11 +67,32 @@ test("the headline counts upgrades and says what they close", () => {
 test.each<[string, Partial<Overview>, string]>([
   [
     "soon",
-    { products: [product({ level: "soon" })] },
+    {
+      products: [
+        product({
+          level: "soon",
+          running: [
+            running({
+              upgrade: {
+                version: "8.3.37",
+                level: "soon",
+                closes: 1,
+                open: 1,
+                components: [],
+              },
+            }),
+          ],
+        }),
+      ],
+    },
     "One upgrade to do soon",
   ],
   ["no fix", { products: [bazarr()] }, "Nothing to install yet"],
-  ["watch", { products: [product({ level: "watch" })] }, "Nothing urgent"],
+  [
+    "watch",
+    { products: [product({ level: "watch", running: [running()] })] },
+    "Nothing urgent",
+  ],
   ["empty watchlist", { products: [] }, "Nothing on the watchlist"],
   [
     "first scan",
@@ -89,7 +113,7 @@ test.each<[string, Partial<Overview>, string]>([
 
 test("closesText", () => {
   const t = (closes: number, open: number) =>
-    closesText({ version: "2", closes, open, components: [] });
+    closesText({ version: "2", level: "now", closes, open, components: [] });
   expect(t(0, 2)).toBe("Closes none of 2 for certain");
   expect(t(1, 3)).toBe("Closes 1 of 3 findings");
   expect(t(1, 1)).toBe("Closes the finding");
@@ -133,12 +157,19 @@ test("a lane names each version, its libraries and what to beware of", () => {
         eol: "2026-05-31T12:00:00Z",
         latestInLine: "3.4.13",
         latestInLineCheck: { affected: 2, unknown: 0, complete: true },
-        upgrade: { version: "3.4.13", closes: 1, open: 2, components: ["a"] },
+        upgrade: {
+          version: "3.4.13",
+          level: "now",
+          closes: 1,
+          open: 2,
+          components: ["a"],
+        },
       }),
       running({
         version: "3.5.0",
         upgrade: {
           version: "",
+          level: "now",
           closes: 0,
           open: 4,
           components: ["a", "b", "c", "d", "e"],
@@ -157,6 +188,41 @@ test("a lane names each version, its libraries and what to beware of", () => {
   expect(
     within(php).getByText("Line 3.4 lost support on 31.05.2026"),
   ).toHaveClass("warn-t");
+});
+
+test("a less urgent version does not count as an upgrade to do now", () => {
+  const p = product({
+    running: [
+      ...product().running,
+      running({
+        version: "8.4.1",
+        upgrade: {
+          version: "8.4.3",
+          level: "watch",
+          closes: 1,
+          open: 1,
+          components: [],
+        },
+      }),
+    ],
+  });
+  const o = overview({ products: [p] });
+  expect(headline(o, now).title).toBe("One upgrade to do now");
+  render(<OverviewPage state={state({ data: o })} />);
+  const php = lane("PHP");
+  expect(within(php).getAllByText(/^Upgrade to/)).toHaveLength(1);
+  expect(php).toHaveTextContent("Less urgent: 8.4.1 to 8.4.3");
+});
+
+test("an urgent finding without a known fix claims no upgrade", () => {
+  const p = product({ running: [running()] });
+  p.newest = { ...p.newest!, fixedIn: "" };
+  const o = overview({ products: [p] });
+  expect(headline(o, now).title).toBe("Nothing to install yet");
+  render(<OverviewPage state={state({ data: o })} />);
+  expect(lane("PHP")).toHaveTextContent(
+    "No upgrade knownNo release with the fix known",
+  );
 });
 
 test("a fix only in a prerelease is no upgrade", () => {
@@ -189,7 +255,13 @@ test("groups go by urgency; products with nothing open fold into a line", () => 
       ...clear,
       latestCheck: { affected: 2, unknown: 0, complete: true },
     }),
-    ownImage({ id: "part", name: "part", ...clear, scan: scanNpmError }),
+    ownImage({
+      id: "part",
+      name: "part",
+      ...clear,
+      running: current,
+      scan: scanNpmError,
+    }),
   ];
   render(<OverviewPage state={state({ data: overview({ products }) })} />);
   expect(

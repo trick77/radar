@@ -26,12 +26,13 @@ export function compareVersions(a: string, b: string): number {
     const q = y[i];
     if (p === q) continue;
     // A missing part: a pre-release tag ("rc") sorts before the release, a
-    // further number after it.
-    if (p === undefined) return typeof q === "string" ? 1 : -1;
-    if (q === undefined) return typeof p === "string" ? -1 : 1;
+    // further number and Python's "post" after it.
+    if (p === undefined) return typeof q === "string" && q !== "post" ? 1 : -1;
+    if (q === undefined) return typeof p === "string" && p !== "post" ? -1 : 1;
     if (typeof p === "number" && typeof q === "number") return p - q;
     if (typeof p === "number") return 1;
     if (typeof q === "number") return -1;
+    if (p === "post" || q === "post") return p === "post" ? 1 : -1;
     return p < q ? -1 : 1;
   }
   return 0;

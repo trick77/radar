@@ -113,7 +113,6 @@ export function headline(
   o: OverviewData,
   now: number,
 ): { title: string; sub: string } {
-  const at = (lv: Action) => o.products.filter((p) => p.level === lv);
   const total = actions.reduce((n, lv) => n + o.counts[lv], 0);
   const open = Object.values(o.exposure)
     .flat()
@@ -128,16 +127,18 @@ export function headline(
         : ` The longest has been open for ${span(open[0], now)}.`;
   const openText = `${total} ${total === 1 ? "finding is" : "findings are"} open.${longest}`;
 
-  const level = (["now", "soon"] as const).find((lv) => at(lv).length > 0);
+  // Two running versions of a product are two upgrades.
+  const upgrades = o.products
+    .flatMap((p) => p.running.map((r) => r.upgrade))
+    .filter((u) => u !== null);
+  const level = (["now", "soon"] as const).find((lv) =>
+    upgrades.some((u) => u.level === lv),
+  );
   if (level) {
-    const due = at(level);
-    const upsOf = (p: ProductRow) =>
-      p.running.map((r) => r.upgrade).filter((u) => u !== null);
-    // Two running versions of a product are two upgrades.
-    const n = due.reduce((sum, p) => sum + Math.max(1, upsOf(p).length), 0);
+    const ups = upgrades.filter((u) => u.level === level);
+    const n = ups.length;
     const title = `${inWords(n)} ${n === 1 ? "upgrade" : "upgrades"} to do ${level}`;
-    const ups = due.flatMap(upsOf);
-    const closes = ups.reduce((n, u) => n + u.closes, 0);
+    const closes = ups.reduce((sum, u) => sum + u.closes, 0);
     // A library's fix is no product release: how many findings the upgrade
     // that brings it closes is not known, so no number is claimed.
     if (closes === 0 || ups.some((u) => u.version === ""))
@@ -151,7 +152,9 @@ export function headline(
     const who = n === 1 ? "It closes" : "Together they close";
     return { title, sub: `${who} ${of}.${longest}` };
   }
-  if (at("nofix").length > 0)
+  // A now or soon product without an upgrade: a library whose advisory names
+  // no fixed version.
+  if (o.products.some((p) => ["now", "soon", "nofix"].includes(p.level)))
     return { title: "Nothing to install yet", sub: openText };
   if (o.products.length === 0)
     return {
@@ -292,18 +295,39 @@ function Todo({ p, level }: { p: ProductRow; level: Action }) {
       </div>
     );
   }
-  if (ups.length === 0) {
-    return (
-      <div className="todo">
-        <div className="todo-act">
-          Fixed in <span className="ver">{n?.fixedIn}</span>
+  const due = ups.filter(({ u }) => u.level === level);
+  return (
+    <>
+      {due.length === 0 && (
+        <div className="todo">
+          <div className="todo-act todo-quiet">No upgrade known</div>
+          <span className="l2">
+            {n?.fixedIn
+              ? `The advisory names ${n.fixedIn}`
+              : "No release with the fix known"}
+          </span>
         </div>
-      </div>
-    );
-  }
-  return ups.map(({ r, u }) => (
-    <UpgradeTodo key={r.version} p={p} r={r} u={u} />
-  ));
+      )}
+      {due.map(({ r, u }) => (
+        <UpgradeTodo key={r.version} p={p} r={r} u={u} />
+      ))}
+      {ups
+        .filter(({ u }) => u.level !== level)
+        .map(({ r, u }) => (
+          <span key={r.version} className="l2">
+            Less urgent: <span className="ver">{r.version}</span>
+            {u.version ? (
+              <>
+                {" "}
+                to <span className="ver">{u.version}</span>
+              </>
+            ) : (
+              `, update ${names(u.components)}`
+            )}
+          </span>
+        ))}
+    </>
+  );
 }
 
 function Lane({

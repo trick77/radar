@@ -42,7 +42,7 @@ func TestOverview(t *testing.T) {
 		LatestInLine: "3.4.2", Latest: "3.5.0", Behind: true,
 		LatestInLineCheck: &TargetCheck{Affected: 1, Unknown: 1, Complete: true},
 		LatestCheck:       &TargetCheck{Complete: true},
-		Upgrade:           &RunningUpgrade{Open: 1, Components: []string{"spring-framework"}}}
+		Upgrade:           &RunningUpgrade{Level: "soon", Open: 1, Components: []string{"spring-framework"}}}
 	if ex := ov.Exposure["php"]; len(ex) != 1 || ex[0].To == nil || len(ov.Exposure["litellm"]) != 2 {
 		t.Errorf("exposure = %+v", ov.Exposure)
 	}
