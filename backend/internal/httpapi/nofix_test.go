@@ -82,10 +82,18 @@ func TestNoFix_reason(t *testing.T) {
 	if got := fx.f1row(t).NoFixReason; got != "prerelease" {
 		t.Errorf("reason with a pre-release above the fix = %q", got)
 	}
+	// A watch finding keeps its action and says so too.
+	w := fx.f1
+	w.Level = store.LevelWatch
+	_, _, err := fx.st.SaveFinding(ctx, &w)
+	must(t, err)
+	if r := fx.f1row(t); r.Action != store.LevelWatch || r.NoFixReason != "prerelease" {
+		t.Errorf("watch = %q %q", r.Action, r.NoFixReason)
+	}
 	// Fixed on an older line only; a newer stable release is no evidence of the fix.
 	f := fx.f1
 	f.FixedIn = "1.97.3"
-	_, _, err := fx.st.SaveFinding(ctx, &f)
+	_, _, err = fx.st.SaveFinding(ctx, &f)
 	must(t, err)
 	put(source.Release{Version: "1.98.5"})
 	if r := fx.f1row(t); r.Action != "nofix" || r.NoFixReason != "older-line" {
@@ -106,7 +114,8 @@ func TestNoFix_noImage(t *testing.T) {
 	}
 	_, err = fx.st.PutReleases(ctx, "litellm", "litellm", []source.Release{{Version: "1.99.1"}}, now)
 	must(t, err)
-	if r := fx.f1row(t); r.Action != store.LevelNow {
-		t.Errorf("f1 with the image out = action %q", r.Action)
+	// FixedIn is 1.99.0, which never shipped: the release to install is 1.99.1.
+	if r := fx.f1row(t); r.Action != store.LevelNow || r.FixRelease != "1.99.1" {
+		t.Errorf("f1 with the image out = action %q release %q", r.Action, r.FixRelease)
 	}
 }

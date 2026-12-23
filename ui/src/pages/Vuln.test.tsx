@@ -133,7 +133,12 @@ test("fixFor names one upgrade only when all open findings agree", () => {
 
 test("waitingFix needs every finding behind the fix to wait", () => {
   const nofix = bazarrFinding();
-  const stable = bazarrFinding({ id: 9, productId: "x", action: "now" });
+  const stable = bazarrFinding({
+    id: 9,
+    productId: "x",
+    action: "now",
+    nofixReason: undefined,
+  });
   const older = bazarrFinding({
     id: 10,
     productId: "y",

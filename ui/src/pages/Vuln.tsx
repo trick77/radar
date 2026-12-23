@@ -27,6 +27,8 @@ import {
   noFixWords,
   type Upgrade,
   UpgradeCell,
+  isWaiting,
+  nofixReason,
   upgradeFor,
 } from "../components/Upgrade";
 import {
@@ -95,7 +97,15 @@ export function upgradeOf(findings: FindingRow[], fix: Fix): Upgrade {
   );
   const known = Math.max(0, ...rows.map((f) => f.fixKnown ?? 0));
   const cleans = [...new Set(rows.map((f) => f.cleanIn))];
-  return upgradeFor(fix.version, cleans.length === 1 ? cleans[0] : "", known);
+  const releases = [...new Set(rows.map((f) => f.fixRelease ?? ""))];
+  // Versions on different lines each have a release of their own.
+  if (releases.length > 1) return { target: "", note: "" };
+  return upgradeFor(
+    fix.version,
+    cleans.length === 1 ? cleans[0] : "",
+    known,
+    releases[0],
+  );
 }
 
 // waitingFix is a finding behind the fix agreed on when that fix is no
@@ -112,12 +122,11 @@ export function waitingFix(
   const rows = (open.length > 0 ? open : findings).filter(
     (f) => f.fixedIn === fix.version,
   );
-  if (rows.length === 0 || rows.some((f) => findingAction(f) !== "nofix"))
-    return null;
-  const reasons = new Set(rows.map((f) => f.nofixReason ?? "unknown"));
+  if (rows.length === 0 || !rows.every(isWaiting)) return null;
+  const reasons = new Set(rows.map((f) => nofixReason(f) ?? "unknown"));
   return {
     ...rows[0],
-    nofixReason: reasons.size === 1 ? rows[0].nofixReason : "unknown",
+    nofixReason: reasons.size === 1 ? nofixReason(rows[0]) : "unknown",
   };
 }
 
@@ -226,7 +235,8 @@ export function verdictTitle(v: VulnDetail): string {
     const parts = [...new Set(open.map(partOf))];
     if (fix.version && !waiting && parts.length === 1) {
       const { target } = upgradeOf(v.findings, fix);
-      return `${levelLabel[v.level]}: upgrade ${parts[0]} to ${target}`;
+      if (target)
+        return `${levelLabel[v.level]}: upgrade ${parts[0]} to ${target}`;
     }
   }
   return verdictText(v.level, v.triggers, open.length);
@@ -269,7 +279,9 @@ function Verdict({ v }: { v: VulnDetail }) {
               </Fragment>
             ))}
             , open for {span(oldest.firstSeen, now)}.
-            {fix.perVersion > 0 && " The versions need different upgrades."}
+            {fix.perVersion > 0 &&
+              !open.every(isWaiting) &&
+              " The versions need different upgrades."}
           </p>
           {up.note && !waiting && (
             <p className="verdict-sub warn-t">

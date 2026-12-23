@@ -223,6 +223,22 @@ test("the first scan running is no all-clear", async () => {
   expect(screen.queryByText("Nothing open against your versions.")).toBeNull();
 });
 
+test("a newer release with known vulnerabilities is no plain hint", async () => {
+  const p = product({
+    running: [
+      running({ latestCheck: { affected: 3, unknown: 0, complete: true } }),
+    ],
+  });
+  getProductMock.mockResolvedValue(detail({ product: p, findings: [] }));
+  render(<ProductPage id="php" />);
+  expect(
+    await screen.findByText(", with 3 known vulnerabilities of its own"),
+  ).toHaveClass("warn-t");
+  expect(document.querySelector(".lead")).toHaveTextContent(
+    "nothing open. 8.6.0 is out, with 3 known vulnerabilities of its own.",
+  );
+});
+
 test("an unknown product shows Not found", async () => {
   getProductMock.mockRejectedValue(
     Object.assign(new Error("not found"), { status: 404 }),

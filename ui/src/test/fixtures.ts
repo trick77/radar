@@ -46,7 +46,13 @@ export function product(over: Partial<ProductRow> = {}): ProductRow {
     note: "runtime",
     running: [
       running({
-        upgrade: { version: "8.3.37", closes: 3, open: 3, components: [] },
+        upgrade: {
+          version: "8.3.37",
+          level: "now",
+          closes: 3,
+          open: 3,
+          components: [],
+        },
       }),
     ],
     latest: "8.6.0",

@@ -56,8 +56,11 @@ export type FindingRow = {
   // level is the stored level; action is what to do about it now.
   level: Level;
   action?: Action;
-  // nofixReason says why a nofix finding has nothing to patch to; set only
-  // when action is nofix.
+  // fixRelease is the lowest stable product release that carries the fix, unset
+  // when not known; fixedIn is the advisory's version and may never have shipped.
+  fixRelease?: string;
+  // nofixReason says why there is nothing to patch to: set for every nofix
+  // finding and for a watch finding without a stable fix.
   nofixReason?: NofixReason;
   // nofixRelease is the released version that carries the fix but has no
   // image yet; set only with nofixReason "noimage".
@@ -95,6 +98,8 @@ export type RunningRow = {
 // components are the libraries with a fixed version of their own.
 export type RunningUpgrade = {
   version: string;
+  // level is the most urgent level among the findings it is for.
+  level: Level;
   closes: number;
   open: number;
   components: string[];

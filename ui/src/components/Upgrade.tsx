@@ -7,6 +7,7 @@ import type {
 } from "../api/types";
 import { sep } from "../router";
 import { findingAction } from "./LevelBadge";
+import { compareVersions } from "./VersionBar";
 
 // knownCount says "1 known vulnerability" or "3 known vulnerabilities".
 export function knownCount(n: number): string {
@@ -42,24 +43,42 @@ export function knownText(
   };
 }
 
+// nofixReason is why a finding has no stable release to patch to: the hub's
+// word, else "older-line" when the only version named is no upgrade (the hub
+// cannot tell for a library or before it knows the releases).
+export function nofixReason(f: FindingRow): NofixReason | undefined {
+  if (f.nofixReason || f.fixRelease || !f.fixedIn) return f.nofixReason;
+  return compareVersions(f.fixedIn, f.version) <= 0 ? "older-line" : undefined;
+}
+
+// isWaiting reports a finding without a stable release to patch to; a watch
+// finding keeps its action then, but has a reason too.
+export function isWaiting(f: FindingRow): boolean {
+  return findingAction(f) === "nofix" || nofixReason(f) !== undefined;
+}
+
 // Upgrade is the version to name for a fix and, when the fixed release has
 // known vulnerabilities of its own, why that is worth knowing.
 export type Upgrade = { target: string; note: string };
 
 // upgradeFor picks the upgrade: the clean release when the fixed one has known
-// vulnerabilities and a different one has none, else the fixed release.
+// vulnerabilities and a different one has none, else the release that carries
+// the fix (fixedIn may be a prerelease or never have shipped), else fixedIn.
 export function upgradeFor(
   fixedIn: string,
   cleanIn: string,
   fixKnown: number | null,
+  release = "",
 ): Upgrade {
   const n = fixKnown ?? 0;
-  if (!fixedIn || n <= 0) return { target: fixedIn, note: "" };
+  if (!fixedIn || n <= 0) return { target: release || fixedIn, note: "" };
   if (cleanIn && cleanIn !== fixedIn)
     return {
       target: cleanIn,
       note: `${fixedIn} fixes this but has ${knownCount(n)}`,
     };
+  // The count is about fixedIn: it says nothing about another release.
+  if (release && release !== fixedIn) return { target: release, note: "" };
   return {
     target: fixedIn,
     note: `has ${n} other known ${n === 1 ? "vulnerability" : "vulnerabilities"}`,
@@ -100,12 +119,12 @@ export function noFixWords(
 // upgrade target (a prerelease, an older line, a release without an image) is
 // named, small, after the note.
 export function UpgradeCell({ f }: { f: FindingRow }) {
-  if (findingAction(f) === "nofix") {
+  if (isWaiting(f)) {
     const named = (f.nofixReason === "noimage" && f.nofixRelease) || f.fixedIn;
     return (
       <>
         <span className="font-sans text-muted">
-          {noFixWords(f.nofixReason, f.fixedIn, f.nofixRelease).text}
+          {noFixWords(nofixReason(f), f.fixedIn, f.nofixRelease).text}
         </span>
         {named && (
           <span className="text-faint text-[0.85em]">
@@ -118,7 +137,7 @@ export function UpgradeCell({ f }: { f: FindingRow }) {
   }
   if (!f.fixedIn)
     return <span className="font-sans text-muted">no fix yet</span>;
-  const u = upgradeFor(f.fixedIn, f.cleanIn, f.fixKnown);
+  const u = upgradeFor(f.fixedIn, f.cleanIn, f.fixKnown, f.fixRelease);
   return (
     <>
       {u.target}

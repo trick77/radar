@@ -1234,6 +1234,10 @@ body {
   .track-mark .ver {
     font-size: 16px;
   }
+  /* The marks are placed absolutely: room for a version and a note that wrap. */
+  .track-marks {
+    height: 92px;
+  }
   .step {
     flex-basis: 130px;
     padding: 14px;

@@ -83,8 +83,7 @@ export function stepsFor({
           ? "soon"
           : "watch";
       });
-      const unsure =
-        row.unknown.filter((id) => byId.has(id)).length + libraries;
+      const unsure = row.unknown.length + libraries;
       return {
         ...step,
         blocks: sortBlocks([

@@ -92,8 +92,11 @@ type FindingRow struct {
 	Level     string `json:"level"`
 	// Action is Level, except "nofix" for a now or soon finding without a stable release to patch to.
 	Action string `json:"action"`
-	// NoFixReason says why an Action "nofix" has no stable fix: "prerelease", "older-line", "noimage" or "unknown";
-	// left out for any other action.
+	// FixRelease is the lowest stable product release that carries the fix, left out when it is not known: FixedIn
+	// is the advisory's version, which may be a pre-release or never have shipped.
+	FixRelease string `json:"fixRelease,omitempty"`
+	// NoFixReason says why there is no stable fix: "prerelease", "older-line", "noimage" or "unknown". Set for every
+	// Action "nofix" and for a watch finding without one; left out when there is a fix to install.
 	NoFixReason string `json:"nofixReason,omitempty"`
 	// NoFixRelease is the release carrying the fix whose image is not out yet; set with NoFixReason "noimage" only.
 	NoFixRelease string   `json:"nofixRelease,omitempty"`
@@ -764,15 +767,19 @@ func (r *reader) action(f store.Finding) (string, error) {
 	return patch.Action(f.Level, pf.fix.Patchable(f)), nil
 }
 
-// noFix is why f, with that action, has no stable fix, and the release still without an image; both "" unless the
-// action is nofix.
-func (r *reader) noFix(f store.Finding, action string) (reason, release string, err error) {
-	if action != patch.ActionNoFix {
+// noFix is why f has no stable fix, and the release still without an image; both "" when it can be patched or its
+// product is gone.
+func (r *reader) noFix(f store.Finding) (reason, release string, err error) {
+	p, ok := r.byID[f.ProductID]
+	if !ok {
 		return "", "", nil
 	}
-	pf, err := r.productFacts(r.byID[f.ProductID]) // known product: only those can be nofix
+	pf, err := r.productFacts(p)
 	if err != nil {
 		return "", "", err
+	}
+	if pf.fix.Patchable(f) {
+		return "", "", nil
 	}
 	if reason = pf.fix.Reason(f); reason == patch.ReasonNoImage {
 		release = pf.fix.NoImageRelease(f)
@@ -790,9 +797,17 @@ func (r *reader) findingRow(f store.Finding) (FindingRow, error) {
 	if err != nil {
 		return FindingRow{}, err
 	}
-	reason, noFixRelease, err := r.noFix(f, action)
+	reason, noFixRelease, err := r.noFix(f)
 	if err != nil {
 		return FindingRow{}, err
+	}
+	fixRelease := ""
+	if p, ok := r.byID[f.ProductID]; ok {
+		pf, err := r.productFacts(p)
+		if err != nil {
+			return FindingRow{}, err
+		}
+		fixRelease = pf.fix.Release(f)
 	}
 	pkg, _, err := r.firstPackage(f.ProductID, f.Component)
 	if err != nil {
@@ -804,7 +819,9 @@ func (r *reader) findingRow(f store.Finding) (FindingRow, error) {
 		ProductName: r.byID[f.ProductID].Name, Component: f.Component, Ecosystem: pkg.Ecosystem, Package: pkg.Name,
 		Version: f.Version, Running: f.Running,
 		Verdict: f.Verdict, FixedIn: f.FixedIn, CleanIn: f.CleanIn, FixKnown: f.FixKnown, Level: f.Level,
-		Action: action, NoFixReason: reason, NoFixRelease: noFixRelease, Triggers: list(f.Triggers), Signals: vi.signals, Needs: vi.needs, FirstSeen: ts(f.FirstSeen), ResolvedAt: tsPtr(f.ResolvedAt), Muted: muted,
+		Action: action, FixRelease: fixRelease, NoFixReason: reason, NoFixRelease: noFixRelease,
+		Triggers: list(f.Triggers), Signals: vi.signals, Needs: vi.needs, FirstSeen: ts(f.FirstSeen),
+		ResolvedAt: tsPtr(f.ResolvedAt), Muted: muted,
 	}, nil
 }
 
@@ -1040,7 +1057,7 @@ func (r *reader) productRow(p store.Product, open []store.Finding) (ProductRow, 
 		if err != nil {
 			return ProductRow{}, err
 		}
-		reason, release, err := r.noFix(*top, topAction)
+		reason, release, err := r.noFix(*top)
 		if err != nil {
 			return ProductRow{}, err
 		}

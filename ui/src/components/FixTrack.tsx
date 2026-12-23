@@ -2,28 +2,31 @@
 // the white dot is what runs, the green line the release to go to. The marks
 // sit at fixed places: only their order means something.
 import type { FindingRow } from "../api/types";
-import { findingAction } from "./LevelBadge";
-import { noFixWords, upgradeFor } from "./Upgrade";
+import { isWaiting, nofixReason, noFixWords, upgradeFor } from "./Upgrade";
 
 const youAt = 22;
 const fixAt = 74;
 
 export function FixTrack({ f, named }: { f: FindingRow; named: boolean }) {
-  const waiting = findingAction(f) === "nofix";
+  const waiting = isWaiting(f);
+  const reason = nofixReason(f);
   // A fix on an older line, or none at all, is no mark ahead of the version.
-  const ahead =
-    f.fixedIn !== "" && !(waiting && f.nofixReason === "older-line");
+  const ahead = f.fixedIn !== "" && reason !== "older-line";
+  const words = noFixWords(reason, f.fixedIn, f.nofixRelease);
+  const up = upgradeFor(f.fixedIn, f.cleanIn, f.fixKnown, f.fixRelease);
   const target = waiting
-    ? (f.nofixReason === "noimage" && f.nofixRelease) || f.fixedIn
-    : upgradeFor(f.fixedIn, f.cleanIn, f.fixKnown).target;
-  const words = noFixWords(f.nofixReason, f.fixedIn, f.nofixRelease);
+    ? (reason === "noimage" && f.nofixRelease) || f.fixedIn
+    : up.target;
   let fixText = "first fixed";
   if (waiting) fixText = words.text;
-  else if (target !== f.fixedIn) fixText = "fixed, nothing else known";
+  else if (up.note && target !== f.fixedIn)
+    fixText = "fixed, nothing else known";
   const hit = f.verdict === "affected" ? "affected" : "possibly affected";
   const label = `${f.component} ${f.version}, which you run, is ${hit}; ${
     ahead ? `${target}: ${fixText}` : words.sub
   }`;
+  let mark = "mark-fix";
+  if (waiting || !ahead) mark = "mark-pre";
   return (
     <div className="track">
       {named && (
@@ -53,15 +56,10 @@ export function FixTrack({ f, named }: { f: FindingRow; named: boolean }) {
             <span className="ver">{f.version}</span>
             <span className="l2">you run this</span>
           </div>
-          {ahead && (
-            <div
-              className={`track-mark ${waiting ? "mark-pre" : "mark-fix"}`}
-              style={{ left: `${fixAt}%` }}
-            >
-              <span className="ver">{target}</span>
-              <span className="l2">{fixText}</span>
-            </div>
-          )}
+          <div className={`track-mark ${mark}`} style={{ left: `${fixAt}%` }}>
+            {ahead && <span className="ver">{target}</span>}
+            <span className="l2">{ahead ? fixText : words.sub}</span>
+          </div>
         </div>
       </div>
     </div>
