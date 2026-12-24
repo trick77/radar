@@ -26,6 +26,13 @@ func (fx *fixture) addEntry(t *testing.T, value, label string) EntryRow {
 	return e
 }
 
+// leadsTo makes e lead to addrs at at.
+func (fx *fixture) leadsTo(t *testing.T, e EntryRow, at time.Time, addrs ...string) {
+	t.Helper()
+	_, err := fx.st.SetNetEntryAddresses(ctx, e.ID, e.Value, addrs, at)
+	must(t, err)
+}
+
 // listed puts subject on feeds at at and returns its open listing.
 func (fx *fixture) listed(t *testing.T, subject string, at time.Time, feeds ...string) store.NetListing {
 	t.Helper()
@@ -196,9 +203,11 @@ func TestNetworkList(t *testing.T) {
 	subnet := fx.addEntry(t, "203.0.113.0/24", "Office")
 	domain := fx.addEntry(t, "www.example.org", "")
 	other := fx.addEntry(t, "2001:db8::1", "")
-	must(t, fx.st.SetNetEntryAddresses(ctx, domain.ID, []string{"198.51.100.1"}, now.Add(-2*time.Hour)))
-	must(t, fx.st.SetNetEntryAddresses(ctx, domain.ID, []string{"203.0.113.10"}, now.Add(-time.Hour)))
-	must(t, fx.st.SetNetEntryError(ctx, domain.ID, "no such host", now))
+	earlier := now.Add(-time.Hour - store.NetAddressGrace)
+	fx.leadsTo(t, domain, earlier, "198.51.100.1")
+	fx.leadsTo(t, domain, now.Add(-time.Hour), "203.0.113.10")
+	must(t, fx.st.SetNetEntryError(ctx, domain.ID, domain.Value, "no such host"))
+	must(t, fx.st.SetNetEntriesChecked(ctx, []int64{domain.ID}, now))
 	must(t, fx.st.SetNetAddressDrop(ctx, "203.0.113.10", "SBL1"))
 	must(t, fx.st.PutNetNetworks(ctx, []store.NetNetwork{
 		{Prefix: "203.0.112.0/22", ASN: 64500, ASName: "EXAMPLE", Listed: 7, Own: 1, DropID: "SBL2"},
@@ -220,9 +229,11 @@ func TestNetworkList(t *testing.T) {
 	checked := ts(now)
 	wantEqual(t, "domain entry", got.Entries[1], EntryRow{ID: domain.ID, Kind: "domain", Value: "www.example.org",
 		Addresses: []EntryAddress{{Address: "203.0.113.10", Since: ts(now.Add(-time.Hour)), Drop: "SBL1"}},
-		Earlier: []EarlierAddress{{Address: "198.51.100.1", From: ts(now.Add(-2 * time.Hour)),
-			Until: ts(now.Add(-time.Hour))}},
-		Error: "no such host", LastChecked: &checked, Listings: []ListingRow{row}})
+		Earlier:   []EarlierAddress{{Address: "198.51.100.1", From: ts(earlier), Until: ts(earlier)}},
+		Error:     "no such host", LastChecked: &checked, Listings: []ListingRow{row}})
+	if c := got.Entries[0].LastChecked; c != nil {
+		t.Errorf("subnet checked %q, want nil: saving it is no check", *c)
+	}
 	wantEqual(t, "subnet listings", subjects(got.Entries[0].Listings), []string{"203.0.113.10", "203.0.113.128/25"})
 	wantEqual(t, "other listings", got.Entries[2].Listings, []ListingRow{})
 	if got.Entries[2].ID != other.ID {
@@ -357,7 +368,7 @@ func TestNetworkOverview(t *testing.T) {
 	fx := newFixture(t)
 	fx.addEntry(t, "203.0.113.10", "")
 	domain := fx.addEntry(t, "www.example.org", "")
-	must(t, fx.st.SetNetEntryAddresses(ctx, domain.ID, []string{"203.0.113.10", "203.0.113.11"}, now))
+	fx.leadsTo(t, domain, now, "203.0.113.10", "203.0.113.11")
 	fx.listed(t, "203.0.113.10", now, ipfeed.CINS, ipfeed.IPsum)
 	done := fx.listed(t, "203.0.113.11", now, ipfeed.CINS)
 	must(t, fx.st.ResolveNetListing(ctx, done.ID, now))
@@ -446,6 +457,30 @@ func TestNetworkMute(t *testing.T) {
 	activity("unmuted", "203.0.113.10 unmuted")
 	if _, ok, err := fx.st.NetMute(ctx, "203.0.113.10"); err != nil || ok {
 		t.Errorf("mute still stored: %v", err)
+	}
+}
+
+// Muted once every feed let go of it: the mute knows the feeds of that episode.
+func TestNetworkMute_delisted(t *testing.T) {
+	fx := newFixture(t)
+	fx.addEntry(t, "203.0.113.10", "")
+	l := fx.listed(t, "203.0.113.10", now, ipfeed.CINS, ipfeed.IPsum)
+	for _, f := range []string{ipfeed.CINS, ipfeed.IPsum} {
+		_, err := fx.st.DropNetListingFeed(ctx, l.ID, f, now)
+		must(t, err)
+	}
+	path := "/api/v1/mute/" + alert.ListingToken(secret, l.ID)
+	if rec := fx.do(http.MethodPost, path, map[string]string{"action": "mute"}); rec.Code != http.StatusOK {
+		t.Fatalf("mute = %d %s", rec.Code, rec.Body.String())
+	}
+	m, _, err := fx.st.NetMute(ctx, "203.0.113.10")
+	must(t, err)
+	wantEqual(t, "muted feeds", m.Feeds, []string{ipfeed.CINS, ipfeed.IPsum})
+	fx.listed(t, "203.0.113.10", now.Add(time.Hour), ipfeed.IPsum)
+	var st MuteState
+	fx.getJSON(t, path, &st)
+	if !st.Muted {
+		t.Errorf("relisted by one of its feeds = %+v, want muted", st)
 	}
 }
 

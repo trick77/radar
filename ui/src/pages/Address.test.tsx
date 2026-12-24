@@ -32,7 +32,7 @@ function listing(over: Partial<ListingRow> = {}): ListingRow {
         detail: "",
         firstSeen: hoursAgo(80),
         lastSeen: hoursAgo(30),
-        goneAt: hoursAgo(5),
+        goneAt: hoursAgo(5.5),
       },
     ],
     firstSeen: hoursAgo(80),
@@ -46,7 +46,12 @@ function listing(over: Partial<ListingRow> = {}): ListingRow {
 }
 
 function detail(over: Partial<AddressDetail> = {}): AddressDetail {
-  const base = { earlier: [], error: "", lastChecked: null, listings: [] };
+  const base = {
+    earlier: [],
+    error: "",
+    lastChecked: hoursAgo(1),
+    listings: [],
+  };
   return {
     subject,
     names: ["mail.example.net", "office"],
@@ -135,7 +140,7 @@ test("a listed address: feeds, mute link, network, entries, history", async () =
     "203.0.112.0/22, AS64500 Example Hosting",
   );
   expect(
-    screen.getByText("31 of the listed addresses in this network, 1 yours"),
+    screen.getByText("31 listed addresses in this network, 1 yours"),
   ).toBeInTheDocument();
   expect(screen.getByText("on Spamhaus DROP (SBL123)")).toBeInTheDocument();
 
@@ -166,6 +171,68 @@ test("a clean address in no known network", async () => {
   expect(screen.getByText("No events yet.")).toBeInTheDocument();
   expect(screen.queryByText("Act now")).toBeNull();
   expect(screen.queryByRole("link", { name: "Mute" })).toBeNull();
+});
+
+test("an address no feed was read for is not clean", async () => {
+  const d = detail();
+  d.entries = d.entries.map((e) => ({ ...e, lastChecked: null }));
+  getAddressMock.mockResolvedValue(d);
+  render(<AddressPage subject={subject} />);
+  expect(await screen.findByText("Not checked yet")).toHaveClass("text-muted");
+  expect(screen.queryByText("Clean")).toBeNull();
+  expect(screen.queryByText("Not on any feed.")).toBeNull();
+});
+
+test("a watched subnet shows what is listed inside it", async () => {
+  const net = "203.0.113.0/24";
+  const inside = [
+    listing({ id: 3 }),
+    listing({ id: 4, subject: "203.0.113.128/25", muted: true }),
+  ];
+  const subnet = (listings: ListingRow[], own: ListingRow | null = null) => {
+    const [, e] = detail().entries;
+    // A wider subnet leads here too; what is listed elsewhere in it is not
+    // inside this one.
+    const wide = {
+      ...e,
+      id: 9,
+      value: "203.0.0.0/16",
+      listings: [...listings, listing({ id: 5, subject: "203.0.7.7" })],
+    };
+    return detail({
+      subject: net,
+      entries: [{ ...e, listings }, wide],
+      listing: own,
+    });
+  };
+  getAddressMock.mockResolvedValue(subnet(inside));
+  const { unmount } = render(<AddressPage subject={net} />);
+  expect(await screen.findByText("2 listed")).toHaveClass("bad-t");
+  expect(screen.queryByText("Clean")).toBeNull();
+  expect(screen.queryByText("Not on any feed.")).toBeNull();
+  const rows = within(screen.getByRole("list", { name: "Listed inside" }));
+  expect(rows.getAllByRole("listitem")).toHaveLength(2);
+  expect(rows.getByRole("link", { name: subject })).toHaveAttribute(
+    "href",
+    "/a/203.0.113.24",
+  );
+  expect(rows.getByRole("link", { name: "203.0.113.128/25" })).toHaveAttribute(
+    "href",
+    "/a/203.0.113.128-25",
+  );
+  unmount();
+
+  // Its own listing stands in its feeds table, not among the ones inside.
+  const own = listing({ id: 6, subject: net, muted: true });
+  getAddressMock.mockResolvedValue(subnet([own, inside[1]!], own));
+  render(<AddressPage subject={net} />);
+  expect(await screen.findByText("1 listed, muted")).toBeInTheDocument();
+  expect(screen.getByText("IPsum").closest("table")).toBeInTheDocument();
+  expect(
+    within(screen.getByRole("list", { name: "Listed inside" })).getAllByRole(
+      "listitem",
+    ),
+  ).toHaveLength(1);
 });
 
 test("muted and resolved listings are quiet", async () => {

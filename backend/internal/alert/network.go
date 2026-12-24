@@ -18,6 +18,9 @@ import (
 // coveredByNetMute is the title of the row of a feed that listed a muted subject.
 const coveredByNetMute = "muted"
 
+// netGroupPrefix starts the dedup of a subnet's push: "netgroup:<subnet>:<id of its first listing>".
+const netGroupPrefix = "netgroup:"
+
 // maxNames caps the names in a title, in characters.
 const maxNames = 160
 
@@ -80,7 +83,7 @@ func (p *planner) network(ctx context.Context) error {
 		} else if len(rows) == 0 {
 			first = append(first, l) // pushed below, with the others of its subnet
 		} else {
-			err = p.furtherFeeds(ctx, w, l, rows)
+			_, err = p.furtherFeeds(ctx, w, l, rows)
 		}
 		if err != nil {
 			return err
@@ -90,7 +93,8 @@ func (p *planner) network(ctx context.Context) error {
 }
 
 // mutedListing handles a listing of a muted subject: the feeds of the mute are recorded as told, any other one
-// pushes and ends the mute. That push is the subject's own, never part of a subnet's.
+// pushes and ends the mute. That push is the subject's own, never part of a subnet's. A feed told before the mute that
+// was away when it was set does not push: it joins the mute.
 func (p *planner) mutedListing(ctx context.Context, w watchedNets, l netListing, m store.NetMute,
 	rows []store.Alert) error {
 	i := slices.IndexFunc(l.current, func(f store.NetListingFeed) bool { return !slices.Contains(m.Feeds, f.Feed) })
@@ -100,8 +104,10 @@ func (p *planner) mutedListing(ctx context.Context, w watchedNets, l netListing,
 		}
 		return p.st.ClearNetMute(ctx, l.Subject)
 	}
+	feeds := slices.Clone(m.Feeds)
 	for _, f := range l.current {
 		if !slices.Contains(m.Feeds, f.Feed) {
+			feeds = append(feeds, f.Feed)
 			continue
 		}
 		row := p.listingRow(l, f.Feed, coveredByNetMute)
@@ -113,26 +119,34 @@ func (p *planner) mutedListing(ctx context.Context, w watchedNets, l netListing,
 	if i < 0 {
 		return nil
 	}
-	if err := p.furtherFeeds(ctx, w, l, rows); err != nil {
+	pushed, err := p.furtherFeeds(ctx, w, l, rows)
+	if err != nil {
 		return err
+	}
+	if !pushed {
+		m.Feeds = feeds
+		return p.st.SetNetMute(ctx, m)
 	}
 	return p.st.ClearNetMute(ctx, l.Subject)
 }
 
 // furtherFeeds pushes each current feed without a row in rows, l's alert rows: a feed that left and returned within
-// the listing has one.
-func (p *planner) furtherFeeds(ctx context.Context, w watchedNets, l netListing, rows []store.Alert) error {
+// the listing has one. pushed reports whether there was any.
+func (p *planner) furtherFeeds(ctx context.Context, w watchedNets, l netListing, rows []store.Alert) (pushed bool,
+	err error) {
 	for _, f := range l.current {
 		al := p.listingRow(l, f.Feed, "")
 		if slices.ContainsFunc(rows, func(r store.Alert) bool { return r.Dedup == al.Dedup }) {
 			continue
 		}
 		al.Title, al.Body = furtherMessage(l, f.Feed, w.names(l.Subject), p.listingLinks(l))
-		if _, err := p.queue(ctx, &al); err != nil {
-			return err
+		queued, err := p.queue(ctx, &al)
+		if err != nil {
+			return pushed, err
 		}
+		pushed = pushed || queued
 	}
-	return nil
+	return pushed, nil
 }
 
 // firstListings queues the first pushes of ls (by id): one per watched subnet holding several of them, else one per
@@ -163,13 +177,29 @@ func (p *planner) firstListings(ctx context.Context, w watchedNets, ls []netList
 				rows = append(rows, p.listingRow(e, f.Feed, fmt.Sprintf(coveredByGroup, sn.Subject)))
 			}
 		}
-		if _, err := p.queueSummary(ctx, &store.Alert{Dedup: fmt.Sprintf("netgroup:%s:%d", sn.Subject, l.ID),
+		if _, err := p.queueSummary(ctx, &store.Alert{Dedup: fmt.Sprintf("%s%s:%d", netGroupPrefix, sn.Subject, l.ID),
 			Level: store.LevelNow, Title: title, Body: body, CreatedAt: p.now, Covered: p.a.o.Sender == nil},
 			rows); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// netResolved reports whether nothing an alert about network listings tells is open any more: its listing, or every
+// listing a subnet's push covers. False for any other alert.
+func netResolved(ctx context.Context, st *store.Store, al store.Alert) (bool, error) {
+	if al.ListingID != 0 {
+		l, ok, err := st.NetListing(ctx, al.ListingID)
+		return !ok || l.ResolvedAt != nil, err
+	}
+	group, ok := strings.CutPrefix(al.Dedup, netGroupPrefix)
+	if !ok {
+		return false, nil
+	}
+	subnet := group[:strings.LastIndex(group, ":")] // an IPv6 subnet has colons of its own
+	open, err := st.CoversOpenNetListing(ctx, fmt.Sprintf(coveredByGroup, subnet), al.CreatedAt)
+	return !open, err
 }
 
 // pushListing queues a listing's first push as the row of feed, every other current feed covered by it.

@@ -371,7 +371,8 @@ type EntryRow struct {
 	Addresses []EntryAddress   `json:"addresses"`
 	Earlier   []EarlierAddress `json:"earlier"`
 	// Error is why the last lookup of a domain failed, "" when it worked.
-	Error       string  `json:"error"`
+	Error string `json:"error"`
+	// LastChecked is when it was last matched against at least one threat feed, nil before the first time.
 	LastChecked *string `json:"lastChecked"`
 	// Listings are the open ones.
 	Listings []ListingRow `json:"listings"`

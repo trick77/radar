@@ -1129,7 +1129,7 @@ func (p *planner) queue(ctx context.Context, al *store.Alert) (queued bool, err 
 // call. An alert tried before waits retryAfter its last attempt; one older than MaxAge is given up, also without a
 // Sender (a backlog from before a channel was configured never goes out). Without a Sender nothing is sent. An alert
 // whose finding resolved is given up, unless another running version still has the vuln open; so is one whose network
-// listing resolved.
+// listing resolved, or for a subnet's push all of them.
 func (a *Alerter) Send(ctx context.Context) error {
 	st := a.o.Store
 	pending, err := st.PendingAlerts(ctx)
@@ -1163,17 +1163,15 @@ func (a *Alerter) Send(ctx context.Context) error {
 			}
 			vulnID = f.VulnID
 		}
-		if al.ListingID != 0 {
-			l, ok, err := st.NetListing(ctx, al.ListingID)
-			if err != nil {
+		resolved, err := netResolved(ctx, st, al)
+		if err != nil {
+			return err
+		}
+		if resolved {
+			if err := st.GiveUpAlert(ctx, al.ID, resolvedText, now); err != nil {
 				return err
 			}
-			if !ok || l.ResolvedAt != nil {
-				if err := st.GiveUpAlert(ctx, al.ID, resolvedText, now); err != nil {
-					return err
-				}
-				continue
-			}
+			continue
 		}
 		if now.Sub(al.CreatedAt) >= MaxAge {
 			if err := a.expire(ctx, al, vulnID, now); err != nil {

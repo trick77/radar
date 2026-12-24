@@ -260,6 +260,8 @@ export type EntryRow = {
   earlier: { address: string; from: string; until: string }[];
   // error is why the last lookup of a domain failed, "" when it worked.
   error: string;
+  // lastChecked is when it was last matched against a threat feed, null
+  // before the first time.
   lastChecked: string | null;
   // listings are the open ones.
   listings: ListingRow[];
