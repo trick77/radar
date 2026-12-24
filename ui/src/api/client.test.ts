@@ -1,14 +1,20 @@
 import { waitFor } from "@testing-library/react";
 
 import {
+  addEntry,
   ApiError,
+  deleteEntry,
   findingsQuery,
+  getAddress,
   getFindings,
   getMute,
+  getNetwork,
   getOverview,
   getProduct,
   postMute,
   setRunning,
+  subjectFromPath,
+  subjectPath,
   subscribe,
 } from "./client";
 
@@ -79,6 +85,54 @@ test("posts a running version as JSON", async () => {
   expect(calls[0].init?.body).toBe('{"from":"1.98.1","to":""}');
   expect(new Headers(calls[0].init?.headers).get("Content-Type")).toBe(
     "application/json",
+  );
+});
+
+test("reads the network and an address, a prefix without its slash", async () => {
+  expect(findingsQuery({ type: "listing", q: "cins" })).toBe(
+    "?type=listing&q=cins",
+  );
+  expect(subjectPath("203.0.113.128/25")).toBe("203.0.113.128-25");
+  expect(subjectFromPath("203.0.113.128-25")).toBe("203.0.113.128/25");
+
+  const { calls } = stubFetch(200, "{}");
+  await getNetwork();
+  await getAddress("203.0.113.128/25");
+  await getAddress("2001:db8::1");
+  expect(calls.map((c) => c.url)).toEqual([
+    "/api/v1/network",
+    "/api/v1/network/addresses/203.0.113.128-25",
+    "/api/v1/network/addresses/2001%3Adb8%3A%3A1",
+  ]);
+});
+
+test("adds an entry as JSON; a refused one says why", async () => {
+  const { calls } = stubFetch(201, '{"id":7}');
+  const e = await addEntry("203.0.113.0/24", "office");
+  expect(e.id).toBe(7);
+  expect(calls[0].url).toBe("/api/v1/network/entries");
+  expect(calls[0].init?.method).toBe("POST");
+  expect(calls[0].init?.body).toBe(
+    '{"value":"203.0.113.0/24","label":"office"}',
+  );
+  expect(new Headers(calls[0].init?.headers).get("Content-Type")).toBe(
+    "application/json",
+  );
+
+  stubFetch(409, '{"error":"already watched"}');
+  await expect(addEntry("203.0.113.0/24", "")).rejects.toMatchObject({
+    status: 409,
+    message: "already watched",
+  });
+});
+
+test("deletes an entry; the empty 204 is no error", async () => {
+  const fetched = vi.fn(async () => new Response(null, { status: 204 }));
+  vi.stubGlobal("fetch", fetched);
+  await expect(deleteEntry(7)).resolves.toBeUndefined();
+  expect(fetched).toHaveBeenCalledWith(
+    "/api/v1/network/entries/7",
+    expect.objectContaining({ method: "DELETE" }),
   );
 });
 

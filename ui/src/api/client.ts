@@ -1,15 +1,23 @@
 // The backend's JSON API and its change stream.
+import { subjectPath } from "../router";
 import type {
+  AddressDetail,
+  EntryRow,
   FindingList,
   FindingParams,
   HostDetail,
   HostList,
   MuteAction,
   MuteState,
+  NetworkList,
   Overview,
   ProductDetail,
   VulnDetail,
 } from "./types";
+
+// They live with the routes, which use the same form: page tests replace this
+// module as a whole, and links must keep working there.
+export { subjectFromPath, subjectPath } from "../router";
 
 const base = "/api/v1";
 
@@ -44,6 +52,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     if (res.status === 401) signInAgain();
     throw new ApiError(res.status, await errorMessage(res));
   }
+  // A 204 has no body to parse; its callers ask for void.
+  if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }
 
@@ -78,6 +88,7 @@ export function findingsQuery(params: FindingParams = {}): string {
   const q = new URLSearchParams();
   if (params.product) q.set("product", params.product);
   if (params.level) q.set("level", params.level);
+  if (params.type) q.set("type", params.type);
   if (params.q) q.set("q", params.q);
   if (params.resolved) q.set("resolved", "1");
   const s = q.toString();
@@ -116,6 +127,30 @@ export function getHosts(): Promise<HostList> {
 
 export function getHost(name: string): Promise<HostDetail> {
   return request<HostDetail>(`/hosts/${seg(name)}`);
+}
+
+export function getNetwork(): Promise<NetworkList> {
+  return request<NetworkList>("/network");
+}
+
+// addEntry adds an address, a domain or a subnet to watch. The hub refuses an
+// invalid or non-public value with 400, one it already has with 409.
+export function addEntry(value: string, label: string): Promise<EntryRow> {
+  return request<EntryRow>("/network/entries", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ value, label }),
+  });
+}
+
+export function deleteEntry(id: number): Promise<void> {
+  return request<void>(`/network/entries/${id}`, { method: "DELETE" });
+}
+
+export function getAddress(subject: string): Promise<AddressDetail> {
+  return request<AddressDetail>(
+    `/network/addresses/${seg(subjectPath(subject))}`,
+  );
 }
 
 export function getMute(token: string): Promise<MuteState> {

@@ -211,9 +211,86 @@ export type Overview = {
   exposure: Record<string, ExposureRow[]>;
   activity: ActivityRow[];
   sources: SourceRow[];
+  // network counts the entries, the addresses and subnets they lead to, and
+  // the open listings; unset from a hub that does not watch addresses yet.
+  network?: { entries: number; watched: number; listed: number };
 };
 
-export type FindingList = { findings: FindingRow[] };
+// FindingList: listings is unset from a hub that does not watch addresses yet.
+export type FindingList = { findings: FindingRow[]; listings?: ListingRow[] };
+
+// ListingFeed is a feed that lists a subject, or did until goneAt. detail is
+// what the feed adds, such as IPsum's count or the listed prefix.
+export type ListingFeed = {
+  feed: string;
+  detail: string;
+  firstSeen: string;
+  lastSeen: string;
+  goneAt: string | null;
+};
+
+// ListingRow is one stay of an own address or segment on the threat feeds;
+// resolvedAt is null while a feed still lists it.
+export type ListingRow = {
+  id: number;
+  // subject is an address or a prefix ("203.0.113.128/25").
+  subject: string;
+  names: string[];
+  entryIds: number[];
+  feeds: ListingFeed[];
+  firstSeen: string;
+  lastSeen: string;
+  resolvedAt: string | null;
+  muted: boolean;
+  muteToken: string;
+  // network is the announced network around it, null when not known.
+  network: { prefix: string; asn: number; asName: string } | null;
+};
+
+// EntryRow is a line of the hand-kept list of what to watch.
+export type EntryRow = {
+  id: number;
+  kind: "address" | "domain" | "subnet";
+  value: string;
+  label: string;
+  // drop is the number of the Spamhaus DROP entry over it, "" when none; it
+  // is information only, never a listing.
+  addresses: { address: string; since: string; drop: string }[];
+  // earlier are addresses a domain no longer leads to.
+  earlier: { address: string; from: string; until: string }[];
+  // error is why the last lookup of a domain failed, "" when it worked.
+  error: string;
+  lastChecked: string | null;
+  // listings are the open ones.
+  listings: ListingRow[];
+};
+
+// NetworkRow is the network a provider announces around entries: information
+// only, its other listed addresses are not ours.
+export type NetworkRow = {
+  prefix: string;
+  asn: number;
+  asName: string;
+  // listed counts the feed entries inside it, own those of them that are ours.
+  listed: number;
+  own: number;
+  // drop is its Spamhaus DROP number, "" when it is not on that list.
+  drop: string;
+  // entries are the ids of the entries inside it.
+  entries: number[];
+};
+
+export type NetworkList = { entries: EntryRow[]; networks: NetworkRow[] };
+
+export type AddressDetail = {
+  subject: string;
+  names: string[];
+  // entries are those that lead to the subject.
+  entries: EntryRow[];
+  listing: ListingRow | null;
+  network: NetworkRow | null;
+  history: ActivityRow[];
+};
 
 export type ComponentRow = {
   name: string;
@@ -385,8 +462,16 @@ export type VulnDetail = {
   timeline: TimelineRow[];
 };
 
+// MuteState is what a mute link is about; kind is unset from a hub that knows
+// findings only.
 export type MuteState = {
+  kind?: "finding" | "listing";
+  // finding is set only for a finding: check kind first.
   finding: FindingRow;
+  // subject, names and feeds are set only for a listing.
+  subject?: string;
+  names?: string[];
+  feeds?: ListingFeed[];
   muted: boolean;
   mutedAt: string | null;
   note: string;
@@ -399,6 +484,8 @@ export type FindingParams = {
   product?: string;
   // level filters by action.
   level?: Action;
+  // type narrows to one kind of finding; both when unset.
+  type?: "vulnerability" | "listing";
   q?: string;
   resolved?: boolean;
 };

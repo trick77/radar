@@ -3,12 +3,15 @@ import { getOverview } from "./api/client";
 import { Header } from "./components/Header";
 import type { Overview } from "./api/types";
 import { useApi, useMe, type ApiState } from "./data";
+import { AddressPage } from "./pages/Address";
 import { FindingsPage } from "./pages/Findings";
 import { HostPage } from "./pages/Host";
 import { HostsPage } from "./pages/Hosts";
 import { MutePage } from "./pages/Mute";
+import { NetworkPage } from "./pages/Network";
 import { OverviewPage } from "./pages/Overview";
 import { ProductPage } from "./pages/Product";
+import { SoftwarePage } from "./pages/Software";
 import { VulnPage } from "./pages/Vuln";
 import { Link, usePageTitle, useRoute, type Route } from "./router";
 
@@ -26,7 +29,8 @@ function NotFound() {
 
 export function App() {
   const route = useRoute();
-  // The header, the overview and the findings filters share one overview.
+  // The header, the overview, software and the findings filters share one
+  // overview.
   const overview = useApi(getOverview, []);
   const me = useMe();
   return (
@@ -51,6 +55,12 @@ function Page({
       return <OverviewPage state={overview} />;
     case "findings":
       return <FindingsPage query={route.query} overview={overview} />;
+    case "software":
+      return <SoftwarePage state={overview} />;
+    case "network":
+      return <NetworkPage />;
+    case "address":
+      return <AddressPage key={route.subject} subject={route.subject} />;
     case "product":
       return <ProductPage key={route.id} id={route.id} />;
     case "vuln":

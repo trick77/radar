@@ -16,6 +16,9 @@ export type Route =
   | { name: "mute"; token: string }
   | { name: "hosts" }
   | { name: "host"; id: string }
+  | { name: "software" }
+  | { name: "network" }
+  | { name: "address"; subject: string }
   | { name: "notfound" };
 
 const navEvent = "radar:navigate";
@@ -28,6 +31,17 @@ function decode(s: string): string | null {
   }
 }
 
+// subjectPath writes an address or prefix for a path: a "-" stands for the "/"
+// of a prefix, since proxies do not reliably pass an encoded slash on.
+export function subjectPath(subject: string): string {
+  return subject.replace("/", "-");
+}
+
+// subjectFromPath undoes subjectPath.
+export function subjectFromPath(s: string): string {
+  return s.replace("-", "/");
+}
+
 // parseRoute maps a path and query to a route.
 export function parseRoute(pathname: string, search = ""): Route {
   const path = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
@@ -36,7 +50,9 @@ export function parseRoute(pathname: string, search = ""): Route {
     return { name: "findings", query: new URLSearchParams(search) };
   }
   if (path === "/hosts") return { name: "hosts" };
-  const m = /^\/(p|v|m|h)\/([^/]+)$/.exec(path);
+  if (path === "/software") return { name: "software" };
+  if (path === "/network") return { name: "network" };
+  const m = /^\/(p|v|m|h|a)\/([^/]+)$/.exec(path);
   const value = m ? decode(m[2]) : null;
   if (!m || !value) return { name: "notfound" };
   switch (m[1]) {
@@ -46,6 +62,8 @@ export function parseRoute(pathname: string, search = ""): Route {
       return { name: "vuln", id: value };
     case "h":
       return { name: "host", id: value };
+    case "a":
+      return { name: "address", subject: subjectFromPath(value) };
     default:
       return { name: "mute", token: value };
   }
@@ -54,6 +72,11 @@ export function parseRoute(pathname: string, search = ""): Route {
 // hostUrl is a host's page.
 export function hostUrl(name: string): string {
   return `/h/${encodeURIComponent(name)}`;
+}
+
+// addressUrl is the page of an address or prefix.
+export function addressUrl(subject: string): string {
+  return `/a/${encodeURIComponent(subjectPath(subject))}`;
 }
 
 // navigate moves to an in-app URL; replace swaps the current history entry.
