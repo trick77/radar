@@ -268,7 +268,17 @@ export type EntryRow = {
   label: string;
   // drop is the number of the Spamhaus DROP entry over it, "" when none; it
   // is information only, never a listing.
-  addresses: { address: string; since: string; drop: string }[];
+  // network is the prefix of the announced network around it, "" when none
+  // is known. near counts the feed entries of others in hood, the /24 (IPv6:
+  // /48) around it; null and "" when not counted, or for a wider subnet.
+  addresses: {
+    address: string;
+    since: string;
+    drop: string;
+    network: string;
+    near: number | null;
+    hood: string;
+  }[];
   // earlier are addresses a domain no longer leads to.
   earlier: { address: string; from: string; until: string }[];
   // error is why the last lookup of a domain failed, "" when it worked.
@@ -278,7 +288,21 @@ export type EntryRow = {
   lastChecked: string | null;
   // listings are the open ones.
   listings: ListingRow[];
+  // past are its stays on the feeds in the last 90 days, the open ones too,
+  // oldest first; until is null while one lasts.
+  past: { from: string; until: string | null }[];
+  // cleanSince is when the last stay ended, or else when it was added; null
+  // while it is listed.
+  cleanSince: string | null;
 };
+
+// NetworkDay is how many feed entries a network had inside it on day
+// (2006-01-02, UTC).
+export type NetworkDay = { day: string; listed: number };
+
+// NetworkMark is a run of parts of a network, counted from 0: one a watched
+// address or subnet lies in, or with listed one a listing of ours lies in.
+export type NetworkMark = { from: number; to: number; listed: boolean };
 
 // NetworkRow is the network a provider announces around entries: information
 // only, its other listed addresses are not ours.
@@ -294,6 +318,18 @@ export type NetworkRow = {
   drop: string;
   // entries are the ids of the entries inside it.
   entries: number[];
+  // first and last are its first and last address; size counts its
+  // addresses, null for IPv6.
+  first: string;
+  last: string;
+  size: number | null;
+  // cells counts the feed entries in each of the equal parts it is cut into,
+  // first part first; empty before they were counted.
+  cells: number[];
+  marks: NetworkMark[];
+  // trend is listed day by day over the last 30 days, oldest first; a day
+  // without a full count is left out.
+  trend: NetworkDay[];
 };
 
 export type NetworkList = { entries: EntryRow[]; networks: NetworkRow[] };
