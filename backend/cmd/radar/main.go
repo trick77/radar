@@ -290,6 +290,7 @@ func serve(log *slog.Logger) error {
 		poller = poll.New(poll.Options{
 			Store:    st,
 			Sources:  poll.NewSources(source.NewClient(nil), srcCfg),
+			Network:  poll.NewNetworkSources(filepath.Join(cfg.DataDir, "feeds")),
 			Log:      log.With("component", "poll"),
 			Fast:     cfg.PollFast,
 			Slow:     cfg.PollSlow,
