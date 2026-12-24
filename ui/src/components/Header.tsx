@@ -7,12 +7,24 @@ import { RelTime } from "./RelTime";
 const nav = [
   { to: "/", label: "Overview", name: "overview" },
   { to: "/findings", label: "Findings", name: "findings" },
+  { to: "/software", label: "Software", name: "software" },
+  { to: "/network", label: "Network", name: "network" },
   { to: "/hosts", label: "Hosts", name: "hosts" },
 ] as const;
 
-// section is the nav entry a route belongs to: a host's page sits under Hosts.
+// section is the nav entry a route belongs to: a detail page sits under its
+// list.
 function section(route: Route): Route["name"] {
-  return route.name === "host" ? "hosts" : route.name;
+  switch (route.name) {
+    case "host":
+      return "hosts";
+    case "product":
+      return "software";
+    case "address":
+      return "network";
+    default:
+      return route.name;
+  }
 }
 
 export function Header({

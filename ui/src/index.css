@@ -572,7 +572,8 @@ body {
   }
   .tile-k,
   .lane-head,
-  .t th {
+  .t th,
+  .flabel {
     color: var(--color-faint);
     font-size: 11.5px;
     font-weight: 500;
@@ -1369,6 +1370,125 @@ body {
     font-size: 13px;
   }
 
+  /* Watched addresses. */
+  /* An address as a page title: mono, a little smaller than the serif. */
+  .title .ver {
+    font-size: 0.86em;
+    white-space: normal;
+  }
+  /* The red of now as text: an own address is listed. */
+  .bad-t {
+    color: var(--color-danger);
+  }
+  .subject {
+    color: var(--color-ink);
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  .quiet .subject {
+    color: inherit;
+  }
+  .sec > .end,
+  .phead > .end {
+    margin-left: auto;
+  }
+  /* The label in front of a group of filter chips. */
+  .flabel {
+    margin: 0 2px 0 10px;
+  }
+  .flabel:first-child {
+    margin-left: 0;
+  }
+  /* A listing on a line of its own: badge, address, feeds, open for. */
+  .listing {
+    display: grid;
+    grid-template-columns: 150px minmax(0, 1fr) minmax(0, 1.4fr) max-content;
+    gap: 4px 18px;
+    align-items: baseline;
+    font-size: 14px;
+    overflow-wrap: anywhere;
+  }
+  .listing.quiet {
+    color: var(--color-muted);
+  }
+  .listing-age {
+    white-space: nowrap;
+  }
+  /* Listings on a panel, a line per row. */
+  .listings > li {
+    padding: 10px 18px;
+    border-bottom: 1px solid var(--color-raised);
+  }
+  .listings > li:last-child {
+    border-bottom: 0;
+  }
+  .addform {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin: 14px 0 18px;
+  }
+  .addform .search {
+    width: 250px;
+    margin-left: 0;
+  }
+  .addform .search.short {
+    width: 130px;
+  }
+  /* A hint or an error below the fields. */
+  .addform .l2 {
+    flex-basis: 100%;
+  }
+  /* The announced network as the head of the entries inside it. Information
+     only, so it is muted and carries no badge. */
+  .t tr.grp td {
+    padding-top: 14px;
+    padding-bottom: 8px;
+    border-bottom-color: var(--color-border);
+    color: var(--color-muted);
+    font-size: 13px;
+  }
+  .t tbody + tbody tr.grp td {
+    border-top: 1px solid var(--color-border);
+  }
+  .grp-line {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 16px;
+    align-items: baseline;
+  }
+  .grp-line .ver {
+    color: var(--color-text);
+    font-size: 14px;
+  }
+  .t tr.in-grp > td:first-child {
+    padding-left: 36px;
+  }
+  /* The listed addresses of a watched subnet, below it. */
+  .t tr.sub td {
+    background: var(--row-wash);
+  }
+  .t tr.sub > td:first-child {
+    padding-left: 44px;
+  }
+  .t tr.sub.in-grp > td:first-child {
+    padding-left: 62px;
+  }
+  /* A name and its value, a line each. */
+  .kv > li {
+    grid-template-columns: 170px minmax(0, 1fr);
+    align-items: baseline;
+  }
+  .kv > li > :first-child {
+    color: var(--color-muted);
+    font-size: 13px;
+  }
+  /* What happened to an address: when, what, the words. */
+  .hist > li {
+    grid-template-columns: 150px 126px minmax(0, 1fr);
+  }
+
   .mute {
     max-width: 620px;
     margin: 24px auto 0;
@@ -1512,9 +1632,34 @@ body {
   .t-cards .skeleton-row td:is(td, :first-child, :last-child) {
     display: block;
   }
+  /* A group's head stays a line across, its rows are cards below it. */
+  .t-cards tr.grp > td:is(td, :first-child, :last-child) {
+    display: block;
+    border-top: 0;
+    text-align: left;
+  }
+  .t-cards tr.sub {
+    padding-left: 36px;
+    background: var(--row-wash);
+  }
 }
 
 @media (max-width: 720px) {
+  .listing {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .kv > li {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .flabel {
+    flex-basis: 100%;
+    margin-left: 0;
+  }
+  /* Five entries do not fit beside the wordmark. */
+  .nav {
+    flex-wrap: wrap;
+  }
   .top {
     --edge: 16px;
   }
@@ -1608,5 +1753,15 @@ body {
   .tl > li {
     grid-template-columns: minmax(0, 1fr);
     gap: 0;
+  }
+}
+
+/* The nav on one line of a phone. */
+@media (max-width: 480px) {
+  .nav {
+    gap: 0;
+  }
+  .nav a {
+    padding: 0 6px;
   }
 }

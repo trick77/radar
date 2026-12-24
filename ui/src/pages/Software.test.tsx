@@ -9,6 +9,7 @@ import {
 import { setRunning } from "../api/client";
 import type { Overview, ProductDetail } from "../api/types";
 import type { ApiState } from "../data";
+import { sep } from "../router";
 import {
   bazarr,
   hoursAgo,
@@ -20,7 +21,7 @@ import {
   scanSbomMissing,
   upgrade,
 } from "../test/fixtures";
-import { clip, closesText, headline, OverviewPage } from "./Overview";
+import { clip, closesText, headline, SoftwarePage } from "./Software";
 
 vi.mock("../api/client", () => ({
   setRunning: vi.fn(),
@@ -144,8 +145,8 @@ test("closesText", () => {
 });
 
 test("a lane: what runs, what is open, what to install", () => {
-  render(<OverviewPage state={state()} />);
-  expect(document.title).toBe("Radar");
+  render(<SoftwarePage state={state()} />);
+  expect(document.title).toBe(`Radar${sep}Software`);
   expect(screen.getByRole("link", { name: "Patch now" })).toHaveAttribute(
     "href",
     "/findings?level=now",
@@ -199,7 +200,7 @@ test("a lane names each version, its libraries and what to beware of", () => {
       }),
     ],
   });
-  render(<OverviewPage state={state({ data: overview({ products: [p] }) })} />);
+  render(<SoftwarePage state={state({ data: overview({ products: [p] }) })} />);
   const php = lane("PHP");
   expect(php).toHaveTextContent("Upgrade to 3.4.12From 3.4.0");
   expect(php).toHaveTextContent("Fixes are also out for a");
@@ -224,7 +225,7 @@ test("a less urgent version does not count as an upgrade to do now", () => {
   });
   const o = overview({ products: [p] });
   expect(headline(o, now).title).toBe("One upgrade to do now");
-  render(<OverviewPage state={state({ data: o })} />);
+  render(<SoftwarePage state={state({ data: o })} />);
   const php = lane("PHP");
   expect(within(php).getAllByText(/^Upgrade to/)).toHaveLength(1);
   expect(php).toHaveTextContent("Less urgent: 8.4.1 to 8.4.3");
@@ -236,7 +237,7 @@ test("a more urgent library goes before the product's own release", () => {
     products: [product({ running: [running({ upgrade: up })] })],
   });
   expect(headline(o, now).sub).toMatch(/^3 findings are open/);
-  render(<OverviewPage state={state({ data: o })} />);
+  render(<SoftwarePage state={state({ data: o })} />);
   const php = lane("PHP");
   expect(php).toHaveTextContent("Update zlib8.3.37 closes 1 of 2 findings");
   expect(php).not.toHaveTextContent("Upgrade to");
@@ -247,7 +248,7 @@ test("an urgent finding without a known fix claims no upgrade", () => {
   p.newest = { ...p.newest!, fixedIn: "" };
   const o = overview({ products: [p] });
   expect(headline(o, now).title).toBe("Nothing to install yet");
-  render(<OverviewPage state={state({ data: o })} />);
+  render(<SoftwarePage state={state({ data: o })} />);
   expect(lane("PHP")).toHaveTextContent(
     "No upgrade knownNo release with the fix known",
   );
@@ -255,7 +256,7 @@ test("an urgent finding without a known fix claims no upgrade", () => {
 
 test("a fix only in a prerelease is no upgrade", () => {
   const o = overview({ products: [product(), bazarr()] });
-  render(<OverviewPage state={state({ data: o })} />);
+  render(<SoftwarePage state={state({ data: o })} />);
   const l = lane("Bazarr");
   expect(l).toHaveTextContent(
     "no stable fix yetonly in prerelease 1.6.3-beta.11",
@@ -268,7 +269,7 @@ test("a fix only in a prerelease is no upgrade", () => {
 });
 
 test("tiles count the open findings per action", () => {
-  render(<OverviewPage state={state()} />);
+  render(<SoftwarePage state={state()} />);
   const tile = (name: RegExp) => screen.getByRole("link", { name });
   const soon = tile(/^Patch soon 2/);
   expect(soon).toHaveTextContent("2in 1 product");
@@ -288,7 +289,7 @@ test.each([
 ])("the meter: an upgrade closing %i of 300 fills %i of 24", (closes, on) => {
   const up = upgrade({ closes, open: 300 });
   const p = product({ running: [running({ upgrade: up })] });
-  render(<OverviewPage state={state({ data: overview({ products: [p] }) })} />);
+  render(<SoftwarePage state={state({ data: overview({ products: [p] }) })} />);
   expect(lane("PHP").querySelectorAll(".meter i")).toHaveLength(24);
   expect(lane("PHP").querySelectorAll(".meter .on")).toHaveLength(on);
 });
@@ -297,7 +298,7 @@ test("a long list of quiet products folds", () => {
   const products = Array.from({ length: 10 }, (_, i) =>
     product({ id: `p${i}`, name: `Quiet ${i}`, ...clear }),
   );
-  render(<OverviewPage state={state({ data: overview({ products }) })} />);
+  render(<SoftwarePage state={state({ data: overview({ products }) })} />);
   expect(screen.queryByRole("link", { name: "Quiet 9" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Show 2 more" }));
   expect(screen.getByRole("link", { name: "Quiet 9" })).toBeInTheDocument();
@@ -327,7 +328,7 @@ test("groups go by urgency; products with nothing open are listed apart", () => 
       scan: scanNpmError,
     }),
   ];
-  render(<OverviewPage state={state({ data: overview({ products }) })} />);
+  render(<SoftwarePage state={state({ data: overview({ products }) })} />);
   expect(
     [...document.querySelectorAll(".lane h3")].map((h) => h.textContent),
   ).toEqual(["Java", "Bazarr", "Watcher"]);
@@ -365,14 +366,14 @@ async function confirmDone(reload: () => void) {
 
 test("Done moves the running version to the upgrade", async () => {
   const s = state();
-  render(<OverviewPage state={s} />);
+  render(<SoftwarePage state={s} />);
   await confirmDone(s.reload);
   expect(setRunningMock.mock.calls).toEqual([["php", "8.3.30", "8.3.37"]]);
 });
 
 test("Done moves a quiet product's version to the latest", async () => {
   const s = state({ data: overview({ products: [product(clear)] }) });
-  render(<OverviewPage state={s} />);
+  render(<SoftwarePage state={s} />);
   expect(doneButtons()[0].closest("a")).toBeNull();
   await confirmDone(s.reload);
   expect(setRunningMock.mock.calls).toEqual([["php", "8.3.30", "8.6.0"]]);
@@ -412,7 +413,7 @@ test.each<[string, Parameters<typeof product>[0], RegExp]>([
   ],
 ])("no Done for %s", (_, over, text) => {
   const o = overview({ products: [product(over)] });
-  const { container } = render(<OverviewPage state={state({ data: o })} />);
+  const { container } = render(<SoftwarePage state={state({ data: o })} />);
   expect(container).toHaveTextContent(text);
   expect(doneButtons()).toHaveLength(0);
 });
@@ -427,7 +428,7 @@ test("a version not judged yet is being checked, not clean", () => {
     ],
   });
   expect(headline(o, now).title).toBe("Being checked");
-  const { rerender } = render(<OverviewPage state={state({ data: o })} />);
+  const { rerender } = render(<SoftwarePage state={state({ data: o })} />);
   const section = (name: string) =>
     screen.getByRole("heading", { name, level: 2 }).closest("section");
   expect(section("Nothing open")).toHaveTextContent(/^Nothing openZed/);
@@ -440,7 +441,7 @@ test("a version not judged yet is being checked, not clean", () => {
   // With something open for another version it says so in its lane.
   const busy = product({ running: [...product().running, ...pending] });
   rerender(
-    <OverviewPage state={state({ data: overview({ products: [busy] }) })} />,
+    <SoftwarePage state={state({ data: overview({ products: [busy] }) })} />,
   );
   expect(within(lane("PHP")).getByText("Being checked")).toHaveClass("l2");
 });
@@ -449,7 +450,7 @@ test("just upgraded: the old version's findings ask for nothing more", () => {
   const p = product({ running: [running({ pending: true })] });
   const o = overview({ products: [p] });
   expect(headline(o, now).title).toBe("Being checked");
-  render(<OverviewPage state={state({ data: o })} />);
+  render(<SoftwarePage state={state({ data: o })} />);
   expect(lane("PHP")).toHaveTextContent(
     "No upgrade known yetThe running version is being checked",
   );
@@ -474,7 +475,7 @@ test("a judged version's urgent finding stays while another version is checked",
   );
   const o = overview({ products: [stuck] });
   expect(headline(o, now).title).toBe("Nothing to install yet");
-  render(<OverviewPage state={state({ data: o })} />);
+  render(<SoftwarePage state={state({ data: o })} />);
   expect(lane("PHP")).toHaveTextContent(
     "No upgrade knownThe advisory names 8.3.36",
   );
@@ -486,7 +487,7 @@ test("an own image not fully read says so in its lane", () => {
     ownImage({ id: "found", name: "found", scan: scanSbomMissing }),
     ownImage({ id: "done", name: "done" }),
   ];
-  render(<OverviewPage state={state({ data: overview({ products }) })} />);
+  render(<SoftwarePage state={state({ data: overview({ products }) })} />);
   expect(
     within(lane("found")).getByText(
       "Scan incomplete: Contents unknown: no SBOM attestation in the image",
@@ -513,7 +514,7 @@ test("activity and sources", () => {
     error: "rate limited",
     healthy: false,
   });
-  render(<OverviewPage state={state({ data: o })} />);
+  render(<SoftwarePage state={state({ data: o })} />);
   expect(
     screen.getByRole("link", { name: "CVE-2026-1 affects php 8.3.30" }),
   ).toHaveAttribute("href", "/v/CVE-2026-1");
@@ -538,12 +539,14 @@ test("activity and sources", () => {
 test("loading shows skeletons; errors keep the data", () => {
   const reload = vi.fn();
   const { container, rerender } = render(
-    <OverviewPage state={state({ data: undefined, loading: true })} />,
+    <SoftwarePage state={state({ data: undefined, loading: true })} />,
   );
   expect(container.querySelectorAll(".skeleton").length).toBeGreaterThan(0);
+  expect(screen.getByRole("heading", { name: "Software" })).toBeInTheDocument();
+  expect(document.title).toBe(`Radar${sep}Software`);
 
   rerender(
-    <OverviewPage state={state({ error: new Error("offline"), reload })} />,
+    <SoftwarePage state={state({ error: new Error("offline"), reload })} />,
   );
   expect(screen.getByRole("alert")).toHaveTextContent("offline");
   expect(screen.getAllByRole("link", { name: "PHP" }).length).toBeGreaterThan(
