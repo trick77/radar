@@ -10,7 +10,7 @@ import (
 
 // A server without a provider should look like it has no such endpoint, not like it has a broken one.
 func TestOIDCRoutesAre404WhenSignInIsNotConfigured(t *testing.T) {
-	h := httpapi.NewLoginHandler("token", nil)
+	h := httpapi.NewLoginHandler("token", nil, 0)
 	for _, path := range []string{"/auth/login", "/auth/callback?code=x&state=y"} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))

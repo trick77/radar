@@ -95,6 +95,8 @@ type Config struct {
 	// HookURL is where a new patchable finding of an own image is POSTed, with HookToken as Bearer; both or neither,
 	// "" sends nothing. The token is a credential: never log it.
 	HookURL, HookToken string
+	// TrustedProxies is how many proxies in front append to X-Forwarded-For; 0 = the header is ignored.
+	TrustedProxies int
 }
 
 // Load reads the configuration through lookup (os.Getenv in production, a map in tests) and reports every fault at
@@ -127,6 +129,10 @@ func Load(lookup func(string) string) (Config, error) {
 			ClientID:     r.String("BACKEND_OIDC_CLIENT_ID", ""),
 			ClientSecret: r.String("BACKEND_OIDC_CLIENT_SECRET", ""),
 		},
+		TrustedProxies: r.Int("BACKEND_TRUSTED_PROXIES", 0),
+	}
+	if cfg.TrustedProxies < 0 {
+		r.Fail("BACKEND_TRUSTED_PROXIES: %d is negative", cfg.TrustedProxies)
 	}
 	// Longer would start a hub whose login form answers every attempt 413.
 	if len(cfg.AdminToken) > MaxAdminTokenBytes {

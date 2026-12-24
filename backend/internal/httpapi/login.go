@@ -45,12 +45,14 @@ type loginHandler struct {
 	// BACKEND_OIDC_ISSUER is unset. Every OIDC route then answers 404: a server without sign-in available should look
 	// like it has no such endpoint, not like it has a broken one.
 	oidc *atomic.Pointer[kitauth.OIDC]
+	// trustedProxies is Deps.TrustedProxies.
+	trustedProxies int
 }
 
 // NewLoginHandler returns the sign-in routes. They sit outside RequireAdmin: this is where an unauthenticated
 // browser is sent, so gating them would loop. svc is read per request, so a provider stored after start shows up
-// without a restart.
-func NewLoginHandler(adminToken string, svc *atomic.Pointer[kitauth.OIDC]) http.Handler {
+// without a restart. trustedProxies is Deps.TrustedProxies.
+func NewLoginHandler(adminToken string, svc *atomic.Pointer[kitauth.OIDC], trustedProxies int) http.Handler {
 	// No cover embedded is fine: nil, and its route answers 404.
 	cover, _ := fs.ReadFile(loginFS, coverPath)
 	h := &loginHandler{
@@ -59,6 +61,8 @@ func NewLoginHandler(adminToken string, svc *atomic.Pointer[kitauth.OIDC]) http.
 		login:      template.Must(template.ParseFS(loginFS, "templates/layout.gohtml", "templates/login.gohtml")),
 		cover:      cover,
 		oidc:       svc,
+
+		trustedProxies: trustedProxies,
 	}
 
 	mux := http.NewServeMux()
@@ -134,7 +138,7 @@ func (h *loginHandler) form(w http.ResponseWriter, r *http.Request) {
 }
 
 // submit is the form post. The submitted value is never echoed back or logged: a wrong token is often a right token
-// for something else. Both outcomes are logged with the peer, the same address the access log carries: the token
+// for something else. Both outcomes are logged with the client address the access log carries: the token
 // opens everything, so guessing at it should show.
 func (h *loginHandler) submit(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
@@ -146,7 +150,7 @@ func (h *loginHandler) submit(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, http.StatusBadRequest, "Could not read the form.", true)
 		return
 	}
-	ip := httpx.ClientIP(r, 0)
+	ip := httpx.ClientIP(r, h.trustedProxies)
 	if !kitsecret.Match(r.PostFormValue("token"), h.adminToken) {
 		slog.Warn("wrong admin token", "area", "login", "ip", ip)
 		h.fail(w, r, http.StatusUnauthorized, "That is not the admin token.", true)
