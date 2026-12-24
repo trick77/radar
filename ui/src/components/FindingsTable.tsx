@@ -1,13 +1,15 @@
 // Findings as a table: action, finding, product, signals, attack needs, EPSS,
-// upgrade, open for. On a phone each row turns into a card.
+// upgrade, open for. Listings of own addresses can stand among them. On a phone
+// each row turns into a card.
 import type { ReactNode } from "react";
 
-import type { FindingRow } from "../api/types";
-import { Link, sep } from "../router";
-import { clip, rowClick } from "../pages/Overview";
+import type { FindingRow, ListingRow } from "../api/types";
+import { addressUrl, Link, sep } from "../router";
+import { clip, rowClick } from "../pages/Software";
 import { Cell } from "./Cell";
 import { Empty, SkeletonRows } from "./Empty";
 import { findingAction, LevelBadge } from "./LevelBadge";
+import { feedsText, ListingBadge, ListingSubject } from "./ListingRow";
 import { ProductIcon } from "./ProductIcon";
 import { age, formatDate, useNow } from "./RelTime";
 import { SignalChips } from "./SignalChips";
@@ -35,6 +37,26 @@ function where(f: FindingRow): string {
   return f.component !== f.productId || f.version !== f.running
     ? `${f.component} ${f.version}`
     : "";
+}
+
+function OpenFor({
+  row,
+  now,
+}: {
+  row: Pick<FindingRow, "firstSeen" | "resolvedAt">;
+  now: number;
+}) {
+  return row.resolvedAt ? (
+    <>
+      resolved
+      <span className="l2">{formatDate(row.resolvedAt)}</span>
+    </>
+  ) : (
+    <>
+      {age(row.firstSeen, now)}
+      <span className="l2">since {formatDate(row.firstSeen)}</span>
+    </>
+  );
 }
 
 function FindingRowView({
@@ -109,17 +131,49 @@ function FindingRowView({
         <UpgradeCell f={f} />
       </Cell>
       <Cell label="Open for" className="whitespace-nowrap">
-        {f.resolvedAt ? (
-          <>
-            resolved
-            <span className="l2">{formatDate(f.resolvedAt)}</span>
-          </>
-        ) : (
-          <>
-            {age(f.firstSeen, now)}
-            <span className="l2">since {formatDate(f.firstSeen)}</span>
-          </>
-        )}
+        <OpenFor row={f} now={now} />
+      </Cell>
+    </tr>
+  );
+}
+
+const none = <span className="text-faint">{"—"}</span>;
+
+function ListingRowView({ l, now }: { l: ListingRow; now: number }) {
+  const quiet = l.muted || l.resolvedAt !== null;
+  const what = l.subject.includes("/") ? "Subnet" : "Address";
+  const feeds = l.feeds.filter(
+    (f) => l.resolvedAt !== null || f.goneAt === null,
+  ).length;
+  return (
+    <tr
+      className={`go${quiet ? " quiet" : ""}`}
+      onClick={rowClick(addressUrl(l.subject))}
+    >
+      <Cell label="Action">
+        <ListingBadge listing={l} />
+      </Cell>
+      <Cell className="cell-head cell-wide">
+        {what} {l.resolvedAt ? "was" : "is"} listed
+        <span className="l2">{feedsText(l)}</span>
+      </Cell>
+      <Cell label="Address">
+        <ListingSubject listing={l} />
+      </Cell>
+      <Cell label="Signals">
+        <span className="pills">
+          <span className="pill pill-hot">
+            {feeds} {feeds === 1 ? "feed" : "feeds"}
+          </span>
+        </span>
+      </Cell>
+      <Cell label="Attacker needs">{none}</Cell>
+      <Cell label="EPSS" className="num">
+        {none}
+      </Cell>
+      <Cell label="Upgrade to">{none}</Cell>
+      <Cell label="Open for" className="whitespace-nowrap">
+        <OpenFor row={l} now={now} />
       </Cell>
     </tr>
   );
@@ -127,6 +181,7 @@ function FindingRowView({
 
 export function FindingsTable({
   findings,
+  listings,
   products,
   showProduct = true,
   empty,
@@ -134,6 +189,8 @@ export function FindingsTable({
 }: {
   // findings is undefined until the first answer: skeleton rows stand in.
   findings: FindingRow[] | undefined;
+  // listings join the "now" findings; they need the product column.
+  listings?: ListingRow[];
   products?: Map<string, IconProduct>;
   showProduct?: boolean;
   empty: ReactNode;
@@ -141,6 +198,28 @@ export function FindingsTable({
 }) {
   const now = useNow();
   const cols = showProduct ? 8 : 7;
+  const row = (f: FindingRow) => (
+    <FindingRowView
+      key={f.id}
+      f={f}
+      now={now}
+      showProduct={showProduct}
+      product={
+        products?.get(f.productId) ?? {
+          id: f.productId,
+          name: f.productName,
+          kind: "",
+          icon: "",
+        }
+      }
+    />
+  );
+  // The findings come sorted by action, "now" first.
+  const later = findings?.findIndex((f) => findingAction(f) !== "now") ?? -1;
+  const split = later < 0 ? findings?.length : later;
+  const listed = [...(listings ?? [])].sort(
+    (a, b) => Date.parse(b.firstSeen) - Date.parse(a.firstSeen) || b.id - a.id,
+  );
   return (
     <div className="panel">
       <table className="t t-cards">
@@ -148,7 +227,9 @@ export function FindingsTable({
           <tr>
             <th>Action</th>
             <th>Finding</th>
-            {showProduct && <th>Product</th>}
+            {showProduct && (
+              <th>{listings ? "Product or address" : "Product"}</th>
+            )}
             <th>Signals</th>
             <th>Attacker needs</th>
             <th className="num">EPSS</th>
@@ -158,28 +239,21 @@ export function FindingsTable({
         </thead>
         <tbody>
           {findings ? (
-            findings.map((f) => (
-              <FindingRowView
-                key={f.id}
-                f={f}
-                now={now}
-                showProduct={showProduct}
-                product={
-                  products?.get(f.productId) ?? {
-                    id: f.productId,
-                    name: f.productName,
-                    kind: "",
-                    icon: "",
-                  }
-                }
-              />
-            ))
+            <>
+              {findings.slice(0, split).map(row)}
+              {listed.map((l) => (
+                <ListingRowView key={`listing-${l.id}`} l={l} now={now} />
+              ))}
+              {findings.slice(split).map(row)}
+            </>
           ) : (
             <SkeletonRows cols={cols} rows={skeletonRows} />
           )}
         </tbody>
       </table>
-      {findings && findings.length === 0 && <Empty>{empty}</Empty>}
+      {findings && findings.length + listed.length === 0 && (
+        <Empty>{empty}</Empty>
+      )}
     </div>
   );
 }

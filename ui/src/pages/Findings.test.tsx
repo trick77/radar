@@ -1,11 +1,26 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 
 import { getFindings } from "../api/client";
-import type { FindingRow, Overview } from "../api/types";
+import type {
+  FindingList,
+  FindingRow,
+  ListingFeed,
+  ListingRow,
+  Overview,
+} from "../api/types";
 import type { ApiState } from "../data";
+import { useLocation } from "../router";
 import {
   bazarrFinding,
   finding,
+  hoursAgo,
   overview,
   product,
   running,
@@ -29,6 +44,33 @@ function ov(data: Overview | undefined = overview()): ApiState<Overview> {
   return { data, error: undefined, loading: false, reload: vi.fn() };
 }
 
+function feed(name: string): ListingFeed {
+  return {
+    feed: name,
+    detail: "",
+    firstSeen: hoursAgo(60),
+    lastSeen: hoursAgo(0.2),
+    goneAt: null,
+  };
+}
+
+function listing(over: Partial<ListingRow> = {}): ListingRow {
+  return {
+    id: 1,
+    subject: "198.51.100.80",
+    names: ["mail.example.net"],
+    entryIds: [1],
+    feeds: [feed("blocklist_de"), feed("cins")],
+    firstSeen: hoursAgo(60),
+    lastSeen: hoursAgo(0.2),
+    resolvedAt: null,
+    muted: false,
+    muteToken: "tok",
+    network: null,
+    ...over,
+  };
+}
+
 function show(findings: FindingRow[], search = "") {
   getFindingsMock.mockResolvedValue({ findings });
   window.history.replaceState(null, "", `/findings${search}`);
@@ -44,17 +86,19 @@ afterEach(() => {
 
 test("query params round trip", () => {
   const p = paramsFrom(
-    new URLSearchParams("level=soon&product=php&q=sql&resolved=1"),
+    new URLSearchParams("type=listing&level=soon&product=php&q=sql&resolved=1"),
   );
   expect(p).toEqual({
+    type: "listing",
     level: "soon",
     product: "php",
     q: "sql",
     resolved: true,
   });
   expect(findingsUrl(p)).toBe(
-    "/findings?level=soon&product=php&q=sql&resolved=1",
+    "/findings?type=listing&level=soon&product=php&q=sql&resolved=1",
   );
+  expect(paramsFrom(new URLSearchParams("type=bogus")).type).toBeUndefined();
   expect(paramsFrom(new URLSearchParams("level=bogus")).level).toBeUndefined();
   expect(epssText(0.8612)).toBe(`86.1${String.fromCharCode(0xa0)}%`);
 });
@@ -103,6 +147,113 @@ test("no fix yet filters by action and badges each row by action", async () => {
     "do-nofix",
   );
   expect(screen.queryByText("Patch now", { selector: ".do" })).toBeNull();
+});
+
+test("listings stand after the now findings, newest first", async () => {
+  getFindingsMock.mockResolvedValue({
+    findings: [
+      finding(),
+      finding({ id: 9, summary: "Later one", level: "soon", action: "soon" }),
+    ],
+    listings: [
+      listing({ id: 1, subject: "203.0.113.128/25", firstSeen: hoursAgo(90) }),
+      listing({ id: 2 }),
+    ],
+  });
+  render(<FindingsPage query={new URLSearchParams()} overview={ov()} />);
+  await screen.findByText("198.51.100.80");
+  const rows = screen.getAllByRole("row").slice(1);
+  expect(rows).toHaveLength(4);
+  expect(rows[0]).toHaveTextContent("Memory corruption in stream filters");
+  expect(rows[1]).toHaveTextContent("Act now");
+  expect(rows[1]).toHaveTextContent("Address is listed");
+  expect(rows[1]).toHaveTextContent("on 2 feeds: blocklist.de, CINS Army");
+  expect(rows[1]).toHaveTextContent("198.51.100.80");
+  expect(rows[1]).toHaveTextContent("mail.example.net");
+  expect(within(rows[1]).getByText("2 feeds")).toHaveClass("pill-hot");
+  expect(rows[1]).not.toHaveClass("quiet");
+  expect(rows[2]).toHaveTextContent("Subnet is listed");
+  expect(rows[3]).toHaveTextContent("Later one");
+  fireEvent.click(within(rows[2]).getByText("Subnet is listed"));
+  expect(window.location.pathname).toBe("/a/203.0.113.128-25");
+});
+
+test("muted and resolved listings are quiet", async () => {
+  getFindingsMock.mockResolvedValue({
+    findings: [],
+    listings: [
+      listing({ id: 1, subject: "198.51.100.1", muted: true }),
+      listing({ id: 2, subject: "198.51.100.2", resolvedAt: hoursAgo(1) }),
+    ],
+  });
+  render(
+    <FindingsPage query={new URLSearchParams("resolved=1")} overview={ov()} />,
+  );
+  expect((await screen.findByText("198.51.100.1")).closest("tr")).toHaveClass(
+    "quiet",
+  );
+  const resolved = screen.getByText("198.51.100.2").closest("tr");
+  expect(resolved).toHaveClass("quiet");
+  expect(resolved).toHaveTextContent("Address was listed");
+  expect(screen.queryByText(/^Nothing open/)).toBeNull();
+});
+
+function Routed() {
+  const { search } = useLocation();
+  return <FindingsPage query={new URLSearchParams(search)} overview={ov()} />;
+}
+
+test("the type filter asks for one type and lives in the URL", async () => {
+  getFindingsMock.mockResolvedValue({
+    findings: [finding()],
+    listings: [listing()],
+  });
+  window.history.replaceState(null, "", "/findings?q=net");
+  render(<Routed />);
+  await screen.findByText("198.51.100.80");
+  const type = within(screen.getByRole("group", { name: "Type" }));
+  expect(type.getByRole("button", { name: "All" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  fireEvent.click(type.getByRole("button", { name: "Listing" }));
+  expect(window.location.search).toBe("?type=listing&q=net");
+  await waitFor(() =>
+    expect(getFindingsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: "listing", q: "net" }),
+    ),
+  );
+  expect(screen.getByText("198.51.100.80")).toBeInTheDocument();
+  expect(screen.queryByText("43 days")).toBeNull();
+
+  fireEvent.click(type.getByRole("button", { name: "Vulnerability" }));
+  expect(window.location.search).toBe("?type=vulnerability&q=net");
+  expect(await screen.findByText("43 days")).toBeInTheDocument();
+  expect(screen.queryByText("198.51.100.80")).toBeNull();
+
+  fireEvent.click(type.getByRole("button", { name: "All" }));
+  expect(window.location.search).toBe("?q=net");
+});
+
+test("switching the type shows no empty result before the answer", async () => {
+  getFindingsMock.mockResolvedValueOnce({ findings: [finding()] });
+  window.history.replaceState(null, "", "/findings?type=vulnerability");
+  render(<Routed />);
+  await screen.findByText("43 days");
+  let answer: (list: FindingList) => void = () => {};
+  getFindingsMock.mockReturnValue(
+    new Promise((resolve) => {
+      answer = resolve;
+    }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Listing" }));
+  expect(screen.queryByText("43 days")).toBeNull();
+  expect(screen.queryByText("No findings match these filters.")).toBeNull();
+  // A hub that does not know listings sends none.
+  answer({ findings: [] });
+  expect(
+    await screen.findByText("No findings match these filters."),
+  ).toBeInTheDocument();
 });
 
 test("search is debounced", async () => {
