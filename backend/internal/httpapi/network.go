@@ -295,11 +295,11 @@ func (n *netReader) listingRow(l store.NetListing) ListingRow {
 	return row
 }
 
-// leadsInto reports whether a current address of e lies in pfx.
-func leadsInto(e store.NetEntry, pfx netip.Prefix) bool {
+// leadsInto reports whether nn is the most specific announced network around a current address of e.
+func (n *netReader) leadsInto(e store.NetEntry, nn announcedNet) bool {
 	return slices.ContainsFunc(e.Addresses, func(a store.NetEntryAddress) bool {
-		ap, ok := parseSubject(a.Address)
-		return ok && within(ap, pfx)
+		best := n.network(a.Address)
+		return best != nil && best.prefix == nn.prefix
 	})
 }
 
@@ -325,7 +325,7 @@ func (n *netReader) networkRow(nn announcedNet) NetworkRow {
 	row := NetworkRow{Prefix: nn.Prefix, ASN: nn.ASN, ASName: nn.ASName, Listed: nn.Listed, Own: nn.Own,
 		Drop: nn.DropID, Entries: []int64{}}
 	for _, e := range n.entries {
-		if leadsInto(e, nn.prefix) {
+		if n.leadsInto(e, nn) {
 			row.Entries = append(row.Entries, e.ID)
 		}
 	}

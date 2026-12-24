@@ -239,10 +239,31 @@ func TestNetworkList(t *testing.T) {
 	if got.Entries[2].ID != other.ID {
 		t.Errorf("order = %+v", got.Entries)
 	}
-	ids := []int64{subnet.ID, domain.ID}
+	// Both networks contain the two entries: they stand in the narrowest only.
 	wantEqual(t, "networks", got.Networks, []NetworkRow{
-		{Prefix: "203.0.0.0/16", ASN: 64501, ASName: "WIDE", Entries: ids},
-		{Prefix: "203.0.112.0/22", ASN: 64500, ASName: "EXAMPLE", Listed: 7, Own: 1, Drop: "SBL2", Entries: ids},
+		{Prefix: "203.0.0.0/16", ASN: 64501, ASName: "WIDE", Entries: []int64{}},
+		{Prefix: "203.0.112.0/22", ASN: 64500, ASName: "EXAMPLE", Listed: 7, Own: 1, Drop: "SBL2",
+			Entries: []int64{subnet.ID, domain.ID}},
+	})
+}
+
+// With nested announced networks each address counts for its narrowest one; a domain can still lead into several.
+func TestNetworkList_nestedNetworks(t *testing.T) {
+	fx := newFixture(t)
+	inner := fx.addEntry(t, "203.0.113.10", "")
+	outer := fx.addEntry(t, "203.0.7.7", "")
+	wide := fx.addEntry(t, "203.0.112.0/21", "")
+	domain := fx.addEntry(t, "www.example.org", "")
+	fx.leadsTo(t, domain, now, "203.0.113.10", "203.0.7.8")
+	must(t, fx.st.PutNetNetworks(ctx, []store.NetNetwork{
+		{Prefix: "203.0.0.0/16", ASN: 64501},
+		{Prefix: "203.0.112.0/22", ASN: 64500},
+	}))
+	var got NetworkList
+	fx.getJSON(t, "/api/v1/network", &got)
+	wantEqual(t, "networks", got.Networks, []NetworkRow{
+		{Prefix: "203.0.0.0/16", ASN: 64501, Entries: []int64{outer.ID, wide.ID, domain.ID}},
+		{Prefix: "203.0.112.0/22", ASN: 64500, Entries: []int64{inner.ID, domain.ID}},
 	})
 }
 

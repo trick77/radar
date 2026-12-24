@@ -37,6 +37,10 @@ function wasChecked(d: AddressDetail): boolean {
 }
 
 function State({ d }: { d: AddressDetail }) {
+  // No longer checked: its feeds may still list it.
+  if (d.entries.length === 0) {
+    return <span className="text-muted">Not watched</span>;
+  }
   const own = d.listing && !d.listing.resolvedAt ? d.listing : null;
   const inside = listedInside(d);
   if (own && !own.muted) return <ListingBadge listing={own} />;
@@ -188,6 +192,15 @@ const kindNames: Record<string, string> = {
   "listing-resolved": "Delisted",
 };
 
+// kindName tells a listing that ended with its entry from one a feed dropped:
+// both are "listing-resolved", only the text differs.
+function kindName(r: ActivityRow): string {
+  if (r.kind === "listing-resolved" && r.text.endsWith("no longer watched")) {
+    return "No longer watched";
+  }
+  return kindNames[r.kind] ?? r.kind.replace(/-/g, " ");
+}
+
 function History({ rows }: { rows: ActivityRow[] }) {
   if (rows.length === 0) {
     return (
@@ -201,9 +214,7 @@ function History({ rows }: { rows: ActivityRow[] }) {
       {rows.map((r, i) => (
         <li key={`${r.at}-${i}`}>
           <time dateTime={r.at}>{formatDateTime(r.at)}</time>
-          <span className="text-muted">
-            {kindNames[r.kind] ?? r.kind.replace(/-/g, " ")}
-          </span>
+          <span className="text-muted">{kindName(r)}</span>
           <span>{r.text}</span>
         </li>
       ))}

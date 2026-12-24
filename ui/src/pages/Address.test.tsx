@@ -246,13 +246,49 @@ test("muted and resolved listings are quiet", async () => {
   unmount();
 
   getAddressMock.mockResolvedValue(
-    detail({ entries: [], listing: listing({ resolvedAt: hoursAgo(1) }) }),
+    detail({ listing: listing({ resolvedAt: hoursAgo(1) }) }),
   );
   render(<AddressPage subject={subject} />);
   expect(await screen.findByText("Clean")).toBeInTheDocument();
   expect(screen.getByText("IPsum")).toBeInTheDocument();
-  expect(screen.getByText("No entry leads here any more.")).toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "Mute" })).toBeNull();
+});
+
+test("an address nobody watches any more is neither clean nor listed", async () => {
+  const event = { productId: "", vulnId: "", kind: "listing-resolved" };
+  const history = [
+    {
+      ...event,
+      at: "2026-12-22T13:05:00Z",
+      text: `${subject} no longer watched`,
+    },
+    {
+      ...event,
+      at: "2026-12-21T13:05:00Z",
+      text: `${subject} no longer listed`,
+    },
+  ];
+  // Resolved with its entry, or still open until the next pass.
+  for (const resolvedAt of [hoursAgo(1), null]) {
+    getAddressMock.mockResolvedValue(
+      detail({ entries: [], listing: listing({ resolvedAt }), history }),
+    );
+    const { unmount } = render(<AddressPage subject={subject} />);
+    expect(await screen.findByText("Not watched")).toHaveClass("text-muted");
+    expect(screen.queryByText("Clean")).toBeNull();
+    expect(screen.queryByText("Act now")).toBeNull();
+    expect(screen.getByText("IPsum")).toBeInTheDocument();
+    expect(
+      screen.getByText("No entry leads here any more."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(`${subject} no longer watched`).closest("li"),
+    ).toHaveTextContent(/14:05No longer watched203/);
+    expect(
+      screen.getByText(`${subject} no longer listed`).closest("li"),
+    ).toHaveTextContent(/14:05Delisted203/);
+    unmount();
+  }
 });
 
 test("an unknown address is not found; other errors an alert", async () => {
