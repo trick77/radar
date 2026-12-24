@@ -61,6 +61,9 @@ func (p *planner) network(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := p.dropMuted(ctx, mutes); err != nil {
+		return err
+	}
 	w := newWatchedNets(watched)
 	slices.SortFunc(open, func(x, y store.NetListing) int { return cmp.Compare(x.ID, y.ID) })
 	var first []netListing
@@ -83,7 +86,7 @@ func (p *planner) network(ctx context.Context) error {
 		} else if len(rows) == 0 {
 			first = append(first, l) // pushed below, with the others of its subnet
 		} else {
-			_, err = p.furtherFeeds(ctx, w, l, rows)
+			err = p.furtherFeeds(ctx, w, l, rows)
 		}
 		if err != nil {
 			return err
@@ -93,8 +96,8 @@ func (p *planner) network(ctx context.Context) error {
 }
 
 // mutedListing handles a listing of a muted subject: the feeds of the mute are recorded as told, any other one
-// pushes and ends the mute. That push is the subject's own, never part of a subnet's. A feed told before the mute that
-// was away when it was set does not push: it joins the mute.
+// pushes and ends the mute, also one told earlier in the episode that was away when the mute was set. That push is the
+// subject's own, never part of a subnet's, and the only one: it covers further feeds the mute does not know.
 func (p *planner) mutedListing(ctx context.Context, w watchedNets, l netListing, m store.NetMute,
 	rows []store.Alert) error {
 	i := slices.IndexFunc(l.current, func(f store.NetListingFeed) bool { return !slices.Contains(m.Feeds, f.Feed) })
@@ -104,49 +107,56 @@ func (p *planner) mutedListing(ctx context.Context, w watchedNets, l netListing,
 		}
 		return p.st.ClearNetMute(ctx, l.Subject)
 	}
-	feeds := slices.Clone(m.Feeds)
 	for _, f := range l.current {
 		if !slices.Contains(m.Feeds, f.Feed) {
-			feeds = append(feeds, f.Feed)
 			continue
 		}
 		row := p.listingRow(l, f.Feed, coveredByNetMute)
 		if _, err := p.coverAlert(ctx, &row); err != nil {
 			return err
 		}
-		rows = append(rows, row)
 	}
 	if i < 0 {
 		return nil
 	}
-	pushed, err := p.furtherFeeds(ctx, w, l, rows)
-	if err != nil {
-		return err
+	feed := l.current[i].Feed
+	al := p.listingRow(l, feed, "")
+	if hasDedup(rows, al.Dedup) {
+		al.Dedup += muteSuffix(m)
 	}
-	if !pushed {
-		m.Feeds = feeds
-		return p.st.SetNetMute(ctx, m)
+	al.Title, al.Body = furtherMessage(l, feed, w.names(l.Subject), p.listingLinks(l))
+	al.Covered = p.a.o.Sender == nil
+	var covered []store.Alert
+	for _, f := range l.current[i+1:] {
+		if !slices.Contains(m.Feeds, f.Feed) {
+			covered = append(covered, p.listingRow(l, f.Feed, fmt.Sprintf(coveredByPush, feedName(feed))))
+		}
+	}
+	if _, err := p.queueSummary(ctx, &al, covered); err != nil {
+		return err
 	}
 	return p.st.ClearNetMute(ctx, l.Subject)
 }
 
+// hasDedup reports whether rows hold one with dedup.
+func hasDedup(rows []store.Alert, dedup string) bool {
+	return slices.ContainsFunc(rows, func(r store.Alert) bool { return r.Dedup == dedup })
+}
+
 // furtherFeeds pushes each current feed without a row in rows, l's alert rows: a feed that left and returned within
-// the listing has one. pushed reports whether there was any.
-func (p *planner) furtherFeeds(ctx context.Context, w watchedNets, l netListing, rows []store.Alert) (pushed bool,
-	err error) {
+// the listing has one.
+func (p *planner) furtherFeeds(ctx context.Context, w watchedNets, l netListing, rows []store.Alert) error {
 	for _, f := range l.current {
 		al := p.listingRow(l, f.Feed, "")
-		if slices.ContainsFunc(rows, func(r store.Alert) bool { return r.Dedup == al.Dedup }) {
+		if hasDedup(rows, al.Dedup) {
 			continue
 		}
 		al.Title, al.Body = furtherMessage(l, f.Feed, w.names(l.Subject), p.listingLinks(l))
-		queued, err := p.queue(ctx, &al)
-		if err != nil {
-			return pushed, err
+		if _, err := p.queue(ctx, &al); err != nil {
+			return err
 		}
-		pushed = pushed || queued
 	}
-	return pushed, nil
+	return nil
 }
 
 // firstListings queues the first pushes of ls (by id): one per watched subnet holding several of them, else one per
@@ -186,20 +196,83 @@ func (p *planner) firstListings(ctx context.Context, w watchedNets, ls []netList
 	return nil
 }
 
-// netResolved reports whether nothing an alert about network listings tells is open any more: its listing, or every
-// listing a subnet's push covers. False for any other alert.
-func netResolved(ctx context.Context, st *store.Store, al store.Alert) (bool, error) {
+// openListings are the still open listings an alert tells: its own, or those a subnet's push covers. isNet is false
+// for an alert that is not about network listings.
+func openListings(ctx context.Context, st *store.Store, al store.Alert) (ls []store.NetListing, isNet bool,
+	err error) {
 	if al.ListingID != 0 {
 		l, ok, err := st.NetListing(ctx, al.ListingID)
-		return !ok || l.ResolvedAt != nil, err
+		if err != nil || !ok || l.ResolvedAt != nil {
+			return nil, true, err
+		}
+		return []store.NetListing{l}, true, nil
 	}
 	group, ok := strings.CutPrefix(al.Dedup, netGroupPrefix)
 	if !ok {
-		return false, nil
+		return nil, false, nil
 	}
 	subnet := group[:strings.LastIndex(group, ":")] // an IPv6 subnet has colons of its own
-	open, err := st.CoversOpenNetListing(ctx, fmt.Sprintf(coveredByGroup, subnet), al.CreatedAt)
-	return !open, err
+	ls, err = st.OpenNetListingsCovered(ctx, fmt.Sprintf(coveredByGroup, subnet), al.CreatedAt)
+	return ls, true, err
+}
+
+// netGiveUp is why a pending alert about network listings is not to be sent any more: none of them is open, or every
+// open one is muted with only feeds its mute knows. "" for one that still holds and for any other alert.
+func netGiveUp(ctx context.Context, st *store.Store, al store.Alert) (string, error) {
+	ls, isNet, err := openListings(ctx, st, al)
+	if err != nil || !isNet {
+		return "", err
+	}
+	if len(ls) == 0 {
+		return resolvedText, nil
+	}
+	mutes, err := st.NetMutes(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, l := range ls {
+		m, ok := mutes[l.Subject]
+		if !ok || slices.ContainsFunc(l.Feeds, func(f store.NetListingFeed) bool {
+			return f.GoneAt == nil && !slices.Contains(m.Feeds, f.Feed)
+		}) {
+			return "", nil
+		}
+	}
+	return mutedText, nil
+}
+
+// dropMuted gives up the pending pushes from before the mutes. It runs before a new feed ends a mute: afterwards the
+// old push would go out next to the new one.
+func (p *planner) dropMuted(ctx context.Context, mutes map[string]store.NetMute) error {
+	if len(mutes) == 0 {
+		return nil
+	}
+	pending, err := p.st.PendingAlerts(ctx)
+	if err != nil {
+		return err
+	}
+	for _, al := range pending {
+		ls, _, err := openListings(ctx, p.st, al)
+		if err != nil {
+			return err
+		}
+		if len(ls) == 0 || slices.ContainsFunc(ls, func(l store.NetListing) bool {
+			m, ok := mutes[l.Subject]
+			// The push that ends the mute is kept when clearing the mute failed after it was queued.
+			return !ok || strings.HasSuffix(al.Dedup, muteSuffix(m))
+		}) {
+			continue
+		}
+		if err := p.st.GiveUpAlert(ctx, al.ID, mutedText, p.now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// muteSuffix ends the dedup of the push that ends m when its feed was told before in the same episode.
+func muteSuffix(m store.NetMute) string {
+	return fmt.Sprintf(":m%d", m.MutedAt.Unix())
 }
 
 // pushListing queues a listing's first push as the row of feed, every other current feed covered by it.
