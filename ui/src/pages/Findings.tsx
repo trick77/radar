@@ -1,5 +1,5 @@
-// Findings: every open finding, filtered by action, product and text; the
-// filters live in the URL query.
+// Findings: every open finding and every listing of an own address, filtered by
+// type, action, product and text; the filters live in the URL query.
 import { useEffect, useRef, useState } from "react";
 
 import { getFindings } from "../api/client";
@@ -10,15 +10,23 @@ import { FindingsTable } from "../components/FindingsTable";
 import { actions, isAction, levelLabel } from "../components/LevelBadge";
 import { useApi, type ApiState } from "../data";
 import { navigate, usePageTitle } from "../router";
-import { beingChecked } from "./Overview";
+import { beingChecked } from "./Software";
 
 export { epssText } from "../components/FindingsTable";
 
 export const searchDelayMs = 250;
 
+const types: { label: string; value: FindingParams["type"] }[] = [
+  { label: "All", value: undefined },
+  { label: "Vulnerability", value: "vulnerability" },
+  { label: "Listing", value: "listing" },
+];
+
 export function paramsFrom(query: URLSearchParams): FindingParams {
   const level = query.get("level");
+  const type = query.get("type");
   return {
+    type: type === "vulnerability" || type === "listing" ? type : undefined,
     level: isAction(level) ? level : undefined,
     product: query.get("product") || undefined,
     q: query.get("q") || undefined,
@@ -29,6 +37,7 @@ export function paramsFrom(query: URLSearchParams): FindingParams {
 // findingsUrl is the page's URL for params, unset ones left out.
 export function findingsUrl(p: FindingParams): string {
   const q = new URLSearchParams();
+  if (p.type) q.set("type", p.type);
   if (p.level) q.set("level", p.level);
   if (p.product) q.set("product", p.product);
   if (p.q) q.set("q", p.q);
@@ -52,7 +61,7 @@ function SearchBox({
       type="search"
       className="search"
       aria-label="Search findings"
-      placeholder="Search CVE, GHSA, product or text"
+      placeholder="Search CVE, GHSA, product, address, feed or text"
       value={text}
       onChange={(e) => {
         const next = e.target.value;
@@ -76,16 +85,26 @@ export function FindingsPage({
 }) {
   usePageTitle("Findings");
   const params = paramsFrom(query);
-  const { level, product, q, resolved } = params;
+  const { type, level, product, q, resolved } = params;
   const state = useApi(
     () => getFindings(params),
-    [level, product, q, resolved],
+    [type, level, product, q, resolved],
   );
+  // The last answer stays up while the next one loads: rows of the other type
+  // go at once, and nothing left of it is no empty result yet.
+  const all = state.data;
+  const findings = type === "listing" ? [] : (all?.findings ?? []);
+  const listings = type === "vulnerability" ? [] : (all?.listings ?? []);
+  const waiting =
+    !all ||
+    (state.loading &&
+      findings.length + listings.length === 0 &&
+      all.findings.length + (all.listings?.length ?? 0) > 0);
   const products = overview.data?.products ?? [];
   const byId = new Map(products.map((p) => [p.id, p]));
   const set = (patch: Partial<FindingParams>) =>
     navigate(findingsUrl({ ...params, ...patch }), { replace: true });
-  const filtered = !!(level || product || q);
+  const filtered = !!(type || level || product || q);
   const chips: { label: string; value: Action | undefined }[] = [
     { label: "All", value: undefined },
     ...actions.map((lv) => ({ label: levelLabel[lv], value: lv })),
@@ -95,23 +114,40 @@ export function FindingsPage({
     <>
       <h1 className="title">Findings</h1>
       <div className="filters" role="group" aria-label="Filters">
-        {chips.map((c) => (
-          <button
-            key={c.label}
-            type="button"
-            className={`chip${level === c.value ? " sel" : ""}`}
-            aria-pressed={level === c.value}
-            onClick={() => set({ level: c.value })}
-          >
-            {c.value && <Swatch action={c.value} />}
-            {c.label}
-            {c.value && overview.data && (
-              <span className="text-muted">
-                {overview.data.counts[c.value]}
-              </span>
-            )}
-          </button>
-        ))}
+        <span className="flabel">Type</span>
+        <div className="contents" role="group" aria-label="Type">
+          {types.map((t) => (
+            <button
+              key={t.label}
+              type="button"
+              className={`chip${type === t.value ? " sel" : ""}`}
+              aria-pressed={type === t.value}
+              onClick={() => set({ type: t.value })}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+        <span className="flabel">Level</span>
+        <div className="contents" role="group" aria-label="Level">
+          {chips.map((c) => (
+            <button
+              key={c.label}
+              type="button"
+              className={`chip${level === c.value ? " sel" : ""}`}
+              aria-pressed={level === c.value}
+              onClick={() => set({ level: c.value })}
+            >
+              {c.value && <Swatch action={c.value} />}
+              {c.label}
+              {c.value && overview.data && (
+                <span className="text-muted">
+                  {overview.data.counts[c.value]}
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
         <select
           className="select"
           aria-label="Product"
@@ -148,7 +184,8 @@ export function FindingsPage({
       )}
 
       <FindingsTable
-        findings={state.data?.findings}
+        findings={waiting ? undefined : findings}
+        listings={listings}
         products={byId}
         empty={
           filtered
