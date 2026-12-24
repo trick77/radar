@@ -5,6 +5,7 @@ package poll
 import (
 	"context"
 	"log/slog"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -63,7 +64,11 @@ func releaseSource(kind string) string {
 type Options struct {
 	Store   *store.Store
 	Sources Sources
-	Log     *slog.Logger
+	// Network is where the threat feeds and announced networks come from; nil = the network entries are not checked.
+	Network NetworkSources
+	// Resolver looks up the watched domains; nil = net.DefaultResolver.
+	Resolver Resolver
+	Log      *slog.Logger
 
 	Fast, Slow, Daily time.Duration
 
@@ -105,6 +110,8 @@ type Poller struct {
 	kick     chan struct{}
 	kickMu   sync.Mutex
 	kickFull bool
+	// announced is the last read of the archive of announced networks (network.go).
+	announced announced
 }
 
 // New returns a Poller with o's zero fields defaulted.
@@ -127,6 +134,9 @@ func New(o Options) *Poller {
 	if o.KickFloor <= 0 {
 		o.KickFloor = DefaultKickFloor
 	}
+	if o.Resolver == nil {
+		o.Resolver = net.DefaultResolver
+	}
 	return &Poller{o: o, fastOK: map[string]bool{}, slowOK: map[string]bool{}, ingestAt: map[string]int64{},
 		imageOK: map[string]bool{}, kick: make(chan struct{}, 1)}
 }
@@ -148,7 +158,7 @@ func (p *Poller) Kick(full bool) {
 	}
 }
 
-// kicked runs the passes a kick asked for.
+// kicked runs the passes a kick asked for, without downloading threat feeds.
 func (p *Poller) kicked(ctx context.Context) {
 	p.kickMu.Lock()
 	full := p.kickFull
@@ -156,8 +166,8 @@ func (p *Poller) kicked(ctx context.Context) {
 	p.kickMu.Unlock()
 	p.logged(ctx, "fast", p.PassFast)
 	if full {
-		p.logged(ctx, "slow", p.PassSlow)
-		p.logged(ctx, "daily", p.PassDaily)
+		p.logged(ctx, "slow", func(ctx context.Context) error { return p.passSlow(ctx, fetchNone) })
+		p.logged(ctx, "daily", func(ctx context.Context) error { return p.passDaily(ctx, fetchNone) })
 	}
 }
 
@@ -324,7 +334,7 @@ func (ps *pass) finish(ctx context.Context) error {
 // PassFast scans the own images not read yet and fetches their bundled advisories, fetches the fast advisory
 // sources and the releases of every product (and the Boot BOMs), then judges and marks the running versions it
 // ingested as judged, except those whose Boot BOM fetch failed. No other pass marks: the per-version sources are
-// fetched only here.
+// fetched only here. Last it resolves the network entries and checks them against the threat feeds already cached.
 func (p *Poller) PassFast(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -383,6 +393,9 @@ func (p *Poller) PassFast(ctx context.Context) error {
 		}
 		ps.changed = true
 	}
+	if err := p.network(ctx, ps, fetchNone); err != nil {
+		return err
+	}
 	return ps.finish(ctx)
 }
 
@@ -421,8 +434,11 @@ func (p *Poller) unjudgedImages(ctx context.Context) (map[string][]string, error
 }
 
 // PassSlow retries the own-image scans that failed, fetches NVD, then refreshes KEV and nuclei (after NVD, so the
-// vulns NVD brought in get their flags in the same pass), then judges.
-func (p *Poller) PassSlow(ctx context.Context) error {
+// vulns NVD brought in get their flags in the same pass), then judges. Last it refreshes the threat feeds that are due
+// and checks the network entries.
+func (p *Poller) PassSlow(ctx context.Context) error { return p.passSlow(ctx, fetchAll) }
+
+func (p *Poller) passSlow(ctx context.Context, fetch networkFetch) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	ps := p.begin()
@@ -442,11 +458,17 @@ func (p *Poller) PassSlow(ctx context.Context) error {
 	if err := p.judgeAll(ctx, ps); err != nil {
 		return err
 	}
+	if err := p.network(ctx, ps, fetch); err != nil {
+		return err
+	}
 	return ps.finish(ctx)
 }
 
-// PassDaily refreshes EPSS, Red Hat and the release cycles, judges and takes the day's snapshot.
-func (p *Poller) PassDaily(ctx context.Context) error {
+// PassDaily refreshes EPSS, Red Hat and the release cycles, judges and takes the day's snapshot. Last it refreshes
+// Spamhaus DROP and the announced networks if due and checks the network entries.
+func (p *Poller) PassDaily(ctx context.Context) error { return p.passDaily(ctx, fetchInfo) }
+
+func (p *Poller) passDaily(ctx context.Context, fetch networkFetch) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	ps := p.begin()
@@ -470,5 +492,8 @@ func (p *Poller) PassDaily(ctx context.Context) error {
 		return err
 	}
 	ps.changed = true
+	if err := p.network(ctx, ps, fetch); err != nil {
+		return err
+	}
 	return ps.finish(ctx)
 }
