@@ -19,13 +19,20 @@ import (
 )
 
 func main() {
-	// A bad AGENT_LOG_LEVEL fails boot instead of logging at info.
-	log, err := logging.Setup(logging.Options{Level: os.Getenv("AGENT_LOG_LEVEL"), LevelVar: "AGENT_LOG_LEVEL"})
+	printOnly := len(os.Args) > 1 && os.Args[1] == "print"
+	opts := logging.Options{LevelVar: "AGENT_LOG_LEVEL", Format: logging.ECS, Service: "radar-agent"}
+	if printOnly {
+		opts.Format = logging.Text // run by hand, read by a person
+	}
+	// First at the default level: a bad AGENT_LOG_LEVEL fails boot, and that line has the log's format too.
+	_, _ = logging.Setup(opts)
+	opts.Level = os.Getenv("AGENT_LOG_LEVEL")
+	log, err := logging.Setup(opts)
 	if err != nil {
 		slog.Error("fatal", logging.Err(err))
 		os.Exit(1)
 	}
-	os.Exit(start(log, len(os.Args) > 1 && os.Args[1] == "print"))
+	os.Exit(start(log, printOnly))
 }
 
 // start runs the report loop, or with printOnly collects once and writes the report to stdout; it returns the exit
@@ -48,13 +55,13 @@ func start(log *slog.Logger, printOnly bool) int {
 	if printOnly {
 		return printReport(collectFn(ctx), log)
 	}
-	log.Info("starting radar-agent", "version", version.String(), "hub", cfg.HubURL, "sockets", cfg.Sockets,
-		"interval", cfg.Interval)
+	log.Info("started", "url", cfg.HubURL, "sockets", cfg.Sockets, "interval", cfg.Interval)
 	hub := client.New(cfg.HubURL, cfg.Token, version.String(), nil)
 	if err := agent.Run(ctx, cfg, hub.Post, collectFn, log); err != nil {
 		log.Error("fatal", logging.Err(err))
 		return 1
 	}
+	log.Info("stopped")
 	return 0
 }
 

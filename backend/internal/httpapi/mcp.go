@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/trick77/ship/kit/httpx"
+	"github.com/trick77/ship/kit/logging"
 	kitsecret "github.com/trick77/ship/kit/secret"
 	"github.com/trick77/ship/kit/version"
 	"github.com/trick77/toolkit/mcpserver"
@@ -107,7 +108,7 @@ func requireBearer(token string) func(http.Handler) http.Handler {
 
 // mcpFailed logs a tool's store error and gives the model a result without its text.
 func (a *api) mcpFailed(tool string, err error) mcpserver.Result {
-	a.d.Log.Error("mcp tool failed", "tool", tool, "err", err)
+	a.d.Log.Error("mcp tool failed", "tool", tool, logging.Err(err))
 	return mcpserver.ErrorResult("internal error")
 }
 

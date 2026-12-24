@@ -355,14 +355,14 @@ func (s *Service) ensureOwn(ctx context.Context, done map[string]bool, p store.I
 	created, err := s.o.Store.UpsertImageProduct(ctx, p, s.o.Now())
 	switch {
 	case errors.Is(err, store.ErrProductTaken):
-		s.o.Log.Warn("own image left unassigned: product id taken", "image", p.Image, "id", p.ID)
+		s.o.Log.Warn("own image left unassigned: product id taken", "image", p.Image, "product", p.ID)
 		done[p.ID] = false
 		return false, nil
 	case err != nil:
 		return false, err
 	}
 	if created {
-		s.o.Log.Info("image product created", "image", p.Image, "id", p.ID)
+		s.o.Log.Info("image product created", "image", p.Image, "product", p.ID)
 	}
 	done[p.ID] = true
 	return true, nil

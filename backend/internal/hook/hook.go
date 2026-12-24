@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/trick77/ship/kit/logging"
 	kitversion "github.com/trick77/ship/kit/version"
 
 	"github.com/trick77/radar/internal/store"
@@ -126,7 +127,7 @@ func (d *Deliverer) Run(ctx context.Context) error {
 		}
 		failed++
 		lastErr = postErr.Error()
-		d.o.Log.Warn("hook not delivered", "delivery", h.ID, "attempt", h.Attempts+1, "error", lastErr)
+		d.o.Log.Warn("hook not delivered", "delivery", h.ID, "attempt", h.Attempts+1, logging.Err(postErr))
 		if err := st.MarkHookFailed(ctx, h.ID, lastErr, at); err != nil {
 			return err
 		}

@@ -1,8 +1,11 @@
 package collect
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"maps"
 	"net"
 	"net/http"
@@ -186,6 +189,31 @@ func TestContainers_inspectRetriedThenCached(t *testing.T) {
 	}
 	if n.Load() != 2 {
 		t.Errorf("inspects = %d, want 2", n.Load())
+	}
+}
+
+// An image with too many version variables is logged once, not with every collection.
+func TestContainers_cutVersionEnvLoggedOnce(t *testing.T) {
+	vars := make([]string, maxVersionEnv+1)
+	for i := range vars {
+		vars[i] = fmt.Sprintf("V%02d_VERSION=1.0", i)
+	}
+	env, err := json.Marshal(vars)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sock, _ := envAPI(t, string(env))
+	rt := New(sock)
+	var logs bytes.Buffer
+	rt.log = slog.New(slog.NewTextHandler(&logs, nil))
+	for range 2 {
+		got, warnings, err := rt.Containers(context.Background())
+		if err != nil || len(warnings) != 0 || len(got) != 1 || len(got[0].VersionEnv) != maxVersionEnv {
+			t.Fatalf("Containers = %+v, %q, %v", got, warnings, err)
+		}
+	}
+	if out := logs.String(); strings.Count(out, "version variables cut") != 1 || !strings.Contains(out, "found=17") {
+		t.Errorf("log = %q, want one line with found=17", out)
 	}
 }
 
