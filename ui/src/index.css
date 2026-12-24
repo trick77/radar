@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 /* Self-hosted variable text fonts (src/fonts/): sans for the interface, serif
-   for titles and prose, mono for versions and ids. */
+   for page titles and prose, mono for versions and ids. */
 @font-face {
   font-family: "Radar Sans";
   src: url("./fonts/SansWebVariable-TextRegular.woff2") format("woff2");
@@ -46,8 +46,8 @@
   --color-line: #4b4a46;
   --color-ink: #faf9f5;
   --color-text: #e8e6dc;
-  --color-muted: #9c9a92;
-  --color-faint: #8f8b82;
+  --color-muted: #a3a097;
+  --color-faint: #85827a;
   /* The states: act now, act soon, keep an eye on, fixed, over. */
   --color-now: #d9534f;
   --color-soon: #e0b46a;
@@ -66,15 +66,22 @@
 :root {
   --now-wash: rgb(217 83 79 / 0.12);
   --soon-wash: rgb(224 180 106 / 0.1);
-  --soon-line: rgb(224 180 106 / 0.38);
-  --safe-wash: rgb(95 169 122 / 0.12);
   --row-wash: rgb(255 255 255 / 0.025);
   /* No fix yet: hatched in the colour of now, since it is as urgent but there
-     is nothing to install. */
+     is nothing to install. Hairlines, or a small bar turns into a red lump. */
   --hatch: repeating-linear-gradient(
     135deg,
-    var(--color-now) 0 2px,
-    transparent 2px 6px
+    rgb(217 83 79 / 0.6) 0 1px,
+    transparent 1px 4px
+  );
+  --hatch-line: inset 0 0 0 1px rgb(217 83 79 / 0.65);
+  /* The line down the left of a row that asks for something. */
+  --mark-now: linear-gradient(var(--color-now), var(--color-now));
+  --mark-soon: linear-gradient(var(--color-soon), var(--color-soon));
+  --mark-nofix: repeating-linear-gradient(
+    to bottom,
+    var(--color-now) 0 4px,
+    transparent 4px 8px
   );
 }
 
@@ -124,22 +131,21 @@ body {
 }
 
 @layer components {
-  /* The page frame: the bar's line runs the full width, its content sits on
-     the page's edges. */
+  /* The page frame. There are no boxes: what belongs together stands under one
+     line, a row is set off by a hairline. */
   .top {
     --edge: 24px;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 4px;
-    padding: 8px max(var(--edge), calc((100% - 1440px) / 2 + var(--edge)));
-    border-bottom: 1px solid var(--color-raised);
+    padding: 8px max(var(--edge), calc((100% - 1200px) / 2 + var(--edge)));
     font-size: 14px;
   }
   .wordmark {
     margin-right: 16px;
     color: var(--color-ink);
-    font: 400 24px/44px var(--font-serif);
+    font: 400 22px/32px var(--font-serif);
   }
   .wordmark:hover {
     text-decoration: none;
@@ -149,17 +155,16 @@ body {
     gap: 4px;
   }
   .nav a {
-    padding: 0 12px;
-    border-radius: 8px;
+    padding: 0 10px;
     color: var(--color-muted);
-    line-height: 44px;
+    line-height: 32px;
   }
   .nav a:hover {
     color: var(--color-ink);
     text-decoration: none;
   }
   .nav a.on {
-    background: var(--color-raised);
+    box-shadow: inset 0 -1px 0 var(--color-ink);
     color: var(--color-ink);
   }
   .top-end {
@@ -191,46 +196,34 @@ body {
     white-space: nowrap;
   }
   .signout {
-    min-height: 44px;
-    padding: 0 12px;
-    border: 1px solid var(--color-border);
-    border-radius: 8px;
+    min-height: 32px;
     white-space: nowrap;
     cursor: pointer;
   }
   .signout:hover {
-    border-color: var(--color-line);
     color: var(--color-ink);
   }
   .page {
-    max-width: 1440px;
+    max-width: 1200px;
     margin: 0 auto;
-    padding: 22px 24px 64px;
+    padding: 40px 24px 80px;
   }
 
-  /* What belongs together sits on a panel. A wide table scrolls inside it. */
+  /* What belongs together stands under one line. A wide table scrolls inside. */
   .panel {
     overflow-x: auto;
-    border: 1px solid var(--color-border);
-    border-radius: 12px;
-    background: linear-gradient(#20201e, var(--color-panel));
-    box-shadow:
-      inset 0 1px 0 rgb(255 255 255 / 0.03),
-      0 12px 30px rgb(0 0 0 / 0.28);
+    border-top: 1px solid var(--color-line);
   }
   .pad {
-    padding: 14px 18px 16px;
+    padding: 16px 0;
   }
   .title + .panel,
   .title + .error-note + .panel {
-    margin-top: 18px;
+    margin-top: 32px;
   }
   .empty {
     padding: 16px 0;
     color: var(--color-muted);
-  }
-  .panel > .empty {
-    padding-inline: 18px;
   }
   .pad > .empty {
     padding: 0;
@@ -249,28 +242,44 @@ body {
     color: inherit;
   }
   .title {
-    max-width: 40ch;
-    font: 400 32px/1.25 var(--font-serif);
+    max-width: 26ch;
+    font: 400 44px/1.1 var(--font-serif);
     text-wrap: balance;
     overflow-wrap: anywhere;
   }
   .title-long {
+    max-width: 36ch;
     margin-top: 10px;
-    font-size: 27px;
-    line-height: 1.25;
+    font-size: 30px;
+    line-height: 1.2;
+  }
+  /* A page whose first sentence says how things stand: its name stands small
+     above it. */
+  .title.kick {
+    max-width: none;
+    color: var(--color-muted);
+    font: 400 14px/1.5 var(--font-sans);
   }
   .lead {
-    margin: 6px 0 0;
+    margin: 12px 0 0;
     max-width: 90ch;
     color: var(--color-muted);
+    font-size: 16px;
     overflow-wrap: anywhere;
   }
   .lead :is(a, b, .ver) {
     color: var(--color-text);
   }
+  .lead.say {
+    max-width: 24ch;
+    margin-top: 4px;
+    color: var(--color-ink);
+    font: 400 44px/1.1 var(--font-serif);
+    text-wrap: balance;
+  }
   .h2 {
-    margin: 30px 0 10px;
-    font: 400 19px/1.4 var(--font-serif);
+    margin: 56px 0 10px;
+    font: 600 14px/1.5 var(--font-sans);
   }
   .h2 small {
     margin-left: 10px;
@@ -283,7 +292,7 @@ body {
     flex-wrap: wrap;
     gap: 2px 14px;
     align-items: baseline;
-    margin: 30px 0 10px;
+    margin: 56px 0 10px;
   }
   .sec .h2 {
     margin: 0;
@@ -315,7 +324,7 @@ body {
     font-size: 0.94em;
   }
   .code {
-    color: var(--color-muted);
+    color: var(--color-faint);
     overflow-wrap: anywhere;
   }
   .ver {
@@ -337,11 +346,12 @@ body {
   .dot {
     flex: none;
     display: inline-block;
-    width: 8px;
-    height: 8px;
+    width: 6px;
+    height: 6px;
     margin-right: 8px;
     border-radius: 50%;
     background: var(--color-closed);
+    vertical-align: 0.1em;
   }
   .dot-ok {
     background: var(--color-safe);
@@ -356,12 +366,12 @@ body {
   .btn {
     display: inline-flex;
     align-items: center;
-    min-height: 44px;
-    padding: 0 18px;
+    min-height: 36px;
+    padding: 0 16px;
     border: 1px solid var(--color-line);
-    border-radius: 8px;
+    border-radius: 2px;
     color: var(--color-ink);
-    font: 500 15px var(--font-sans);
+    font: 500 14px var(--font-sans);
     cursor: pointer;
   }
   .btn:hover {
@@ -420,7 +430,7 @@ body {
   }
   .setrun-err {
     flex-basis: 100%;
-    color: var(--color-now);
+    color: var(--color-danger);
     overflow-wrap: anywhere;
   }
   .todo > .setrun,
@@ -429,11 +439,9 @@ body {
   }
   .error-note,
   .scan-note {
-    margin: 18px 0 0;
-    padding: 12px 18px;
-    border: 1px solid var(--color-now);
-    border-radius: 12px;
-    background: var(--now-wash);
+    margin: 24px 0 0;
+    padding: 10px 16px;
+    background: var(--now-wash) var(--mark-now) no-repeat left / 2px 100%;
     overflow-wrap: anywhere;
   }
   .error-note {
@@ -444,9 +452,37 @@ body {
     justify-content: space-between;
   }
   .scan-note {
-    border-color: var(--soon-line);
-    background: var(--soon-wash);
+    background: var(--soon-wash) var(--mark-soon) no-repeat left / 2px 100%;
     list-style: none;
+  }
+
+  /* The line down the left of a row that asks for something: solid for an
+     action, broken where there is nothing to install. A muted row has none. */
+  .actions > li,
+  .nets > li,
+  .lane,
+  .t td:first-child {
+    background-image: var(--mark, none);
+    background-size: 2px 100%;
+    background-repeat: no-repeat;
+  }
+  .actions > li:has(.act-badge .do-now),
+  .nets > li:has(.hit .do-now),
+  .lane-now,
+  .t tr:has(> td:first-child .do-now) {
+    --mark: var(--mark-now);
+  }
+  .actions > li:has(.act-badge .do-soon),
+  .lane-soon,
+  .t tr:has(> td:first-child .do-soon) {
+    --mark: var(--mark-soon);
+  }
+  .lane-nofix,
+  .t tr:has(> td:first-child .do-nofix) {
+    --mark: var(--mark-nofix);
+  }
+  .t tr.quiet {
+    --mark: none;
   }
 
   /* Bars of findings over time. One class per state sets colour, height and
@@ -460,25 +496,24 @@ body {
     top: 0;
     bottom: 0;
     width: 1px;
-    background: var(--color-raised);
+    background: var(--color-border);
   }
   .xbars {
     position: relative;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 3px;
     padding-top: 6px;
   }
   .xbar {
     position: relative;
-    height: 10px;
+    height: 6px;
     --bar: var(--color-now);
   }
   .xbar i {
     position: absolute;
     inset: 0 auto 0 0;
     min-width: 3px;
-    border-radius: 3px 0 0 3px;
     background: var(--bar);
   }
   .xbar-soon {
@@ -486,22 +521,23 @@ body {
   }
   .xbar-nofix i {
     background: var(--hatch);
-    box-shadow: inset 0 0 0 1.5px var(--color-now);
+    box-shadow: var(--hatch-line);
   }
   .xbar-watch {
     --bar: var(--color-watch);
-    height: 4px;
   }
+  /* Over: a thin line that ends in a dot, so it does not read as an axis. */
   .xbar-closed {
     --bar: var(--color-closed);
-    height: 4px;
+    height: 2px;
+    margin: 2px 0;
   }
   .xbar-closed b {
     position: absolute;
     top: -2px;
-    width: 8px;
-    height: 8px;
-    margin-left: -4px;
+    width: 6px;
+    height: 6px;
+    margin-left: -3px;
     border-radius: 50%;
     background: var(--color-closed);
   }
@@ -512,7 +548,6 @@ body {
   }
   .xkey i {
     width: 100%;
-    border-radius: 2px;
   }
   .xmore {
     position: relative;
@@ -525,16 +560,14 @@ body {
     position: relative;
     height: 20px;
     color: var(--color-faint);
-    font: 400 12px var(--font-sans);
-    letter-spacing: 0;
-    text-transform: none;
+    font: 400 12.5px var(--font-sans);
   }
   .axis span {
     position: absolute;
   }
   .axis .axis-now {
     right: 0;
-    color: var(--color-text);
+    color: var(--color-muted);
   }
   @container (max-width: 420px) {
     .axis .axis-late {
@@ -555,53 +588,51 @@ body {
     align-items: center;
   }
 
-  /* The overview: a tile per action, then a lane per product, grouped by what
+  /* Software: a figure per action, then a lane per product, grouped by what
      it asks for. */
   .tiles {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 14px;
-    margin-top: 18px;
+    margin-top: 40px;
+    border-top: 1px solid var(--color-line);
   }
   .tile {
     display: block;
-    padding: 14px 18px 16px;
-    border-top-width: 2px;
+    padding: 16px 24px 4px;
+    border-top: 0;
+    border-left: 1px solid var(--color-border);
+  }
+  .tile:first-child {
+    padding-left: 0;
+    border-left: 0;
   }
   .tile:hover {
-    border-color: var(--color-line);
     text-decoration: none;
   }
+  .tile:hover .tile-k {
+    color: var(--color-ink);
+  }
+  /* The small words above a column or a group of controls. */
   .tile-k,
   .lane-head,
   .t th,
   .flabel {
-    color: var(--color-faint);
-    font-size: 11.5px;
-    font-weight: 500;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
+    color: var(--color-muted);
+    font-size: 13px;
+    font-weight: 400;
   }
   .tile-v {
-    margin: 4px 0 10px;
+    margin: 2px 0 10px;
     color: var(--color-ink);
-    font: 400 34px/1.15 var(--font-serif);
+    font: 400 32px/1.2 var(--font-serif);
   }
   .tile-v small {
     margin-left: 8px;
     color: var(--color-muted);
     font: 400 13px var(--font-sans);
   }
-  .tile-now {
-    border-top-color: var(--color-now);
-    background: linear-gradient(var(--now-wash), var(--color-panel));
-  }
   .tile-now .tile-v {
     color: var(--color-danger);
-  }
-  .tile-soon {
-    border-top-color: var(--color-soon);
-    background: linear-gradient(var(--soon-wash), var(--color-panel));
   }
   .tile-soon .tile-v {
     color: var(--color-soon);
@@ -609,11 +640,10 @@ body {
   .segs {
     display: flex;
     gap: 2px;
-    height: 10px;
+    height: 4px;
   }
   .segs i {
     flex: 1;
-    border-radius: 2px;
     background: var(--color-raised);
   }
   .segs .seg-now {
@@ -624,7 +654,7 @@ body {
   }
   .segs .seg-nofix {
     background: var(--hatch);
-    box-shadow: inset 0 0 0 1.5px var(--color-now);
+    box-shadow: var(--hatch-line);
   }
   .segs .seg-watch {
     background: var(--color-watch);
@@ -632,62 +662,61 @@ body {
   .lane,
   .lane-head {
     display: grid;
-    grid-template-columns: 230px minmax(0, 1fr) 290px;
-    gap: 10px 28px;
-    padding: 16px 18px;
+    grid-template-columns: 220px minmax(0, 1fr) 280px;
+    gap: 8px 32px;
+    padding: 20px 0 20px 16px;
   }
   .lane {
-    border-top: 1px solid var(--color-raised);
+    border-top: 1px solid var(--color-border);
   }
   .lane-head {
-    padding-block: 10px 4px;
+    padding-block: 8px 4px;
   }
   .lane .prod {
     align-items: flex-start;
     gap: 12px;
   }
   .lane h3 {
-    font: 400 18px/1.3 var(--font-serif);
+    font: 500 17px/1.4 var(--font-sans);
     overflow-wrap: anywhere;
   }
   .lane-why {
     display: flex;
     flex-wrap: wrap;
-    gap: 4px 10px;
+    gap: 4px 12px;
     align-items: baseline;
-    margin-top: 10px;
+    margin-top: 12px;
     color: var(--color-muted);
     font-size: 14px;
   }
   .lane-why a {
     min-width: 0;
-    color: var(--color-ink);
+    color: var(--color-text);
     overflow-wrap: anywhere;
   }
   .todo + .todo {
-    margin-top: 14px;
+    margin-top: 16px;
   }
   .todo-act {
     color: var(--color-ink);
-    font-size: 16px;
-    font-weight: 600;
+    font-size: 15px;
+    font-weight: 500;
     line-height: 1.4;
     overflow-wrap: anywhere;
   }
   .todo-quiet {
     color: var(--color-muted);
-    font-weight: 500;
+    font-weight: 400;
   }
   .meter {
     display: flex;
     gap: 2px;
-    height: 6px;
-    margin: 7px 0 5px;
+    height: 4px;
+    margin: 8px 0 6px;
   }
   .meter i {
     flex: 1;
-    max-width: 34px;
-    border-radius: 2px;
+    max-width: 32px;
     background: var(--color-raised);
   }
   .meter i.on {
@@ -699,11 +728,11 @@ body {
   .rest {
     display: grid;
     grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
-    gap: 0 18px;
+    gap: 0 48px;
     align-items: start;
   }
 
-  /* Lists on a panel, a line per row. */
+  /* Lists, a line per row. */
   .plainlist {
     margin: 0;
     padding: 0;
@@ -711,19 +740,16 @@ body {
   }
   .rows > li {
     display: grid;
-    gap: 4px 14px;
+    gap: 4px 16px;
     align-items: center;
-    min-height: 42px;
-    padding: 7px 18px;
-    border-bottom: 1px solid var(--color-raised);
+    min-height: 44px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--color-border);
     font-size: 14px;
     overflow-wrap: anywhere;
   }
-  .rows > li:last-child {
-    border-bottom: 0;
-  }
   .act > li {
-    grid-template-columns: 84px 126px 150px minmax(0, 1fr);
+    grid-template-columns: 84px 72px 150px minmax(0, 1fr);
   }
   .act time {
     color: var(--color-muted);
@@ -731,7 +757,7 @@ body {
   }
   /* A name with its dot, and what is worth knowing about it on the right. */
   .facts > li {
-    grid-template-columns: 8px minmax(110px, 1fr) minmax(0, max-content);
+    grid-template-columns: 6px minmax(110px, 1fr) minmax(0, max-content);
   }
   .facts .dot,
   .why .dot {
@@ -752,70 +778,70 @@ body {
     flex: none;
     display: grid;
     place-items: center;
-    width: 34px;
-    height: 34px;
+    width: 32px;
+    height: 32px;
     border: 1px solid var(--color-border);
-    border-radius: 9px;
-    background: var(--color-raised);
+    border-radius: 4px;
   }
   .ico img {
     display: block;
-    width: 19px;
-    height: 19px;
+    width: 18px;
+    height: 18px;
   }
   .ico-letter {
-    font: 500 18px/1 var(--font-serif);
+    color: var(--color-muted);
+    font: 500 15px/1 var(--font-sans);
   }
   .ico-sm {
-    width: 22px;
-    height: 22px;
-    border-radius: 6px;
+    width: 20px;
+    height: 20px;
+    border-radius: 3px;
   }
   .ico-sm img {
-    width: 13px;
-    height: 13px;
+    width: 12px;
+    height: 12px;
   }
   .ico-sm.ico-letter {
-    font-size: 13px;
+    font-size: 11.5px;
   }
   .ico-lg {
-    width: 46px;
-    height: 46px;
-    border-radius: 12px;
+    width: 44px;
+    height: 44px;
   }
   .ico-lg img {
-    width: 26px;
-    height: 26px;
+    width: 24px;
+    height: 24px;
   }
   .ico-lg.ico-letter {
-    font-size: 25px;
+    font-size: 20px;
   }
 
-  /* Tables: a line per row, on a panel. */
+  /* Tables: a line per row. */
   table.t {
     width: 100%;
     border-collapse: collapse;
     font-size: 14px;
   }
   .t th {
-    padding: 10px 14px;
+    padding: 10px 14px 8px;
     border-bottom: 1px solid var(--color-border);
     text-align: left;
     white-space: nowrap;
   }
   .t td {
-    padding: 10px 14px;
-    border-bottom: 1px solid var(--color-raised);
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--color-border);
     vertical-align: top;
   }
   .t tr > :first-child {
-    padding-left: 18px;
+    padding-left: 0;
   }
   .t tr > :last-child {
-    padding-right: 18px;
+    padding-right: 0;
   }
-  .t tbody:last-child tr:last-child td {
-    border-bottom: 0;
+  /* Room for the line down the left where the first column is the action. */
+  .t:has(td:first-child .do) tr > :first-child {
+    padding-left: 16px;
   }
   .t .num {
     text-align: right;
@@ -833,7 +859,7 @@ body {
   }
   tr.go:hover td,
   .row-you td {
-    background: var(--row-wash);
+    background-color: var(--row-wash);
   }
   tr.quiet td {
     color: var(--color-muted);
@@ -843,16 +869,14 @@ body {
     position: relative;
     display: block;
     width: 72px;
-    height: 6px;
-    margin: 5px 0 0 auto;
-    border-radius: 3px;
-    background: var(--color-raised);
+    height: 2px;
+    margin: 6px 0 0 auto;
+    background: var(--color-border);
   }
   .gauge i {
     position: absolute;
     inset: 0 auto 0 0;
-    min-width: 3px;
-    border-radius: 3px;
+    min-width: 2px;
     background: var(--color-watch);
   }
   .gauge-hot i {
@@ -862,52 +886,49 @@ body {
     background: var(--color-closed);
   }
 
-  /* Badges: an action (.do), a signal (.pill), what is yours (.t .you). */
+  /* Words in the colour of their state: an action (.do), a signal (.pill),
+     what is yours (.t .you). No boxes around them. */
   .do,
   .pill,
   .t .you {
-    display: inline-block;
-    padding: 2px 9px;
-    border-radius: 6px;
-    background: var(--color-raised);
     color: var(--color-muted);
-    font: 600 11.5px/1.6 var(--font-sans);
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
+    font: 400 13px/1.5 var(--font-sans);
     white-space: nowrap;
   }
+  .do {
+    font-weight: 500;
+  }
   .do-now {
-    background: var(--color-now);
-    color: #fff;
+    color: var(--color-danger);
   }
   .do-soon,
   .pill.warn-t {
-    background: var(--soon-wash);
-    box-shadow: inset 0 0 0 1px var(--soon-line);
     color: var(--color-soon);
   }
   .do-nofix {
-    background: none;
-    box-shadow: inset 0 0 0 1px var(--color-now);
     color: var(--color-danger);
+    text-decoration: underline dashed 1px var(--color-now);
+    text-underline-offset: 4px;
   }
   .do-clear {
-    background: var(--safe-wash);
     color: var(--color-safe);
   }
   .pill.pill-hot {
-    background: var(--now-wash);
     color: var(--color-danger);
   }
   tr.quiet :is(.do, .pill) {
-    background: var(--color-raised);
-    box-shadow: none;
     color: var(--color-muted);
+    text-decoration: none;
   }
+  /* Several words in a row read as a list. */
   .pills {
     display: inline-flex;
     flex-wrap: wrap;
-    gap: 4px 6px;
+    gap: 0 6px;
+  }
+  .pills > :not(:last-child)::after {
+    content: ",";
+    color: var(--color-muted);
   }
   .cnt-z {
     color: var(--color-faint);
@@ -918,33 +939,30 @@ body {
     flex-wrap: wrap;
     gap: 8px;
     align-items: center;
-    margin: 18px 0;
+    margin: 32px 0 24px;
   }
   .chip,
-  .select,
-  .search {
-    min-height: 40px;
-    padding: 0 14px;
+  .select {
+    min-height: 32px;
+    padding: 0 12px;
     border: 1px solid var(--color-border);
-    border-radius: 8px;
+    border-radius: 2px;
     background: transparent;
     color: var(--color-text);
     font: 400 14px var(--font-sans);
   }
   .chip {
     display: inline-flex;
-    gap: 10px;
+    gap: 8px;
     align-items: center;
     cursor: pointer;
   }
   .chip:hover,
-  .select:hover,
-  .search:hover {
+  .select:hover {
     border-color: var(--color-line);
   }
   .chip.sel {
-    border-color: var(--color-line);
-    background: var(--color-raised);
+    border-color: var(--color-ink);
     color: var(--color-ink);
   }
   .toggle input {
@@ -954,35 +972,50 @@ body {
   .select {
     background: var(--color-bg);
   }
+  /* A field to type in: a line to write on. */
   .search {
-    width: 300px;
+    width: 280px;
+    min-height: 32px;
     margin-left: auto;
+    border-bottom: 1px solid var(--color-line);
+    background: transparent;
+    color: var(--color-ink);
+    font: 400 14px var(--font-sans);
+  }
+  .search::placeholder {
+    color: var(--color-faint);
+  }
+  .search:hover,
+  .search:focus {
+    border-color: var(--color-ink);
+  }
+  .search:focus {
+    outline: 0;
   }
 
-  /* A product: what is left open after each upgrade. The list's ground shows
-     through the gaps as the lines between the steps. */
+  /* A product: what is left open after each upgrade, a column per step. */
   .steps {
     display: flex;
     flex-wrap: wrap;
-    gap: 1px;
     margin: 0;
     padding: 0;
-    background: var(--color-raised);
     list-style: none;
   }
   .steps + .steps {
-    margin-top: 14px;
+    margin-top: 16px;
   }
   .step {
     flex: 1 1 240px;
     min-width: 0;
-    padding: 18px;
-    background: var(--color-panel);
+    padding: 20px 24px;
+    border-left: 1px solid var(--color-border);
   }
-  .step-pick {
-    background: linear-gradient(var(--safe-wash), transparent 75%)
-      var(--color-panel);
-    box-shadow: inset 0 2px 0 var(--color-safe);
+  .step:first-child {
+    padding-left: 0;
+    border-left: 0;
+  }
+  .step-pick .step-ver {
+    color: var(--color-safe);
   }
   .step-stack {
     display: flex;
@@ -990,13 +1023,12 @@ body {
     justify-content: flex-end;
     height: 121px;
     padding-bottom: 4px;
-    border-bottom: 1px solid var(--color-border);
+    border-bottom: 1px solid var(--color-line);
   }
   .step-stack i {
     flex: none;
     display: block;
-    max-width: 190px;
-    border-radius: 3px;
+    max-width: 120px;
     background: var(--color-now);
   }
   .step-stack .st-soon {
@@ -1004,46 +1036,43 @@ body {
   }
   .step-stack .st-nofix {
     background: var(--hatch);
-    box-shadow: inset 0 0 0 1.5px var(--color-now);
+    box-shadow: var(--hatch-line);
   }
   .step-stack .st-watch {
     background: var(--color-watch);
   }
   .step-stack .st-unsure {
     background: transparent;
-    box-shadow: inset 0 0 0 1.5px var(--color-closed);
+    box-shadow: inset 0 0 0 1px var(--color-closed);
   }
   .step-stack .st-none {
-    height: 3px;
+    height: 2px;
     background: var(--color-safe);
   }
   .step-head {
     display: flex;
     flex-wrap: wrap;
-    gap: 4px 10px;
-    align-items: center;
+    gap: 2px 12px;
+    align-items: baseline;
     margin-top: 12px;
   }
   .step-ver {
     color: var(--color-ink);
-    font: 400 18px/1.4 var(--font-mono);
+    font: 400 20px/1.4 var(--font-mono);
     overflow-wrap: anywhere;
   }
   .step-open {
     margin-top: 4px;
-    font-weight: 600;
   }
 
   /* Versions, release lines, components. */
   /* It names versions: their case counts. */
   .t .you {
     margin-left: 10px;
-    letter-spacing: 0;
-    text-transform: none;
     white-space: normal;
   }
   .vtable tr.vline td {
-    padding-top: 18px;
+    padding-top: 20px;
     padding-bottom: 8px;
     color: var(--color-muted);
   }
@@ -1121,10 +1150,10 @@ body {
     content: "\25BE";
   }
   .comp-more > summary {
-    margin: 14px 0;
+    margin: 16px 0;
   }
   .comp-group {
-    margin-top: 18px;
+    margin-top: 20px;
   }
   .comp-eco {
     margin: 0 0 6px;
@@ -1135,7 +1164,7 @@ body {
     padding: 0;
     list-style: none;
     columns: 2 360px;
-    column-gap: 24px;
+    column-gap: 48px;
     font-size: 14px;
   }
   .comp-list li {
@@ -1149,8 +1178,8 @@ body {
 
   /* A vulnerability. */
   .slate {
-    margin-top: 18px;
-    padding: 24px;
+    margin-top: 32px;
+    padding: 24px 0 8px;
   }
   .slate-head {
     display: flex;
@@ -1165,7 +1194,7 @@ body {
   }
   .verdict {
     margin: 0;
-    font: 400 22px/1.3 var(--font-serif);
+    font: 400 24px/1.3 var(--font-serif);
     overflow-wrap: anywhere;
   }
   .verdict-sub {
@@ -1173,30 +1202,28 @@ body {
     color: var(--color-muted);
   }
   .track {
-    margin-top: 36px;
+    margin-top: 40px;
   }
   .track-name {
     margin-bottom: 20px;
   }
   .track-bar {
     position: relative;
-    height: 14px;
-    border-radius: 4px;
+    height: 8px;
     background: var(--color-raised);
   }
   .track-hit {
     position: absolute;
     inset: 0 auto 0 0;
-    border-radius: 4px;
     background: var(--color-now);
   }
   .track-you {
     position: absolute;
-    top: -9px;
-    width: 32px;
-    height: 32px;
-    margin-left: -16px;
-    border: 6px solid var(--color-panel);
+    top: -8px;
+    width: 24px;
+    height: 24px;
+    margin-left: -12px;
+    border: 5px solid var(--color-bg);
     border-radius: 50%;
     background: var(--color-ink);
   }
@@ -1205,7 +1232,7 @@ body {
     flex-wrap: wrap;
     gap: 10px 16px;
     align-items: center;
-    margin-top: 10px;
+    margin-top: 12px;
   }
   .srcline {
     display: flex;
@@ -1216,18 +1243,16 @@ body {
   .track-fix,
   .track-pre {
     position: absolute;
-    top: -10px;
-    width: 4px;
-    height: 34px;
-    margin-left: -2px;
-    border-radius: 2px;
+    top: -8px;
+    width: 2px;
+    height: 24px;
+    margin-left: -1px;
     background: var(--color-safe);
   }
   .track-pre {
     top: 0;
-    width: 2px;
-    height: 14px;
-    background: var(--color-panel);
+    height: 8px;
+    background: var(--color-bg);
   }
   .track-marks {
     position: relative;
@@ -1255,11 +1280,11 @@ body {
   .cols {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0 18px;
+    gap: 0 48px;
     align-items: start;
   }
   .why > li {
-    grid-template-columns: 8px minmax(0, 1fr);
+    grid-template-columns: 6px minmax(0, 1fr);
     padding-block: 10px;
     color: var(--color-muted);
   }
@@ -1280,7 +1305,7 @@ body {
     overflow-wrap: anywhere;
   }
   .range-rec + .range-rec {
-    margin-top: 22px;
+    margin-top: 24px;
   }
   .range-src {
     display: flex;
@@ -1325,32 +1350,30 @@ body {
   }
   .bar {
     position: relative;
-    height: 8px;
-    border-radius: 4px;
+    height: 4px;
     background: var(--color-raised);
   }
   .bar i {
     position: absolute;
     top: 0;
     bottom: 0;
-    border-radius: 4px;
     background: var(--color-now);
   }
   .bar u {
     position: absolute;
     top: -4px;
     bottom: -4px;
-    width: 3px;
+    width: 2px;
     margin-left: -1px;
     background: var(--color-safe);
   }
   .bar em {
     position: absolute;
-    top: -4px;
-    width: 16px;
-    height: 16px;
-    margin-left: -8px;
-    border: 3px solid var(--color-panel);
+    top: -5px;
+    width: 14px;
+    height: 14px;
+    margin-left: -7px;
+    border: 3px solid var(--color-bg);
     border-radius: 50%;
     background: var(--color-ink);
   }
@@ -1404,12 +1427,12 @@ body {
   .addform {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px;
+    gap: 8px 16px;
     align-items: center;
-    margin: 14px 0 18px;
+    margin: 16px 0 20px;
   }
   .addform .search {
-    width: 250px;
+    width: 240px;
     margin-left: 0;
   }
   .addform .search.short {
@@ -1423,7 +1446,7 @@ body {
   .net-head {
     display: flex;
     flex-wrap: wrap;
-    gap: 14px 32px;
+    gap: 16px 48px;
     align-items: flex-end;
     justify-content: space-between;
   }
@@ -1436,20 +1459,17 @@ body {
     margin: 0;
   }
   .nets-panel {
-    margin-top: 20px;
+    margin-top: 40px;
   }
   .nets > li {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) 64px;
-    gap: 10px 24px;
+    gap: 12px 32px;
     align-items: baseline;
-    padding: 14px 18px;
-    border-bottom: 1px solid var(--color-raised);
+    padding: 20px 0 20px 16px;
+    border-bottom: 1px solid var(--color-border);
     font-size: 14px;
     overflow-wrap: anywhere;
-  }
-  .nets > li:last-child {
-    border-bottom: 0;
   }
   .net-value {
     color: var(--color-ink);
@@ -1464,7 +1484,7 @@ body {
     align-items: baseline;
   }
   .net-block + .net-block {
-    margin-top: 10px;
+    margin-top: 12px;
   }
   .net-remove {
     text-align: right;
@@ -1477,7 +1497,7 @@ body {
     grid-column: 1 / -1;
     display: flex;
     flex-wrap: wrap;
-    gap: 4px 12px;
+    gap: 4px 16px;
     align-items: baseline;
   }
 
@@ -1487,6 +1507,10 @@ body {
     min-height: 24px;
     line-height: 24px;
   }
+  .lead.say.lead-line {
+    min-height: 48px;
+    line-height: 1.1;
+  }
   /* In a line of text, so the line keeps its height. */
   .bone.skeleton {
     display: inline-block;
@@ -1494,21 +1518,21 @@ body {
     vertical-align: middle;
   }
   .areas {
-    margin-top: 20px;
+    margin-top: 48px;
   }
   .area {
     display: grid;
-    grid-template-columns: 132px minmax(0, 1fr);
+    grid-template-columns: 160px minmax(0, 1fr);
     gap: 8px 24px;
-    padding: 18px;
+    padding: 20px 0;
   }
   .area + .area {
-    border-top: 1px solid var(--color-raised);
+    border-top: 1px solid var(--color-border);
   }
   .area h2,
   .area-name {
     color: var(--color-ink);
-    font: 400 19px/1.4 var(--font-serif);
+    font: 600 14px/1.5 var(--font-sans);
   }
   .area-body {
     display: flex;
@@ -1520,16 +1544,16 @@ body {
   .cells {
     flex: 1 0 100%;
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(20px, 1fr));
-    gap: 3px;
+    grid-template-columns: repeat(auto-fit, minmax(14px, 1fr));
+    gap: 2px;
   }
   .cell {
     display: block;
-    height: 30px;
-    border-radius: 3px;
+    height: 20px;
+    border-radius: 1px;
   }
   .cell.skeleton {
-    height: 30px;
+    height: 20px;
   }
   .cell:hover,
   .cell:focus-visible {
@@ -1544,19 +1568,19 @@ body {
   }
   .cell-nofix {
     background: var(--hatch);
-    box-shadow: inset 0 0 0 1.5px var(--color-now);
+    box-shadow: var(--hatch-line);
   }
   .cell-watch {
     background: var(--color-watch);
   }
   .cell-muted {
-    background: var(--color-line);
+    background: var(--color-closed);
   }
   .cell-open {
-    box-shadow: inset 0 0 0 1.5px var(--color-line);
+    box-shadow: inset 0 0 0 1px var(--color-line);
   }
   .cell-clear {
-    background: var(--color-border);
+    background: var(--color-raised);
   }
   .cells-key {
     flex: 1 0 100%;
@@ -1578,7 +1602,7 @@ body {
   .cells-key i {
     width: 10px;
     height: 10px;
-    border-radius: 2px;
+    border-radius: 1px;
   }
   .cells-key b {
     color: var(--color-text);
@@ -1591,26 +1615,24 @@ body {
   .actions > li {
     display: grid;
     grid-template-columns:
-      112px minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, 1.7fr)
-      92px;
-    gap: 4px 20px;
+      96px minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, 1.7fr)
+      72px;
+    gap: 4px 24px;
     align-items: baseline;
     min-height: 68px;
-    padding: 12px 18px;
-    border-bottom: 1px solid var(--color-raised);
+    padding: 18px 0 18px 16px;
+    border-bottom: 1px solid var(--color-border);
     font-size: 14px;
     overflow-wrap: anywhere;
   }
-  .actions > li:last-child {
-    border-bottom: 0;
+  .act-who {
+    color: var(--color-ink);
+    font-size: 17px;
+    font-weight: 500;
   }
-  .act-who,
   .act-what {
     color: var(--color-ink);
     font-size: 15px;
-  }
-  .act-what {
-    font-weight: 500;
   }
   .act-do > div + div {
     margin-top: 6px;
@@ -1627,16 +1649,15 @@ body {
   }
   .mute-title {
     margin: 12px 0;
-    font: 400 22px/1.3 var(--font-serif);
+    font: 400 24px/1.3 var(--font-serif);
     overflow-wrap: anywhere;
   }
   .mute-title .code {
     font-size: 14px;
   }
   .mute-state {
-    margin-top: 18px;
+    margin-top: 20px;
     padding: 12px 16px;
-    border-radius: 8px;
     background: var(--color-raised);
   }
   .mute-note {
@@ -1656,7 +1677,7 @@ body {
     margin: 6px 0 4px;
     padding: 10px 12px;
     border: 1px solid var(--color-line);
-    border-radius: 8px;
+    border-radius: 2px;
     background: var(--color-bg);
     font: 400 15px var(--font-sans);
     resize: vertical;
@@ -1665,14 +1686,13 @@ body {
   .skeleton {
     display: block;
     height: 12px;
-    border-radius: 4px;
+    border-radius: 2px;
     background: var(--color-raised);
     animation: skeleton 1.4s ease-in-out infinite;
   }
   .skeleton-block {
     height: 120px;
-    margin-top: 18px;
-    border-radius: 12px;
+    margin-top: 24px;
   }
 }
 
@@ -1692,10 +1712,14 @@ body {
   .tiles {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .tile:nth-child(odd) {
+    padding-left: 0;
+    border-left: 0;
+  }
   .lane,
   .lane-head {
     grid-template-columns: 190px minmax(0, 1fr) 230px;
-    gap: 10px 20px;
+    gap: 8px 20px;
   }
   .rest,
   .cols {
@@ -1714,12 +1738,16 @@ body {
   .t-cards tr {
     display: block;
   }
+  /* The line down the left runs along the card, not along its first cell. */
   .t-cards tr {
-    padding: 12px 18px;
-    border-bottom: 1px solid var(--color-raised);
+    padding: 12px 0;
+    border-bottom: 1px solid var(--color-border);
+    background-image: var(--mark, none);
+    background-size: 2px 100%;
+    background-repeat: no-repeat;
   }
-  .t-cards tbody:last-child tr:last-child {
-    border-bottom: 0;
+  .t-cards:has(td:first-child .do) tr {
+    padding-left: 16px;
   }
   .t-cards tr > td:is(td, :first-child, :last-child) {
     display: flex;
@@ -1759,7 +1787,7 @@ body {
     white-space: normal;
   }
   .t-cards tr:is(.row-you, .go:hover) {
-    background: var(--row-wash);
+    background-color: var(--row-wash);
   }
   .t-cards .skeleton-row td:is(td, :first-child, :last-child) {
     display: block;
@@ -1768,7 +1796,7 @@ body {
 
 @media (max-width: 1000px) {
   .actions > li {
-    grid-template-columns: 112px minmax(0, 1fr) 92px;
+    grid-template-columns: 96px minmax(0, 1fr) 72px;
   }
   .act-badge,
   .act-age {
@@ -1838,8 +1866,12 @@ body {
   .wordmark {
     margin-right: 8px;
   }
+  /* Room to tap. */
   .nav a {
-    padding: 0 10px;
+    line-height: 44px;
+  }
+  .signout {
+    min-height: 44px;
   }
   .top-end {
     width: 100%;
@@ -1855,18 +1887,25 @@ body {
   .user-name {
     display: none;
   }
-  .signout {
-    padding: 0;
-    border: 0;
-  }
   .page {
-    padding: 16px 16px 48px;
+    padding: 24px 16px 56px;
   }
-  .title {
-    font-size: 26px;
+  .title,
+  .lead.say {
+    font-size: 30px;
+  }
+  .title.kick {
+    font-size: 14px;
   }
   .title-long {
     font-size: 23px;
+  }
+  .h2,
+  .sec {
+    margin-top: 40px;
+  }
+  .sec .h2 {
+    margin-top: 0;
   }
   h2.h2 small {
     display: block;
@@ -1875,11 +1914,13 @@ body {
   .key {
     margin-left: 0;
   }
-  .tiles {
-    gap: 10px;
+  .tiles,
+  .areas,
+  .nets-panel {
+    margin-top: 32px;
   }
   .tile {
-    padding: 12px 14px;
+    padding: 12px 16px 4px;
   }
   .tile-v {
     font-size: 28px;
@@ -1896,9 +1937,22 @@ body {
   .lane-head > :not(.axis) {
     display: none;
   }
+  /* One step below the other: the line between them lies across. */
+  .step,
+  .step:first-child {
+    padding: 16px 0;
+    border-left: 0;
+  }
+  .step + .step {
+    border-top: 1px solid var(--color-border);
+  }
   .search {
     width: 100%;
     margin-left: 0;
+  }
+  .addform .search,
+  .addform .search.short {
+    width: 100%;
   }
   .act > li {
     grid-template-columns: 84px minmax(0, 1fr);
@@ -1907,7 +1961,7 @@ body {
     grid-column: 1 / -1;
   }
   .slate {
-    padding: 18px;
+    padding-top: 20px;
   }
   .verdict {
     font-size: 20px;

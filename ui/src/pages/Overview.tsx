@@ -365,7 +365,7 @@ function Loading() {
   const [cells] = useState(lastCells);
   return (
     <div aria-hidden="true">
-      <p className="lead lead-line">
+      <p className="lead say lead-line">
         <Bone w={230} />
       </p>
       <div className="panel areas">
@@ -432,7 +432,7 @@ function Loaded({ data }: { data: Overview }) {
   }, [products.length]);
   return (
     <>
-      <p className="lead lead-line">
+      <p className="lead say lead-line">
         {items.length === 0
           ? unread
             ? "Nothing found so far, not everything is checked yet"
@@ -501,7 +501,7 @@ export function OverviewPage({ state }: { state: ApiState<Overview> }) {
   const { data, error, reload } = state;
   return (
     <>
-      <h1 className="title">Overview</h1>
+      <h1 className="title kick">Overview</h1>
       {error && <ErrorNote error={error} onRetry={reload} stale={!!data} />}
       {data ? <Loaded data={data} /> : !error && <Loading />}
     </>

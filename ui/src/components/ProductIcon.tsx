@@ -1,4 +1,4 @@
-// A product's logo on the dark tile, or its initial in the serif face.
+// A product's logo in a small frame, or its initial.
 import type { ProductRow } from "../api/types";
 import image from "../icons/image.svg";
 import moodle from "../icons/moodle.svg";
