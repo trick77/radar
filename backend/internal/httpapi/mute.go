@@ -237,7 +237,14 @@ func (a *api) applyListingMute(r *http.Request, l store.NetListing, req muteRequ
 	ctx, st, now := r.Context(), a.d.Store, a.now()
 	act := store.Activity{At: now, Kind: "muted", Text: l.Subject + " muted"}
 	if req.Action == actionMute {
-		if err := st.SetNetMute(ctx, store.NetMute{Subject: l.Subject, MutedAt: now, Feeds: currentFeeds(l),
+		feeds := currentFeeds(l)
+		if len(feeds) == 0 {
+			// Delisted already: muted for the feeds it was on, or the next one to list it would end the mute.
+			for _, f := range l.Feeds {
+				feeds = append(feeds, f.Feed)
+			}
+		}
+		if err := st.SetNetMute(ctx, store.NetMute{Subject: l.Subject, MutedAt: now, Feeds: feeds,
 			Note: req.Note}); err != nil {
 			return err
 		}

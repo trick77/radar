@@ -534,9 +534,9 @@ type NetEntry struct {
 	Value     string
 	Label     string
 	CreatedAt time.Time
-	// LastChecked is when the addresses were last determined or that failed; nil before the first time.
+	// LastChecked is when the entry was last matched against at least one threat feed; nil before the first time.
 	LastChecked *time.Time
-	// Error is why the last check failed, empty when it went well.
+	// Error is why the last lookup of a domain failed, empty when it went well.
 	Error string
 	// Addresses are the current net_entry_address rows by address, Earlier the ended ones, last ended first.
 	Addresses []NetEntryAddress
@@ -606,7 +606,7 @@ type NetNetwork struct {
 	// Listed counts the feed entries inside the prefix, Own those of them that are the operator's.
 	Listed int
 	Own    int
-	// DropID is the Spamhaus SBL id when the network is on DROP, empty otherwise.
+	// DropID is the Spamhaus SBL id when DROP has the whole network, empty otherwise.
 	DropID string
 }
 

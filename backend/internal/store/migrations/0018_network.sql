@@ -3,13 +3,13 @@
 
 -- An address, domain or subnet the operator entered in the UI.
 CREATE TABLE net_entry (
-    id           INTEGER PRIMARY KEY,
+    id           INTEGER PRIMARY KEY AUTOINCREMENT, -- never reused: a pass may still hold a deleted entry
     kind         TEXT NOT NULL CHECK (kind IN ('address','domain','subnet')),
     value        TEXT NOT NULL UNIQUE,         -- normalised
     label        TEXT NOT NULL DEFAULT '',
     created_at   INTEGER NOT NULL,
-    last_checked INTEGER,                      -- last time its addresses were determined or that failed; NULL = never
-    error        TEXT NOT NULL DEFAULT ''      -- why the last check failed; '' = it went well
+    last_checked INTEGER,                      -- last time it was matched against at least one threat feed; NULL = never
+    error        TEXT NOT NULL DEFAULT ''      -- why the last lookup failed; '' = it went well
 ) STRICT;
 
 -- What an entry stands or stood for: one row per stretch of time, so an address that returns gets a second row.
@@ -18,6 +18,7 @@ CREATE TABLE net_entry_address (
     entry_id   INTEGER NOT NULL REFERENCES net_entry(id) ON DELETE CASCADE,
     address    TEXT NOT NULL,                  -- an IP, or the CIDR of a subnet entry
     first_seen INTEGER NOT NULL,
+    last_seen  INTEGER NOT NULL,               -- last DNS answer that had it; missing for a day, it ends
     until      INTEGER,                        -- when the entry stopped leading to it; NULL = current
     drop_id    TEXT NOT NULL DEFAULT ''        -- Spamhaus SBL id of a DROP entry covering or overlapping it; display only
 ) STRICT;
@@ -53,7 +54,7 @@ CREATE TABLE net_network (
     as_name TEXT NOT NULL DEFAULT '',
     listed  INTEGER NOT NULL DEFAULT 0,        -- feed entries inside the prefix
     own     INTEGER NOT NULL DEFAULT 0,        -- of those, the operator's own
-    drop_id TEXT NOT NULL DEFAULT ''           -- Spamhaus SBL id when the prefix is on DROP
+    drop_id TEXT NOT NULL DEFAULT ''           -- Spamhaus SBL id when DROP has the whole prefix
 ) STRICT;
 
 -- A subject the user silenced. Tied to the subject, not to a listing: it outlives delisting and relisting.

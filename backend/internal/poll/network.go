@@ -95,6 +95,15 @@ type watchedNet struct {
 	text string
 	// drops are the SBL ids stored with it, one per entry leading to it.
 	drops []string
+	// entries are the entries leading to it.
+	entries []store.NetEntry
+}
+
+// feedMatch is a feed entry that lists a watched subject or a part of it.
+type feedMatch struct {
+	feed  string
+	entry ipfeed.Entry
+	w     watchedNet
 }
 
 // netHit is why a feed lists a subject; bits is the length of the feed entry's prefix.
@@ -168,7 +177,8 @@ func (p *Poller) refreshNetwork(ctx context.Context, ps *pass, fetch networkFetc
 	return note(SrcASBlocks, err)
 }
 
-// resolveEntries sets the addresses every entry leads to. A domain that does not resolve keeps its last ones.
+// resolveEntries sets the addresses every entry leads to. A domain that does not resolve keeps its last ones, an
+// address missing from an answer stays for store.NetAddressGrace.
 func (p *Poller) resolveEntries(ctx context.Context, ps *pass) error {
 	entries, err := p.o.Store.NetEntries(ctx)
 	if err != nil {
@@ -200,22 +210,17 @@ func (p *Poller) resolveEntries(ctx context.Context, ps *pass) error {
 	}
 	for i, e := range entries {
 		if err := results[i].err; err != nil {
-			if err := p.o.Store.SetNetEntryError(ctx, e.ID, err.Error(), ps.now); err != nil {
+			if err := p.o.Store.SetNetEntryError(ctx, e.ID, e.Value, err.Error()); err != nil {
 				return err
 			}
 			ps.changed = ps.changed || e.Error != err.Error()
 			continue
 		}
-		addrs := results[i].addrs
-		if err := p.o.Store.SetNetEntryAddresses(ctx, e.ID, addrs, ps.now); err != nil {
+		changed, err := p.o.Store.SetNetEntryAddresses(ctx, e.ID, e.Value, results[i].addrs, ps.now)
+		if err != nil {
 			return err
 		}
-		var had []string
-		for _, a := range e.Addresses {
-			had = append(had, a.Address)
-		}
-		slices.Sort(had)
-		ps.changed = ps.changed || e.Error != "" || !slices.Equal(had, slices.Sorted(slices.Values(addrs)))
+		ps.changed = ps.changed || changed || e.Error != ""
 	}
 	return nil
 }
@@ -224,7 +229,8 @@ func (p *Poller) resolveEntries(ctx context.Context, ps *pass) error {
 func (p *Poller) lookup(ctx context.Context, domain string) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
 	defer cancel()
-	ips, err := p.o.Resolver.LookupNetIP(ctx, "ip", domain)
+	// Rooted: without the dot a search suffix of resolv.conf can answer for a domain that is gone.
+	ips, err := p.o.Resolver.LookupNetIP(ctx, "ip", domain+".")
 	if err != nil {
 		return nil, err
 	}
@@ -274,6 +280,7 @@ func (p *Poller) watchedNets(ctx context.Context) ([]watchedNet, error) {
 			}
 			w := byText[a.Address]
 			w.prefix, w.text, w.drops = prefix, a.Address, append(w.drops, a.DropID)
+			w.entries = append(w.entries, e)
 			byText[a.Address] = w
 		}
 	}
@@ -338,7 +345,7 @@ func (p *Poller) matchNetwork(ctx context.Context, ps *pass, watched []watchedNe
 	var (
 		drops    []ipfeed.Entry
 		allDrops = true
-		hits     = map[string]map[string]netHit{} // subject → feed
+		matches  []feedMatch
 		loaded   = map[string]bool{}
 	)
 	for _, f := range p.o.Network.Feeds() {
@@ -362,12 +369,24 @@ func (p *Poller) matchNetwork(ctx context.Context, ps *pass, watched []watchedNe
 				}
 			}
 			for _, w := range watched {
-				addHit(hits, f.Name, e, w)
+				if e.Prefix.Overlaps(w.prefix) {
+					matches = append(matches, feedMatch{f.Name, e, w})
+				}
 			}
 		}
 	}
-	if err := p.updateListings(ctx, ps, watched, hits, loaded); err != nil {
+	// Archive and feeds took seconds: an entry deleted meanwhile must not get a listing.
+	still, err := p.watchedNets(ctx)
+	if err != nil {
 		return err
+	}
+	if err := p.updateListings(ctx, ps, still, hitsOf(matches, still), loaded); err != nil {
+		return err
+	}
+	if len(loaded) > 0 {
+		if err := p.markChecked(ctx, ps, watched); err != nil {
+			return err
+		}
 	}
 	if err := p.markDrops(ctx, ps, watched, drops, allDrops); err != nil {
 		return err
@@ -376,6 +395,33 @@ func (p *Poller) matchNetwork(ctx context.Context, ps *pass, watched []watchedNe
 		return nil
 	}
 	return p.putNetworks(ctx, ps, networks, inside, drops, allDrops)
+}
+
+// markChecked records that the entries leading to the subjects were matched against a feed.
+func (p *Poller) markChecked(ctx context.Context, ps *pass, watched []watchedNet) error {
+	var ids []int64
+	for _, w := range watched {
+		for _, e := range w.entries {
+			ids = append(ids, e.ID)
+			ps.changed = ps.changed || e.LastChecked == nil
+		}
+	}
+	return p.o.Store.SetNetEntriesChecked(ctx, ids, ps.now)
+}
+
+// hitsOf is what the feeds list of the subjects in watched, by subject and feed.
+func hitsOf(matches []feedMatch, watched []watchedNet) map[string]map[string]netHit {
+	texts := map[string]bool{}
+	for _, w := range watched {
+		texts[w.text] = true
+	}
+	hits := map[string]map[string]netHit{}
+	for _, m := range matches {
+		if texts[m.w.text] {
+			addHit(hits, m.feed, m.entry, m.w)
+		}
+	}
+	return hits
 }
 
 // addHit notes e when it lists w or a part of it. Of several entries for one subject the most specific counts.
@@ -474,11 +520,13 @@ func (p *Poller) closeListing(ctx context.Context, ps *pass, l store.NetListing,
 	return nil
 }
 
-// dropID is the SBL id of the most specific DROP prefix overlapping prefix, empty when there is none.
-func dropID(drops []ipfeed.Entry, prefix netip.Prefix) string {
+// dropID is the SBL id of the most specific DROP prefix containing prefix, empty when there is none. With partly, one
+// inside prefix counts too.
+func dropID(drops []ipfeed.Entry, prefix netip.Prefix, partly bool) string {
 	id, bits := "", -1
 	for _, d := range drops {
-		if d.Detail != "" && d.Prefix.Bits() > bits && d.Prefix.Overlaps(prefix) {
+		if d.Detail != "" && d.Prefix.Bits() > bits &&
+			(within(prefix, d.Prefix) || partly && within(d.Prefix, prefix)) {
 			id, bits = d.Detail, d.Prefix.Bits()
 		}
 	}
@@ -488,7 +536,7 @@ func dropID(drops []ipfeed.Entry, prefix netip.Prefix) string {
 // markDrops sets the SBL id shown on the watched subjects. With a DROP list missing (all false) no mark is cleared.
 func (p *Poller) markDrops(ctx context.Context, ps *pass, watched []watchedNet, drops []ipfeed.Entry, all bool) error {
 	for _, w := range watched {
-		id := dropID(drops, w.prefix)
+		id := dropID(drops, w.prefix, true)
 		if id == "" && !all || !slices.ContainsFunc(w.drops, func(had string) bool { return had != id }) {
 			continue
 		}
@@ -549,7 +597,7 @@ func (p *Poller) putNetworks(ctx context.Context, ps *pass, networks []asblocks.
 	var rows []store.NetNetwork
 	for i, n := range networks {
 		row := store.NetNetwork{Prefix: n.Prefix.String(), ASN: int64(n.ASN), ASName: n.Name, Listed: len(inside[i]),
-			DropID: dropID(drops, n.Prefix)}
+			DropID: dropID(drops, n.Prefix, false)}
 		for e := range inside[i] {
 			if own[subjectText(e)] {
 				row.Own++

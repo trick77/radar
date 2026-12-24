@@ -115,42 +115,71 @@ func (s *Store) netEntries(ctx context.Context, id int64) ([]NetEntry, error) {
 	return out, addrs.Err()
 }
 
-// SetNetEntryAddresses makes addrs the entry's current addresses: a new one is first seen at at, a current one not in
-// addrs ends at at and stays as history. It sets the entry's last check to at and clears its error. An entry deleted
-// meanwhile is no error: nothing is stored.
-func (s *Store) SetNetEntryAddresses(ctx context.Context, entryID int64, addrs []string, at time.Time) error {
-	keep, err := jsonList(addrs)
-	if err != nil {
-		return err
-	}
-	return s.inTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE net_entry SET last_checked = ?, error = '' WHERE id = ?`, at.Unix(),
-			entryID)
+// NetAddressGrace is how long an address stays current after the last answer that had it: a domain with rotating or
+// partial DNS answers leaves some of its addresses out of each.
+const NetAddressGrace = 24 * time.Hour
+
+// SetNetEntryAddresses records that the entry leads to addrs at at: a new one is first seen at at, a current one last
+// seen NetAddressGrace ago or longer ends when it was last seen and stays as history. It clears the entry's error.
+// changed reports whether the current addresses are others now. An entry deleted meanwhile, value being its value, is
+// no error: nothing is stored.
+func (s *Store) SetNetEntryAddresses(ctx context.Context, entryID int64, value string, addrs []string,
+	at time.Time) (changed bool, err error) {
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE net_entry SET error = '' WHERE id = ? AND value = ?`, entryID, value)
 		if err != nil {
 			return err
 		}
 		if n, err := res.RowsAffected(); err != nil || n == 0 {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE net_entry_address SET until = ? WHERE entry_id = ? AND until IS NULL
-			AND address NOT IN (SELECT value FROM json_each(?))`, at.Unix(), entryID, keep); err != nil {
-			return err
-		}
 		for _, addr := range addrs {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO net_entry_address (entry_id, address, first_seen)
-				VALUES (?, ?, ?) ON CONFLICT (entry_id, address) WHERE until IS NULL DO NOTHING`, entryID, addr,
-				at.Unix()); err != nil {
+			added, err := inserted(tx.ExecContext(ctx, `INSERT INTO net_entry_address (entry_id, address, first_seen,
+					last_seen)
+				VALUES (?1, ?2, ?3, ?3) ON CONFLICT (entry_id, address) WHERE until IS NULL DO NOTHING`, entryID, addr,
+				at.Unix()))
+			if err != nil {
+				return err
+			}
+			if added {
+				changed = true
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE net_entry_address SET last_seen = ? WHERE entry_id = ?
+				AND address = ? AND until IS NULL`, at.Unix(), entryID, addr); err != nil {
 				return err
 			}
 		}
-		return nil
+		res, err = tx.ExecContext(ctx, `UPDATE net_entry_address SET until = last_seen WHERE entry_id = ?
+			AND until IS NULL AND last_seen <= ?`, entryID, at.Add(-NetAddressGrace).Unix())
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		changed = changed || n > 0
+		return err
 	})
+	if err != nil {
+		return false, err
+	}
+	return changed, nil
 }
 
-// SetNetEntryError records that checking the entry failed at at; its addresses stay current.
-func (s *Store) SetNetEntryError(ctx context.Context, entryID int64, text string, at time.Time) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE net_entry SET last_checked = ?, error = ? WHERE id = ?`, at.Unix(), text,
-		entryID)
+// SetNetEntryError records why the entry's addresses could not be determined; the ones it has stay current. Like
+// SetNetEntryAddresses it stores nothing for an entry deleted meanwhile.
+func (s *Store) SetNetEntryError(ctx context.Context, entryID int64, value, text string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE net_entry SET error = ? WHERE id = ? AND value = ?`, text, entryID, value)
+	return err
+}
+
+// SetNetEntriesChecked records that the entries ids were matched against at least one threat feed at at.
+func (s *Store) SetNetEntriesChecked(ctx context.Context, ids []int64, at time.Time) error {
+	list, err := jsonList(ids)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE net_entry SET last_checked = ?
+		WHERE id IN (SELECT value FROM json_each(?))`, at.Unix(), list)
 	return err
 }
 
@@ -304,6 +333,15 @@ func (s *Store) NetListing(ctx context.Context, id int64) (l NetListing, ok bool
 // OpenNetListing reads the open listing of a subject with its feeds; ok is false when it has none.
 func (s *Store) OpenNetListing(ctx context.Context, subject string) (l NetListing, ok bool, err error) {
 	return firstNetListing(queryNetListings(ctx, s.db, `WHERE subject = ? AND resolved_at IS NULL`, subject))
+}
+
+// CoversOpenNetListing reports whether a listing covered by a group's push is still open. The covered rows are those
+// stored with the push: with title, at at.
+func (s *Store) CoversOpenNetListing(ctx context.Context, title string, at time.Time) (open bool, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM alert a JOIN net_listing l ON l.id = a.listing_id
+		WHERE a.covered = 1 AND a.title = ? AND a.created_at = ? AND l.resolved_at IS NULL)`, title,
+		at.Unix()).Scan(&open)
+	return open, err
 }
 
 // firstNetListing is the first of ls; ok is false when there is none.

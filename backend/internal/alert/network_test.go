@@ -20,7 +20,7 @@ func (e *env) watch(kind, value, label string, addrs ...string) {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	if err := e.st.SetNetEntryAddresses(e.t.Context(), ne.ID, addrs, e.now); err != nil {
+	if _, err := e.st.SetNetEntryAddresses(e.t.Context(), ne.ID, value, addrs, e.now); err != nil {
 		e.t.Fatal(err)
 	}
 }
@@ -302,6 +302,64 @@ func TestNetwork_pendingAlertOfResolvedListingIsGivenUp(t *testing.T) {
 	rows := e.listingRows(l)
 	if len(rows) != 1 || rows[0].GaveUpAt == nil || rows[0].LastError != resolvedText {
 		t.Errorf("rows = %+v", rows)
+	}
+}
+
+// A feed told before the mute that was away when the subject was muted returns: no push, so the mute has to hold.
+func TestNetwork_mutedReturningFeedJoinsTheMute(t *testing.T) {
+	e := newEnv(t)
+	e.watch(store.NetKindAddress, mailAddr, "", mailAddr)
+	l := e.list(mailAddr, "blocklist_de", "ipsum")
+	e.run()
+	e.wantPushes(1)
+	e.delist(l, "ipsum")
+	e.netMute(mailAddr, "blocklist_de")
+	e.list(mailAddr, "ipsum")
+	e.run()
+	e.wantPushes(1)
+	m, ok, err := e.st.NetMute(t.Context(), mailAddr)
+	if err != nil || !ok || !slices.Equal(m.Feeds, []string{"blocklist_de", "ipsum"}) || !m.MutedAt.Equal(e.now) {
+		t.Errorf("mute = %+v, %v, %v; want it kept, with ipsum", m, ok, err)
+	}
+
+	// A feed never told still pushes and ends it.
+	e.list(mailAddr, "cins")
+	e.run()
+	e.wantPushes(2)
+	if e.netMuted(mailAddr) {
+		t.Error("still muted")
+	}
+}
+
+func TestNetwork_pendingGroupPushNeedsAnOpenListing(t *testing.T) {
+	for _, subnet := range []struct{ value, a, b string }{
+		{office, "203.0.113.5", "203.0.113.6"},
+		{"2001:db8::/32", "2001:db8::5", "2001:db8::6"},
+	} {
+		for name, open := range map[string]bool{"one open": true, "all resolved": false} {
+			t.Run(subnet.value+" "+name, func(t *testing.T) {
+				e := newEnv(t)
+				e.watch(store.NetKindSubnet, subnet.value, "", subnet.value)
+				e.snd.errs = []error{errors.New("down")}
+				a, b := e.list(subnet.a, "ipsum"), e.list(subnet.b, "ipsum")
+				e.run()
+				if p := e.pending(); len(p) != 1 || p[0].ListingID != 0 {
+					t.Fatalf("pending = %+v, want the group push", p)
+				}
+				e.delist(a, "ipsum")
+				want := 1
+				if !open {
+					e.delist(b, "ipsum")
+					want = 0
+				}
+				e.now = e.now.Add(time.Hour)
+				e.run()
+				e.wantPushes(want)
+				if p := e.pending(); len(p) != 0 {
+					t.Errorf("pending = %+v, want none", p)
+				}
+			})
+		}
 	}
 }
 

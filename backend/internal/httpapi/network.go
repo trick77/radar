@@ -390,7 +390,7 @@ func (a *api) postEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err == nil && kind != store.NetKindDomain {
-		err = st.SetNetEntryAddresses(ctx, e.ID, []string{value}, now)
+		_, err = st.SetNetEntryAddresses(ctx, e.ID, value, []string{value}, now)
 	}
 	if err != nil {
 		failed(w, r, err)

@@ -31,7 +31,24 @@ const maxEarlier = 3;
 export function neighbours(n: NetworkRow): string {
   return n.listed === 0
     ? "nothing listed"
-    : `${n.listed} of the listed addresses in this network, ${n.own} yours`;
+    : `${n.listed} listed ${n.listed === 1 ? "address" : "addresses"} in this network, ${n.own} yours`;
+}
+
+// ListedCount is the state of what has open listings.
+export function ListedCount({ listings }: { listings: ListingRow[] }) {
+  const muted = listings.every((l) => l.muted);
+  return (
+    <span className={muted ? "text-muted" : "bad-t"}>
+      {listings.length} listed{muted && ", muted"}
+    </span>
+  );
+}
+
+// NoListing is the state of what has none: clean only once a feed was read.
+export function NoListing({ checked }: { checked: boolean }) {
+  return (
+    <span className="text-muted">{checked ? "Clean" : "Not checked yet"}</span>
+  );
 }
 
 export function dropText(drop: string): string {
@@ -123,20 +140,18 @@ function Value({ e }: { e: EntryRow }) {
 }
 
 function Status({ e, network }: { e: EntryRow; network: NetworkRow | null }) {
-  const n = e.listings.length;
-  const muted = n > 0 && e.listings.every((l) => l.muted);
+  // A domain that leads nowhere has nothing that could be clean.
+  const checked = !!e.lastChecked && !(e.error && e.addresses.length === 0);
   // The head already names the DROP entry over the whole network.
   const drops = new Set(
     e.addresses.map((a) => a.drop).filter((d) => d && d !== network?.drop),
   );
   return (
     <>
-      {n === 0 ? (
-        <span className="text-muted">Clean</span>
+      {e.listings.length > 0 ? (
+        <ListedCount listings={e.listings} />
       ) : (
-        <span className={muted ? "text-muted" : "bad-t"}>
-          {n} listed{muted && ", muted"}
-        </span>
+        <NoListing checked={checked} />
       )}
       {e.kind === "address" &&
         e.listings.map((l) => (
@@ -188,7 +203,7 @@ function EntryView({
         <Status e={e} network={network} />
       </Cell>
       <Cell label="Last checked" className="text-muted">
-        {e.lastChecked ? <RelTime at={e.lastChecked} /> : "not checked yet"}
+        {e.lastChecked ? <RelTime at={e.lastChecked} /> : "never"}
       </Cell>
       <Cell>
         <button

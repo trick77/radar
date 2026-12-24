@@ -141,7 +141,8 @@ test("groups the entries by announced network, the unknown ones last", async () 
   const none = groupOf("No announced network known");
   expect(none.getByRole("link", { name: "192.0.2.9" })).toBeInTheDocument();
   expect(none.getByText("backup")).toBeInTheDocument();
-  expect(none.getByText("not checked yet")).toBeInTheDocument();
+  expect(none.getByText("Not checked yet")).toHaveClass("text-muted");
+  expect(none.queryByText("Clean")).toBeNull();
   expect(none.queryByText("example.net")).toBeNull();
   const bodies = [...document.querySelectorAll("tbody")];
   expect(bodies).toHaveLength(3);
@@ -156,15 +157,31 @@ test("listed neighbours and a DROP entry stay information", async () => {
   });
   const { container } = render(<NetworkPage />);
   expect(
-    await screen.findByText(
-      "31 of the listed addresses in this network, 0 yours",
-    ),
+    await screen.findByText("31 listed addresses in this network, 0 yours"),
   ).toBeInTheDocument();
   expect(screen.getByText("on Spamhaus DROP (SBL123)")).toBeInTheDocument();
   expect(screen.getByText("Clean")).toBeInTheDocument();
   expect(screen.getByText("1 entry, 0 listed")).toBeInTheDocument();
   expect(screen.queryByText("Act now")).toBeNull();
   expect(container.querySelector(".do, .pill, .bad-t")).toBeNull();
+});
+
+test("a domain that leads nowhere is not clean", async () => {
+  getNetworkMock.mockResolvedValue({
+    entries: [
+      entry({
+        kind: "domain",
+        value: "gone.example.net",
+        addresses: [],
+        error: "no such host",
+      }),
+    ],
+    networks: [],
+  });
+  render(<NetworkPage />);
+  expect(await screen.findByText("no such host")).toBeInTheDocument();
+  expect(screen.getByText("Not checked yet")).toBeInTheDocument();
+  expect(screen.queryByText("Clean")).toBeNull();
 });
 
 test("a subnet's listed addresses stand below it and count once", async () => {

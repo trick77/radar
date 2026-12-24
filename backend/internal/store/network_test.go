@@ -20,15 +20,17 @@ func addEntry(t *testing.T, s *Store, kind, value, label string, addrs ...string
 	if err != nil {
 		t.Fatal(err)
 	}
-	setAddrs(t, s, e.ID, t0, addrs...)
+	setAddrs(t, s, e, t0, addrs...)
 	return e
 }
 
-func setAddrs(t *testing.T, s *Store, id int64, at time.Time, addrs ...string) {
+func setAddrs(t *testing.T, s *Store, e NetEntry, at time.Time, addrs ...string) (changed bool) {
 	t.Helper()
-	if err := s.SetNetEntryAddresses(t.Context(), id, addrs, at); err != nil {
+	changed, err := s.SetNetEntryAddresses(t.Context(), e.ID, e.Value, addrs, at)
+	if err != nil {
 		t.Fatal(err)
 	}
+	return changed
 }
 
 func entry(t *testing.T, s *Store, id int64) NetEntry {
@@ -75,7 +77,7 @@ func TestNetEntry_addDuplicateDelete(t *testing.T) {
 		t.Errorf("unknown kind = %v, want a constraint error", err)
 	}
 
-	setAddrs(t, s, e.ID, t0, "203.0.113.7")
+	setAddrs(t, s, e, t0, "203.0.113.7")
 	if existed, err := s.DeleteNetEntry(ctx, e.ID); err != nil || !existed {
 		t.Fatalf("delete = %v, %v", existed, err)
 	}
@@ -90,55 +92,92 @@ func TestNetEntry_addDuplicateDelete(t *testing.T) {
 		t.Errorf("deleted entry = %v, %v", ok, err)
 	}
 	// A pass that still holds the deleted entry stores nothing and does not fail.
-	setAddrs(t, s, e.ID, t1, "203.0.113.7")
+	setAddrs(t, s, e, t1, "203.0.113.7")
 	if ws, err := s.NetWatched(ctx); err != nil || len(ws) != 0 {
 		t.Errorf("watched = %+v, %v", ws, err)
+	}
+
+	// Nor does it reach the next entry: that one has an id of its own, and by value even with the same one.
+	next, err := s.AddNetEntry(ctx, NetKindDomain, "example.org", "", t1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.ID == e.ID {
+		t.Errorf("id %d of the deleted entry was used again", e.ID)
+	}
+	stale := NetEntry{ID: next.ID, Value: e.Value}
+	if setAddrs(t, s, stale, t1, "203.0.113.7") {
+		t.Error("addresses of another entry reported as a change")
+	}
+	if err := s.SetNetEntryError(ctx, stale.ID, stale.Value, "no such host"); err != nil {
+		t.Fatal(err)
+	}
+	if got := entry(t, s, next.ID); !reflect.DeepEqual(got, next) {
+		t.Errorf("entry = %+v, want %+v untouched", got, next)
 	}
 }
 
 func TestSetNetEntryAddresses_keepsHistory(t *testing.T) {
 	s := open(t)
 	ctx := t.Context()
+	day1, day2 := t0.Add(NetAddressGrace), t0.Add(2*NetAddressGrace)
 	e := addEntry(t, s, NetKindDomain, "example.org", "", "203.0.113.7", "203.0.113.8", "203.0.113.7")
 	if err := s.SetNetAddressDrop(ctx, "203.0.113.8", "SBL1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetNetEntryError(ctx, e.ID, "no such host", t1); err != nil {
+	if err := s.SetNetEntryError(ctx, e.ID, e.Value, "no such host"); err != nil {
 		t.Fatal(err)
 	}
+	both := []NetEntryAddress{
+		{EntryID: e.ID, Address: "203.0.113.7", FirstSeen: t0},
+		{EntryID: e.ID, Address: "203.0.113.8", FirstSeen: t0, DropID: "SBL1"}}
 	got := entry(t, s, e.ID)
-	if got.Error != "no such host" || got.LastChecked == nil || !got.LastChecked.Equal(t1) || len(got.Earlier) != 0 ||
-		!reflect.DeepEqual(got.Addresses, []NetEntryAddress{
-			{EntryID: e.ID, Address: "203.0.113.7", FirstSeen: t0},
-			{EntryID: e.ID, Address: "203.0.113.8", FirstSeen: t0, DropID: "SBL1"}}) {
-		t.Errorf("after an error = %+v, want both addresses kept", got)
+	if got.Error != "no such host" || got.LastChecked != nil || len(got.Earlier) != 0 ||
+		!reflect.DeepEqual(got.Addresses, both) {
+		t.Errorf("after an error = %+v, want both addresses kept, not checked", got)
 	}
 
-	setAddrs(t, s, e.ID, t1, "203.0.113.8", "203.0.113.9")
-	setAddrs(t, s, e.ID, t2, "203.0.113.7", "203.0.113.8")
-	got = entry(t, s, e.ID)
-	if got.Error != "" || !got.LastChecked.Equal(t2) {
-		t.Errorf("error %q, checked %v; want cleared at t2", got.Error, got.LastChecked)
+	// Missing from an answer, an address stays until a day after the last one that had it.
+	if setAddrs(t, s, e, day1.Add(-time.Second), "203.0.113.8") {
+		t.Error("change reported for an address missing less than a day")
 	}
+	if got = entry(t, s, e.ID); got.Error != "" || got.LastChecked != nil || len(got.Earlier) != 0 ||
+		!reflect.DeepEqual(got.Addresses, both) {
+		t.Errorf("after a partial answer = %+v, want both addresses kept and the error cleared", got)
+	}
+	if !setAddrs(t, s, e, day1, "203.0.113.8", "203.0.113.9") {
+		t.Error("no change reported for an ended and a new address")
+	}
+	if !setAddrs(t, s, e, day2, "203.0.113.7", "203.0.113.8") {
+		t.Error("no change reported for a returned address")
+	}
+	got = entry(t, s, e.ID)
 	if want := []NetEntryAddress{
-		{EntryID: e.ID, Address: "203.0.113.7", FirstSeen: t2},
+		{EntryID: e.ID, Address: "203.0.113.7", FirstSeen: day2},
 		{EntryID: e.ID, Address: "203.0.113.8", FirstSeen: t0, DropID: "SBL1"},
 	}; !reflect.DeepEqual(got.Addresses, want) {
 		t.Errorf("current = %+v, want %+v", got.Addresses, want)
 	}
 	if want := []NetEntryAddress{
-		{EntryID: e.ID, Address: "203.0.113.9", FirstSeen: t1, Until: &t2},
-		{EntryID: e.ID, Address: "203.0.113.7", FirstSeen: t0, Until: &t1},
+		{EntryID: e.ID, Address: "203.0.113.9", FirstSeen: day1, Until: &day1},
+		{EntryID: e.ID, Address: "203.0.113.7", FirstSeen: t0, Until: &t0},
 	}; !reflect.DeepEqual(got.Earlier, want) {
 		t.Errorf("earlier = %+v, want %+v", got.Earlier, want)
+	}
+
+	if err := s.SetNetEntriesChecked(ctx, []int64{e.ID, 999}, day2); err != nil {
+		t.Fatal(err)
+	}
+	if got = entry(t, s, e.ID); got.LastChecked == nil || !got.LastChecked.Equal(day2) {
+		t.Errorf("checked = %v, want %v", got.LastChecked, day2)
 	}
 
 	if err := s.SetNetAddressDrop(ctx, "203.0.113.8", ""); err != nil {
 		t.Fatal(err)
 	}
-	setAddrs(t, s, e.ID, t2)
+	setAddrs(t, s, e, day2.Add(NetAddressGrace))
 	if got = entry(t, s, e.ID); len(got.Addresses) != 0 || len(got.Earlier) != 4 {
-		t.Errorf("after an empty set = %+v", got)
+		t.Errorf("after a day without any = %+v", got)
 	}
 	for _, a := range got.Earlier {
 		if a.DropID != "" {
@@ -152,7 +191,7 @@ func TestNetWatched_dedupsEntriesOnOneSubject(t *testing.T) {
 	a := addEntry(t, s, NetKindAddress, "203.0.113.7", "mail", "203.0.113.7")
 	d := addEntry(t, s, NetKindDomain, "example.org", "web", "203.0.113.7", "203.0.113.9")
 	n := addEntry(t, s, NetKindSubnet, "2001:db8::/32", "", "2001:db8::/32")
-	setAddrs(t, s, d.ID, t1, "203.0.113.7") // .9 is history, no longer watched
+	setAddrs(t, s, d, t0.Add(NetAddressGrace), "203.0.113.7") // .9 is history, no longer watched
 	got, err := s.NetWatched(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -373,7 +412,9 @@ func TestNetwork_closedDatabase(t *testing.T) {
 		"DeleteNetEntry":       func() error { _, err := s.DeleteNetEntry(ctx, 1); return err },
 		"NetEntries":           func() error { _, err := s.NetEntries(ctx); return err },
 		"NetEntry":             func() error { _, _, err := s.NetEntry(ctx, 1); return err },
-		"SetNetEntryAddresses": func() error { return s.SetNetEntryAddresses(ctx, 1, nil, t0) },
+		"SetNetEntryAddresses": func() error { _, err := s.SetNetEntryAddresses(ctx, 1, "x", nil, t0); return err },
+		"SetNetEntriesChecked": func() error { return s.SetNetEntriesChecked(ctx, []int64{1}, t0) },
+		"CoversOpenNetListing": func() error { _, err := s.CoversOpenNetListing(ctx, "x", t0); return err },
 		"NetWatched":           func() error { _, err := s.NetWatched(ctx); return err },
 		"PutNetListingFeed":    func() error { _, _, _, err := s.PutNetListingFeed(ctx, "x", "f", "", t0); return err },
 		"DropNetListingFeed":   func() error { _, err := s.DropNetListingFeed(ctx, 1, "f", t0); return err },

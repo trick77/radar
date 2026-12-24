@@ -11,27 +11,70 @@ import type {
 import { Cell } from "../components/Cell";
 import { Empty } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
-import { feedName, ListingBadge } from "../components/ListingRow";
+import {
+  feedName,
+  ListingBadge,
+  ListingRow as ListingLine,
+} from "../components/ListingRow";
 import { isNotFound, NotFound } from "../components/NotFound";
 import { formatDate, formatDateTime, RelTime } from "../components/RelTime";
 import { useApi } from "../data";
 import { addressUrl, Link, usePageTitle } from "../router";
-import { dropText, neighbours } from "./Network";
+import { dropText, ListedCount, neighbours, NoListing } from "./Network";
 
-function State({ listing: l }: { listing: ListingRow | null }) {
-  if (!l || l.resolvedAt) return <span className="text-muted">Clean</span>;
-  if (l.muted) return <span className="text-muted">Muted</span>;
-  return <ListingBadge listing={l} />;
+// listedInside are the open listings of addresses and segments inside the
+// subject when it is a watched subnet.
+function listedInside(d: AddressDetail): ListingRow[] {
+  return d.entries
+    .filter((e) => e.kind === "subnet" && e.value === d.subject)
+    .flatMap((e) => e.listings)
+    .filter((l) => l.subject !== d.subject);
 }
 
-function Listings({ listing }: { listing: ListingRow | null }) {
-  if (!listing || listing.feeds.length === 0) {
-    return (
-      <div className="panel">
-        <Empty>Not on any feed.</Empty>
-      </div>
-    );
-  }
+// wasChecked is false until a feed was read for an entry leading here.
+function wasChecked(d: AddressDetail): boolean {
+  return d.entries.length === 0 || d.entries.some((e) => e.lastChecked);
+}
+
+function State({ d }: { d: AddressDetail }) {
+  const own = d.listing && !d.listing.resolvedAt ? d.listing : null;
+  const inside = listedInside(d);
+  if (own && !own.muted) return <ListingBadge listing={own} />;
+  if (inside.length > 0) return <ListedCount listings={inside} />;
+  if (own) return <span className="text-muted">Muted</span>;
+  return <NoListing checked={wasChecked(d)} />;
+}
+
+function Listings({ d }: { d: AddressDetail }) {
+  const inside = listedInside(d);
+  const onFeeds = d.listing && d.listing.feeds.length > 0;
+  return (
+    <>
+      {onFeeds && <Feeds listing={d.listing!} />}
+      {inside.length > 0 && (
+        <ul
+          className={`panel listings plainlist${onFeeds ? " mt-6" : ""}`}
+          aria-label="Listed inside"
+        >
+          {inside.map((l) => (
+            <li key={l.id}>
+              <ListingLine listing={l} />
+            </li>
+          ))}
+        </ul>
+      )}
+      {!onFeeds && inside.length === 0 && (
+        <div className="panel">
+          <Empty>
+            {wasChecked(d) ? "Not on any feed." : "No feed read yet."}
+          </Empty>
+        </div>
+      )}
+    </>
+  );
+}
+
+function Feeds({ listing }: { listing: ListingRow }) {
   return (
     <div className="panel">
       <table className="t t-cards">
@@ -179,7 +222,7 @@ function Body({ d }: { d: AddressDetail }) {
   return (
     <>
       <h2 className="h2">Listings</h2>
-      <Listings listing={d.listing} />
+      <Listings d={d} />
       <Around subject={d.subject} network={d.network} drops={[...drops]} />
       <h2 className="h2">Watched through</h2>
       <Entries d={d} />
@@ -210,7 +253,7 @@ export function AddressPage({ subject }: { subject: string }) {
         <h1 className="title">
           <span className="ver">{name}</span>
         </h1>
-        {data && <State listing={data.listing} />}
+        {data && <State d={data} />}
         {l && !l.resolvedAt && l.muteToken && (
           <Link
             to={`/m/${encodeURIComponent(l.muteToken)}`}

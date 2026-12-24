@@ -32,6 +32,8 @@ type fakeNet struct {
 	matches    int
 	replaced   bool // what RefreshNetworks answers
 	hosts      map[string][]string
+	suffix     string // a search suffix, tried for a name without the final dot
+	onLoad     func() // called while a pass reads its feeds
 	hostErr    error
 	minEntries int
 }
@@ -55,6 +57,9 @@ func (f *fakeNet) RefreshFeed(_ context.Context, feed ipfeed.Feed, _ time.Time) 
 func (f *fakeNet) LoadFeed(feed ipfeed.Feed) ([]ipfeed.Entry, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.onLoad != nil {
+		f.onLoad()
+	}
 	if err := f.loadErr[feed.Name]; err != nil {
 		return nil, err
 	}
@@ -97,8 +102,13 @@ func (f *fakeNet) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, 
 	if f.hostErr != nil {
 		return nil, f.hostErr
 	}
+	name, rooted := strings.CutSuffix(host, ".")
+	addrs := f.hosts[name]
+	if len(addrs) == 0 && !rooted {
+		addrs = f.hosts[name+f.suffix]
+	}
 	var out []netip.Addr
-	for _, a := range f.hosts[host] {
+	for _, a := range addrs {
 		out = append(out, netip.MustParseAddr(a))
 	}
 	return out, nil
@@ -360,7 +370,8 @@ func TestNetwork_neighboursAndDropNeverList(t *testing.T) {
 	}
 	e.net.list(ipfeed.BlocklistDE, "203.0.113.50", "203.0.113.51", "198.51.7.7")
 	e.net.list(ipfeed.IPsum, "203.0.113.50|on 4 lists")
-	e.net.list(ipfeed.DropV4, "203.0.113.7|SBL1", "198.51.100.0/24|SBL2")
+	// SBL1 has the first network whole, SBL2 and SBL3 only parts of the other.
+	e.net.list(ipfeed.DropV4, "203.0.112.0/23|SBL1", "198.51.100.0/25|SBL2", "198.51.7.0/24|SBL3")
 	e.scan(t)
 
 	e.wantOpen(t)
@@ -369,7 +380,7 @@ func TestNetwork_neighboursAndDropNeverList(t *testing.T) {
 		t.Errorf("alerts = %+v, %v, want none", al, err)
 	}
 	want := []store.NetNetwork{
-		{Prefix: "198.51.0.0/16", ASN: 64502, ASName: "Other", Listed: 1, DropID: "SBL2"},
+		{Prefix: "198.51.0.0/16", ASN: 64502, ASName: "Other", Listed: 1},
 		{Prefix: "203.0.113.0/24", ASN: 64500, ASName: "Example Hosting", Listed: 2, DropID: "SBL1"},
 	}
 	if got := e.networks(t); !slices.Equal(got, want) {
@@ -461,6 +472,8 @@ func TestNetwork_domainMovesAndEntryDeleted(t *testing.T) {
 
 	e.net.hosts["www.example.org"] = []string{"203.0.113.9"}
 	e.run(t, e.p.PassFast)
+	e.clk.add(store.NetAddressGrace)
+	e.run(t, e.p.PassFast)
 	e.wantOpen(t, "203.0.113.9 blocklist_de()")
 	e.wantActivity(t, "listing-resolved", "203.0.113.7 no longer watched")
 	if got := e.entry(t, en.ID); len(got.Earlier) != 1 || got.Earlier[0].Address != "203.0.113.7" {
@@ -472,6 +485,84 @@ func TestNetwork_domainMovesAndEntryDeleted(t *testing.T) {
 	}
 	e.run(t, e.p.PassFast)
 	e.wantOpen(t)
+}
+
+// Every answer has only some of the addresses: the listing stays one episode.
+func TestNetwork_rotatingAnswersKeepTheListing(t *testing.T) {
+	e := newNetEnv(t)
+	en := e.watch(t, store.NetKindDomain, "www.example.org")
+	e.net.list(ipfeed.BlocklistDE, "203.0.113.7")
+	for i := range 8 {
+		e.net.hosts["www.example.org"] = []string{[]string{"203.0.113.7", "203.0.113.9"}[i%2]}
+		e.run(t, e.p.PassFast)
+		e.clk.add(store.NetAddressGrace / 3)
+	}
+	e.wantOpen(t, "203.0.113.7 blocklist_de()")
+	e.wantActivity(t, "listing-new", "203.0.113.7 listed on blocklist_de")
+	e.wantActivity(t, "listing-resolved")
+	if got := e.entry(t, en.ID); len(got.Addresses) != 2 || len(got.Earlier) != 0 {
+		t.Errorf("entry = %+v, want both addresses current", got)
+	}
+}
+
+// The API deletes an entry while the pass reads the feeds: what only it led to is not listed.
+func TestNetwork_entryDeletedDuringThePass(t *testing.T) {
+	e := newNetEnv(t)
+	gone := e.watch(t, store.NetKindAddress, "203.0.113.7")
+	e.watch(t, store.NetKindAddress, "203.0.113.8")
+	e.net.list(ipfeed.BlocklistDE, "203.0.113.7", "203.0.113.8")
+	e.net.onLoad = func() {
+		if _, err := e.st.DeleteNetEntry(ctx, gone.ID); err != nil {
+			t.Error(err)
+		}
+	}
+	e.run(t, e.p.PassFast)
+	e.wantOpen(t, "203.0.113.8 blocklist_de()")
+	e.wantActivity(t, "listing-new", "203.0.113.8 listed on blocklist_de")
+}
+
+func TestNetwork_lastCheckedNeedsAFeed(t *testing.T) {
+	e := newNetEnv(t)
+	addr := e.watch(t, store.NetKindAddress, "203.0.113.7")
+	dead := e.watch(t, store.NetKindDomain, "gone.example.org")
+	e.net.list(ipfeed.DropV4, "198.51.100.0/24|SBL1") // network information is no check
+	e.run(t, e.p.PassFast)
+	if got := e.entry(t, addr.ID).LastChecked; got != nil {
+		t.Errorf("checked %v without a block list", got)
+	}
+
+	before := e.changes.Load()
+	e.net.list(ipfeed.IPsum, "198.51.100.1")
+	e.run(t, e.p.PassFast)
+	first := e.clk.Now()
+	if got := e.entry(t, addr.ID).LastChecked; got == nil || !got.Equal(first) {
+		t.Errorf("checked = %v, want %v", got, first)
+	}
+	if e.changes.Load() == before {
+		t.Error("no change reported for the first check")
+	}
+	if got := e.entry(t, dead.ID); got.LastChecked != nil || got.Error == "" {
+		t.Errorf("domain without an address = %+v, want an error and no check", got)
+	}
+
+	// Feeds gone: the time of the last real check stays.
+	delete(e.net.entries, ipfeed.IPsum)
+	e.clk.add(time.Hour)
+	e.run(t, e.p.PassFast)
+	if got := e.entry(t, addr.ID).LastChecked; got == nil || !got.Equal(first) {
+		t.Errorf("checked = %v, want still %v", got, first)
+	}
+}
+
+func TestNetwork_searchSuffixDoesNotAnswer(t *testing.T) {
+	e := newNetEnv(t)
+	en := e.watch(t, store.NetKindDomain, "gone.example.org")
+	e.net.suffix = ".corp.example"
+	e.net.hosts["gone.example.org.corp.example"] = []string{"203.0.113.7"}
+	e.run(t, e.p.PassFast)
+	if got := e.entry(t, en.ID); len(got.Addresses) != 0 || got.Error == "" {
+		t.Errorf("entry = %+v, want an error and no address", got)
+	}
 }
 
 func TestNetwork_resolverErrorKeepsAddresses(t *testing.T) {

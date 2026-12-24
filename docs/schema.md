@@ -484,6 +484,7 @@ Go types:
 | `entry_id` | INTEGER | no |  |  |
 | `address` | TEXT | no |  |  |
 | `first_seen` | INTEGER | no |  |  |
+| `last_seen` | INTEGER | no |  |  |
 | `until` | INTEGER | yes |  |  |
 | `drop_id` | TEXT | no | `''` |  |
 
@@ -967,6 +968,7 @@ erDiagram
         INTEGER entry_id FK
         TEXT address
         INTEGER first_seen
+        INTEGER last_seen
         INTEGER until
         TEXT drop_id
     }
