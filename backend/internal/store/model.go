@@ -603,7 +603,8 @@ type NetNetwork struct {
 	Prefix string
 	ASN    int64
 	ASName string
-	// Listed counts the feed entries inside the prefix, Own those of them that are the operator's.
+	// Listed counts the feed entries inside the prefix, -1 before the first feed was read; Own those of them that are
+	// the operator's.
 	Listed int
 	Own    int
 	// DropID is the Spamhaus SBL id when DROP has the whole network, empty otherwise.

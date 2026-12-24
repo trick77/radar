@@ -94,12 +94,16 @@ function Block({ n }: { n: NetworkRow }) {
         </span>
         {n.drop && <span className="l2">on Spamhaus DROP ({n.drop})</span>}
       </div>
-      <div className={n.listed > 0 ? "text-ink" : "text-muted"}>
-        {n.listed > 0 ? `${n.listed} listed` : "None listed"}
-        <span className="l2">
-          in this block{n.own > 0 && `, ${n.own} yours`}
-        </span>
-      </div>
+      {n.listed === null ? (
+        <div className="text-muted">Not checked yet</div>
+      ) : (
+        <div className={n.listed > 0 ? "text-ink" : "text-muted"}>
+          {n.listed > 0 ? `${n.listed} listed` : "None listed"}
+          <span className="l2">
+            in this block{n.own > 0 && `, ${n.own} yours`}
+          </span>
+        </div>
+      )}
     </div>
   );
 }

@@ -168,6 +168,17 @@ test("listed neighbours and a DROP entry leave an address clean", async () => {
   expect(container.querySelector(".do, .pill, .bad-t")).toBeNull();
 });
 
+test("a block no feed was read for is not called free of listings", async () => {
+  getNetworkMock.mockResolvedValue({
+    entries: [entry({ lastChecked: null })],
+    networks: [network({ listed: null })],
+  });
+  render(<NetworkPage />);
+  expect(await screen.findByText("198.51.100.0/22")).toBeInTheDocument();
+  expect(screen.getAllByText("Not checked yet")).toHaveLength(2);
+  expect(screen.queryByText("None listed")).toBeNull();
+});
+
 test("a domain that leads nowhere is not clean", async () => {
   getNetworkMock.mockResolvedValue({
     entries: [

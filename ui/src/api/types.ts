@@ -286,8 +286,9 @@ export type NetworkRow = {
   prefix: string;
   asn: number;
   asName: string;
-  // listed counts the feed entries inside it, own those of them that are ours.
-  listed: number;
+  // listed counts the feed entries inside it, null before the first feed was
+  // read; own those of them that are ours.
+  listed: number | null;
   own: number;
   // drop is its Spamhaus DROP number, "" when it is not on that list.
   drop: string;
