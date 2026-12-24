@@ -435,12 +435,15 @@ type Finding struct {
 // Table: alert
 type Alert struct {
 	ID int64
-	// FindingID is 0 for a product-level alert (baseline or component summary).
+	// FindingID is 0 for a product-level alert (baseline or component summary) and for a network alert.
 	FindingID int64
+	// ListingID is the net_listing the alert is about; 0 for every other alert and for a subnet's summary.
+	ListingID int64
 	ProductID string
 	// Dedup keeps an alert from being queued twice: "f<finding id>:<trigger>", "baseline:<product>:<baseline_at
-	// unix>", "component:<product>:<component>:<baseline_at unix>". "digest:<iso week>" rows from before migration 0005
-	// may remain as history (sent or given up); no current code writes them.
+	// unix>", "component:<product>:<component>:<baseline_at unix>", "net:<listing id>:<feed>", "netgroup:<subnet>:<pass>".
+	// "digest:<iso week>" rows from before migration 0005 may remain as history (sent or given up); no current code
+	// writes them.
 	Dedup     string
 	Level     string
 	Title     string
@@ -451,7 +454,8 @@ type Alert struct {
 	Attempts int
 	// LastAttempt is when the last failed send was; nil before the first.
 	LastAttempt *time.Time
-	// GaveUpAt is when the alert was dropped for good (too old, or its finding resolved); nil while it may still go.
+	// GaveUpAt is when the alert was dropped for good (too old, or its finding or listing resolved); nil while it
+	// may still go.
 	GaveUpAt  *time.Time
 	LastError string
 	// Covered marks a row that only records a trigger as already told (by a summary or another alert); it was
@@ -487,7 +491,7 @@ type Activity struct {
 	ID int64
 	At time.Time
 	// Kind is finding-new, finding-resolved, level-up, kev, exploit, release, alert-sent, alert-failed, muted,
-	// unmuted or source-error.
+	// unmuted, source-error, listing-new, listing-feed or listing-resolved.
 	Kind      string
 	ProductID string
 	VulnID    string
@@ -517,4 +521,92 @@ type LLMOutput struct {
 	InputHash string
 	Output    string
 	CreatedAt time.Time
+}
+
+// NetEntry is an address, domain or subnet the operator entered to be watched against threat feeds.
+//
+// Table: net_entry
+type NetEntry struct {
+	ID int64
+	// Kind is NetKindAddress, NetKindDomain or NetKindSubnet.
+	Kind string
+	// Value is the normalised address, domain or CIDR, unique among the entries.
+	Value     string
+	Label     string
+	CreatedAt time.Time
+	// LastChecked is when the addresses were last determined or that failed; nil before the first time.
+	LastChecked *time.Time
+	// Error is why the last check failed, empty when it went well.
+	Error string
+	// Addresses are the current net_entry_address rows by address, Earlier the ended ones, last ended first.
+	Addresses []NetEntryAddress
+	Earlier   []NetEntryAddress
+}
+
+// NetEntryAddress is one address (or, for a subnet entry, the CIDR) an entry leads to, or led to until Until.
+//
+// Table: net_entry_address
+type NetEntryAddress struct {
+	EntryID   int64
+	Address   string
+	FirstSeen time.Time
+	// Until is when the entry stopped leading to the address; nil while it is current.
+	Until *time.Time
+	// DropID is the Spamhaus SBL id of a DROP entry covering or overlapping the address, empty when there is none.
+	DropID string
+}
+
+// NetListing is one episode of a watched subject being on threat feeds. Listed again after it resolved, the subject
+// gets a new listing.
+//
+// Table: net_listing
+type NetListing struct {
+	ID int64
+	// Subject is the listed address or CIDR.
+	Subject   string
+	FirstSeen time.Time
+	LastSeen  time.Time
+	// ResolvedAt is when no feed listed the subject any more or it was no longer watched; nil while it is open.
+	ResolvedAt *time.Time
+	// Feeds are the listing's net_listing_feed rows, first seen first, the gone ones included.
+	Feeds []NetListingFeed
+}
+
+// NetListingFeed is a feed that lists, or listed, a listing's subject during the episode.
+//
+// Table: net_listing_feed
+type NetListingFeed struct {
+	ListingID int64
+	Feed      string
+	// Detail is what the feed says beyond listing it (IPsum's counter, the prefix that matched), may be empty.
+	Detail    string
+	FirstSeen time.Time
+	LastSeen  time.Time
+	// GoneAt is when the feed stopped listing the subject; nil while it lists it.
+	GoneAt *time.Time
+}
+
+// NetNetwork is an announced network around a watched subject. Display only: it never makes a listing or an alert.
+//
+// Table: net_network
+type NetNetwork struct {
+	Prefix string
+	ASN    int64
+	ASName string
+	// Listed counts the feed entries inside the prefix, Own those of them that are the operator's.
+	Listed int
+	Own    int
+	// DropID is the Spamhaus SBL id when the network is on DROP, empty otherwise.
+	DropID string
+}
+
+// NetMute silences a subject, across listings, until a feed other than Feeds lists it.
+//
+// Table: net_mute
+type NetMute struct {
+	Subject string
+	MutedAt time.Time
+	// Feeds are the feeds that listed the subject when it was muted.
+	Feeds []string
+	Note  string
 }

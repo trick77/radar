@@ -58,14 +58,17 @@ func asCovered(a *Alert) {
 func insertAlert(ctx context.Context, q interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }, a *Alert) (bool, error) {
-	var findingID any
+	var findingID, listingID any
 	if a.FindingID != 0 {
 		findingID = a.FindingID
 	}
-	err := q.QueryRowContext(ctx, `INSERT INTO alert (finding_id, product_id, dedup, level, title, body, created_at,
-			sent_at, covered)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (dedup) DO NOTHING RETURNING id`,
-		findingID, a.ProductID, a.Dedup, a.Level, a.Title, a.Body, a.CreatedAt.Unix(), nullTimePtr(a.SentAt),
+	if a.ListingID != 0 {
+		listingID = a.ListingID
+	}
+	err := q.QueryRowContext(ctx, `INSERT INTO alert (finding_id, listing_id, product_id, dedup, level, title, body,
+			created_at, sent_at, covered)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (dedup) DO NOTHING RETURNING id`,
+		findingID, listingID, a.ProductID, a.Dedup, a.Level, a.Title, a.Body, a.CreatedAt.Unix(), nullTimePtr(a.SentAt),
 		boolInt(a.Covered)).Scan(&a.ID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -76,8 +79,8 @@ func insertAlert(ctx context.Context, q interface {
 	return true, nil
 }
 
-const alertCols = `id, finding_id, product_id, dedup, level, title, body, created_at, sent_at, attempts, last_error,
-	covered, last_attempt, gave_up_at`
+const alertCols = `id, finding_id, listing_id, product_id, dedup, level, title, body, created_at, sent_at, attempts,
+	last_error, covered, last_attempt, gave_up_at`
 
 // queryAlerts reads the alerts of a query over alertCols.
 func (s *Store) queryAlerts(ctx context.Context, query string, args ...any) ([]Alert, error) {
@@ -91,14 +94,16 @@ func (s *Store) queryAlerts(ctx context.Context, query string, args ...any) ([]A
 		var (
 			a          Alert
 			findingID  sql.NullInt64
+			listingID  sql.NullInt64
 			created    int64
 			sent       sql.NullInt64
 			last, gave sql.NullInt64
 		)
-		if err := rows.Scan(&a.ID, &findingID, &a.ProductID, &a.Dedup, &a.Level, &a.Title, &a.Body, &created, &sent,
-			&a.Attempts, &a.LastError, &a.Covered, &last, &gave); err != nil {
+		if err := rows.Scan(&a.ID, &findingID, &listingID, &a.ProductID, &a.Dedup, &a.Level, &a.Title, &a.Body,
+			&created, &sent, &a.Attempts, &a.LastError, &a.Covered, &last, &gave); err != nil {
 			return nil, err
 		}
+		a.ListingID = listingID.Int64
 		a.FindingID, a.CreatedAt, a.SentAt = findingID.Int64, unixTime(created), ptrFromNull(sent)
 		a.LastAttempt, a.GaveUpAt = ptrFromNull(last), ptrFromNull(gave)
 		out = append(out, a)
@@ -136,6 +141,12 @@ func (s *Store) GiveUpAlert(ctx context.Context, id int64, text string, at time.
 func (s *Store) AlertsFor(ctx context.Context, findingID int64) ([]Alert, error) {
 	return s.queryAlerts(ctx, `SELECT `+alertCols+` FROM alert WHERE finding_id = ? ORDER BY created_at, id`,
 		findingID)
+}
+
+// AlertsForListing lists a network listing's alerts, oldest first.
+func (s *Store) AlertsForListing(ctx context.Context, listingID int64) ([]Alert, error) {
+	return s.queryAlerts(ctx, `SELECT `+alertCols+` FROM alert WHERE listing_id = ? ORDER BY created_at, id`,
+		listingID)
 }
 
 // AddActivity appends an entry to the activity feed.
