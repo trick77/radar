@@ -1,0 +1,5 @@
+{"cidr":"1.10.16.0/20","sblid":"SBL256894","rir":"apnic"}
+{"cidr":"2a06:f680::/29","sblid":"SBL303641","rir":"ripencc"}
+{"cidr":"bogus","sblid":"SBL1"}
+<html>
+{"type":"metadata","timestamp":1766534400,"size":2,"records":2}
