@@ -528,6 +528,30 @@ func (s *Store) Packages(ctx context.Context, componentID int64) ([]ComponentPac
 	return out, rows.Err()
 }
 
+// ProductPackages maps the name of each of a product's components to its packages, by ecosystem and name; a component
+// without one is absent.
+func (s *Store) ProductPackages(ctx context.Context, productID string) (map[string][]ComponentPackage, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT c.name, p.component_id, p.ecosystem, p.name FROM component c
+		JOIN component_package p ON p.component_id = c.id WHERE c.product_id = ? ORDER BY c.id, p.ecosystem, p.name`,
+		productID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[string][]ComponentPackage{}
+	for rows.Next() {
+		var (
+			component string
+			p         ComponentPackage
+		)
+		if err := rows.Scan(&component, &p.ComponentID, &p.Ecosystem, &p.Name); err != nil {
+			return nil, err
+		}
+		out[component] = append(out[component], p)
+	}
+	return out, rows.Err()
+}
+
 // Running lists a product's running versions, of every source, by version and source.
 func (s *Store) Running(ctx context.Context, productID string) ([]RunningVersion, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT product_id, version, source, hosts, since, judged_at FROM running_version

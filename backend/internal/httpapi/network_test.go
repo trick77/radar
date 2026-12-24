@@ -393,9 +393,38 @@ func TestNetworkOverview(t *testing.T) {
 	fx.listed(t, "203.0.113.10", now, ipfeed.CINS, ipfeed.IPsum)
 	done := fx.listed(t, "203.0.113.11", now, ipfeed.CINS)
 	must(t, fx.st.ResolveNetListing(ctx, done.ID, now))
-	var ov Overview
-	fx.getJSON(t, "/api/v1/overview", &ov)
-	wantEqual(t, "network", ov.Network, NetworkCounts{Entries: 2, Watched: 2, Listed: 1})
+	counts := func() NetworkCounts {
+		t.Helper()
+		var ov Overview
+		fx.getJSON(t, "/api/v1/overview", &ov)
+		return ov.Network
+	}
+	got := counts()
+	if len(got.Listings) != 1 || got.Listings[0].Subject != "203.0.113.10" {
+		t.Fatalf("listings = %+v", got.Listings)
+	}
+	// Both entries lead to the listed address: neither is merely unchecked.
+	if got.Entries != 2 || got.Unchecked != 0 || got.LastChecked != nil {
+		t.Errorf("listed = %+v", got)
+	}
+
+	// An entry never checked and a checked domain that leads nowhere are both not clean.
+	fx.addEntry(t, "203.0.113.20", "")
+	gone := fx.addEntry(t, "gone.example.org", "")
+	early := now.Add(-3 * time.Hour)
+	_, err := fx.st.DB().ExecContext(ctx, `UPDATE net_entry SET last_checked = ?, error = 'no such host' WHERE id = ?`,
+		early.Unix(), gone.ID)
+	must(t, err)
+	_, err = fx.st.DB().ExecContext(ctx, `UPDATE net_entry SET last_checked = ? WHERE id = ?`, now.Unix(), domain.ID)
+	must(t, err)
+	got = counts()
+	if got.Entries != 4 || got.Unchecked != 2 {
+		t.Errorf("unchecked = %+v", got)
+	}
+	// The oldest check, so the page never claims a fresher one than every entry had.
+	if got.LastChecked == nil || *got.LastChecked != ts(early) {
+		t.Errorf("lastChecked = %v, want %s", got.LastChecked, ts(early))
+	}
 }
 
 func TestNetworkMute(t *testing.T) {
