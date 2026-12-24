@@ -211,9 +211,18 @@ export type Overview = {
   exposure: Record<string, ExposureRow[]>;
   activity: ActivityRow[];
   sources: SourceRow[];
-  // network counts the entries, the addresses and subnets they lead to, and
-  // the open listings; unset from a hub that does not watch addresses yet.
-  network?: { entries: number; watched: number; listed: number };
+  network: NetworkCounts;
+};
+
+// NetworkCounts is how the watched entries stand. unchecked counts those
+// without an open listing that can not be called clean: never matched against
+// a feed, or a domain that leads nowhere. lastChecked is the oldest last check,
+// null when there was none. listings are the open ones, muted ones included.
+export type NetworkCounts = {
+  entries: number;
+  unchecked: number;
+  lastChecked: string | null;
+  listings: ListingRow[];
 };
 
 // FindingList: listings is unset from a hub that does not watch addresses yet.

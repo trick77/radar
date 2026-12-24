@@ -83,11 +83,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const groupOf = (text: string) =>
-  within(screen.getByText(text).closest("tbody")!);
-const rowOf = (link: HTMLElement) => within(link.closest("tr")!);
+const rowOf = (text: string) => screen.getByText(text).closest("li")!;
 
-test("groups the entries by announced network, the unknown ones last", async () => {
+test("an entry a line, with who announces its networks, the unchecked first", async () => {
   getNetworkMock.mockResolvedValue({
     entries: [
       entry({ id: 3, value: "192.0.2.9", lastChecked: null, label: "backup" }),
@@ -116,53 +114,45 @@ test("groups the entries by announced network, the unknown ones last", async () 
     ],
   });
   render(<NetworkPage />);
-  expect(await screen.findByText("3 entries, 0 listed")).toBeInTheDocument();
+  expect(
+    await screen.findByText("2 clean, 1 not checked yet"),
+  ).toBeInTheDocument();
+  expect(screen.getAllByRole("listitem")).toEqual([
+    rowOf("192.0.2.9"),
+    rowOf("198.51.100.7"),
+    rowOf("example.net"),
+  ]);
 
-  const four = groupOf("198.51.100.0/22");
-  expect(four.getByText("AS64510 Example Broadband")).toBeInTheDocument();
-  expect(four.getByText("nothing listed")).toBeInTheDocument();
-  expect(four.getByRole("link", { name: "198.51.100.7" })).toHaveAttribute(
+  expect(rowOf("198.51.100.7")).toHaveTextContent("Example Broadband, AS64510");
+  expect(screen.getByRole("link", { name: "198.51.100.7" })).toHaveAttribute(
     "href",
     "/a/198.51.100.7",
   );
-  expect(four.getByText("example.net")).toBeInTheDocument();
-  expect(four.getByRole("link", { name: "198.51.100.80" })).toHaveAttribute(
-    "href",
-    "/a/198.51.100.80",
-  );
-  expect(four.getByText("no such host")).toBeInTheDocument();
-  expect(four.getByText("on Spamhaus DROP (SBL9)")).toBeInTheDocument();
-  expect(four.getByText(/until 01.12.2026/)).toHaveTextContent(
-    "earlier 198.51.100.81, until 01.12.2026",
-  );
-  // The domain leads into both networks.
-  expect(groupOf("2001:db8::/32").getByText("example.net")).toBeInTheDocument();
 
-  const none = groupOf("No announced network known");
-  expect(none.getByRole("link", { name: "192.0.2.9" })).toBeInTheDocument();
-  expect(none.getByText("backup")).toBeInTheDocument();
-  expect(none.getByText("Not checked yet")).toHaveClass("text-muted");
-  expect(none.queryByText("Clean")).toBeNull();
-  expect(none.queryByText("example.net")).toBeNull();
-  const bodies = [...document.querySelectorAll("tbody")];
-  expect(bodies).toHaveLength(3);
-  expect(bodies[2]).toHaveTextContent("No announced network known");
+  // The domain leads into both networks.
+  const domain = rowOf("example.net");
+  expect(domain).toHaveTextContent(
+    "Example Broadband, AS64510, Example Six, AS64510",
+  );
+  expect(
+    within(domain).getByRole("link", { name: "198.51.100.80" }),
+  ).toHaveAttribute("href", "/a/198.51.100.80");
+  expect(domain).toHaveTextContent("no such host");
+  expect(domain).not.toHaveTextContent("198.51.100.81");
+
+  expect(rowOf("192.0.2.9")).toHaveTextContent("backup");
+  expect(rowOf("192.0.2.9")).toHaveTextContent("Not checked yet");
 });
 
 // Other people's addresses in the provider's network are no finding of ours.
-test("listed neighbours and a DROP entry stay information", async () => {
+test("listed neighbours and a DROP entry leave an address clean", async () => {
   getNetworkMock.mockResolvedValue({
     entries: [entry()],
     networks: [network({ listed: 31, own: 0, drop: "SBL123" })],
   });
   const { container } = render(<NetworkPage />);
-  expect(
-    await screen.findByText("31 listed addresses in this network, 0 yours"),
-  ).toBeInTheDocument();
-  expect(screen.getByText("on Spamhaus DROP (SBL123)")).toBeInTheDocument();
-  expect(screen.getByText("Clean")).toBeInTheDocument();
-  expect(screen.getByText("1 entry, 0 listed")).toBeInTheDocument();
-  expect(screen.queryByText("Act now")).toBeNull();
+  expect(await screen.findByText(/^Clean/)).toBeInTheDocument();
+  expect(screen.queryByText(/31|DROP|Act now/)).toBeNull();
   expect(container.querySelector(".do, .pill, .bad-t")).toBeNull();
 });
 
@@ -180,26 +170,26 @@ test("a domain that leads nowhere is not clean", async () => {
   });
   render(<NetworkPage />);
   expect(await screen.findByText("no such host")).toBeInTheDocument();
-  expect(screen.getByText("Not checked yet")).toBeInTheDocument();
-  expect(screen.queryByText("Clean")).toBeNull();
+  expect(screen.getByText("1 not checked yet")).toBeInTheDocument();
+  expect(screen.queryByText(/clean/i)).toBeNull();
 });
 
-test("a subnet's listed addresses stand below it and count once", async () => {
-  const shared = listing({ names: ["office", "mail.example.net"] });
-  const muted = listing({ id: 2, subject: "203.0.113.207", muted: true });
+test("a listed entry comes first and says where it is listed", async () => {
+  const shared = listing({ entryIds: [2, 4] });
+  const muted = listing({
+    id: 2,
+    subject: "203.0.113.207",
+    entryIds: [2, 5],
+    muted: true,
+  });
   getNetworkMock.mockResolvedValue({
     entries: [
+      entry({ id: 1 }),
       entry({
         id: 2,
         kind: "subnet",
         value: "203.0.113.0/24",
-        listings: [
-          {
-            ...shared,
-            network: { prefix: "203.0.112.0/23", asn: 1, asName: "" },
-          },
-          muted,
-        ],
+        listings: [shared, muted],
       }),
       entry({ id: 4, value: "203.0.113.24", listings: [shared] }),
       entry({ id: 5, value: "203.0.113.207", listings: [muted] }),
@@ -207,24 +197,22 @@ test("a subnet's listed addresses stand below it and count once", async () => {
     networks: [],
   });
   render(<NetworkPage />);
-  expect(await screen.findByText("3 entries, 2 listed")).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "203.0.113.0/24" })).toHaveAttribute(
-    "href",
-    "/a/203.0.113.0-24",
-  );
-  expect(screen.getByText("2 listed")).toHaveClass("bad-t");
+  expect(
+    await screen.findByText("2 of 4 on threat feeds, 1 listed, muted, 1 clean"),
+  ).toHaveClass("bad-t");
+  const [subnet, own, clean, quiet] = screen.getAllByRole("listitem");
+  expect(
+    within(subnet).getByRole("link", { name: "203.0.113.0/24" }),
+  ).toHaveAttribute("href", "/a/203.0.113.0-24");
+  expect(within(subnet).getAllByText("Act now")[0]).toHaveClass("do-now");
+  expect(subnet).toHaveTextContent("203.0.113.24 on 1 feed: blocklist.de");
+  expect(subnet).toHaveTextContent("203.0.113.207 on 1 feed: blocklist.de");
 
-  const [sub, own] = screen.getAllByRole("link", { name: "203.0.113.24" });
-  expect(sub.closest("tr")).toHaveClass("sub");
-  expect(rowOf(sub).getByText("Act now")).toHaveClass("do-now");
-  expect(rowOf(sub).getByText("office, mail.example.net")).toBeInTheDocument();
-  expect(rowOf(sub).getByText(/on 1 feed: blocklist.de/)).toBeInTheDocument();
-  expect(rowOf(sub).getByText("203.0.112.0/23")).toBeInTheDocument();
-  // An address entry is its own listing: no row below it.
-  expect(own.closest("tr")).not.toHaveClass("sub");
-  expect(rowOf(own).getByText("1 listed")).toHaveClass("bad-t");
-  expect(document.querySelectorAll("tr.sub")).toHaveLength(2);
-  expect(screen.getByText("1 listed, muted")).not.toHaveClass("bad-t");
+  // An address is its own listing: named once.
+  expect(within(own).getAllByText("203.0.113.24")).toHaveLength(1);
+  expect(own).toHaveTextContent("on 1 feed: blocklist.de");
+  expect(clean).toHaveTextContent("198.51.100.7");
+  expect(within(quiet).getByText("Act now")).not.toHaveClass("do-now");
 });
 
 test("adds an entry and reloads; the hub's refusal is shown", async () => {
@@ -234,7 +222,7 @@ test("adds an entry and reloads; the hub's refusal is shown", async () => {
   const value = screen.getByRole("textbox", {
     name: "Address, domain or subnet",
   });
-  const add = screen.getByRole("button", { name: "Add" });
+  const add = screen.getByRole("button", { name: "Watch" });
 
   fireEvent.change(value, { target: { value: "  " } });
   fireEvent.click(add);
@@ -303,5 +291,5 @@ test("a failed load offers a retry", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("offline");
   getNetworkMock.mockResolvedValue({ entries: [entry()], networks: [] });
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  expect(await screen.findByText("Clean")).toBeInTheDocument();
+  expect(await screen.findByText(/^Clean/)).toBeInTheDocument();
 });

@@ -66,7 +66,7 @@ export function beingChecked(p: Pick<ProductRow, "running">): boolean {
 
 // findingsStale reports a product whose open findings can only be those of a
 // version no longer running: none of its running versions is judged yet.
-function findingsStale(p: Pick<ProductRow, "running">): boolean {
+export function findingsStale(p: Pick<ProductRow, "running">): boolean {
   return p.running.every((r) => r.pending);
 }
 
@@ -250,7 +250,7 @@ function Versions({ rows }: { rows: RunningRow[] }) {
 }
 
 // names lists the first few of many.
-function names(xs: string[], max = 3): string {
+export function names(xs: string[], max = 3): string {
   const more = xs.length - max;
   return more > 0
     ? `${xs.slice(0, max).join(", ")} and ${more} more`
