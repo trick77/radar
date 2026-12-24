@@ -2,7 +2,7 @@
 
 # Database schema
 
-29 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+35 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## activity
 
@@ -45,13 +45,16 @@ Go types:
 | `covered` | INTEGER | no | `0` |  |
 | `last_attempt` | INTEGER | yes |  |  |
 | `gave_up_at` | INTEGER | yes |  |  |
+| `listing_id` | INTEGER | yes |  |  |
 
 Foreign keys:
 
+- `listing_id` → `net_listing` (`id`), on delete CASCADE
 - `finding_id` → `finding` (`id`), on delete CASCADE
 
 Indexes:
 
+- `alert_listing` (`listing_id`) where `listing_id IS NOT NULL`
 - `sqlite_autoindex_alert_1` (`dedup`) unique
 
 ## component
@@ -444,6 +447,120 @@ Foreign keys:
 
 - `finding_id` → `finding` (`id`), on delete CASCADE
 
+## net_entry
+
+Go types:
+
+- `store.NetEntry` (internal/store): NetEntry is an address, domain or subnet the operator entered to be watched against threat feeds.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | INTEGER | no |  | 1 |
+| `kind` | TEXT | no |  |  |
+| `value` | TEXT | no |  |  |
+| `label` | TEXT | no | `''` |  |
+| `created_at` | INTEGER | no |  |  |
+| `last_checked` | INTEGER | yes |  |  |
+| `error` | TEXT | no | `''` |  |
+
+Indexes:
+
+- `sqlite_autoindex_net_entry_1` (`value`) unique
+
+Checks:
+
+- `CHECK (kind IN ('address','domain','subnet'))`
+
+## net_entry_address
+
+Go types:
+
+- `store.NetEntryAddress` (internal/store): NetEntryAddress is one address (or, for a subnet entry, the CIDR) an entry leads to, or led to until Until.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | INTEGER | no |  | 1 |
+| `entry_id` | INTEGER | no |  |  |
+| `address` | TEXT | no |  |  |
+| `first_seen` | INTEGER | no |  |  |
+| `until` | INTEGER | yes |  |  |
+| `drop_id` | TEXT | no | `''` |  |
+
+Foreign keys:
+
+- `entry_id` → `net_entry` (`id`), on delete CASCADE
+
+Indexes:
+
+- `net_entry_address_current` (`entry_id`, `address`) unique where `until IS NULL`
+- `net_entry_address_entry` (`entry_id`)
+
+## net_listing
+
+Go types:
+
+- `store.NetListing` (internal/store): NetListing is one episode of a watched subject being on threat feeds. Listed again after it resolved, the subject gets a new listing.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | INTEGER | no |  | 1 |
+| `subject` | TEXT | no |  |  |
+| `first_seen` | INTEGER | no |  |  |
+| `last_seen` | INTEGER | no |  |  |
+| `resolved_at` | INTEGER | yes |  |  |
+
+Indexes:
+
+- `net_listing_open` (`subject`) unique where `resolved_at IS NULL`
+- `net_listing_subject` (`subject`)
+
+## net_listing_feed
+
+Go types:
+
+- `store.NetListingFeed` (internal/store): NetListingFeed is a feed that lists, or listed, a listing's subject during the episode.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `listing_id` | INTEGER | no |  | 1 |
+| `feed` | TEXT | no |  | 2 |
+| `detail` | TEXT | no | `''` |  |
+| `first_seen` | INTEGER | no |  |  |
+| `last_seen` | INTEGER | no |  |  |
+| `gone_at` | INTEGER | yes |  |  |
+
+Foreign keys:
+
+- `listing_id` → `net_listing` (`id`), on delete CASCADE
+
+## net_mute
+
+Go types:
+
+- `store.NetMute` (internal/store): NetMute silences a subject, across listings, until a feed other than Feeds lists it.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `subject` | TEXT | no |  | 1 |
+| `muted_at` | INTEGER | no |  |  |
+| `feeds` | TEXT | no | `'[]'` |  |
+| `note` | TEXT | no | `''` |  |
+
+## net_network
+
+Go types:
+
+- `store.NetNetwork` (internal/store): NetNetwork is an announced network around a watched subject. Display only: it never makes a listing or an alert.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `prefix` | TEXT | no |  | 1 |
+| `asn` | INTEGER | no |  |  |
+| `as_name` | TEXT | no | `''` |  |
+| `listed` | INTEGER | no | `0` |  |
+| `own` | INTEGER | no | `0` |  |
+| `drop_id` | TEXT | no | `''` |  |
+
 ## product
 
 Go types:
@@ -680,6 +797,7 @@ erDiagram
         INTEGER covered
         INTEGER last_attempt
         INTEGER gave_up_at
+        INTEGER listing_id FK
     }
     component {
         INTEGER id PK
@@ -834,6 +952,52 @@ erDiagram
         TEXT level
         TEXT note
     }
+    net_entry {
+        INTEGER id PK
+        TEXT kind
+        TEXT value
+        TEXT label
+        INTEGER created_at
+        INTEGER last_checked
+        TEXT error
+    }
+    net_entry_address {
+        INTEGER id PK
+        INTEGER entry_id FK
+        TEXT address
+        INTEGER first_seen
+        INTEGER until
+        TEXT drop_id
+    }
+    net_listing {
+        INTEGER id PK
+        TEXT subject
+        INTEGER first_seen
+        INTEGER last_seen
+        INTEGER resolved_at
+    }
+    net_listing_feed {
+        INTEGER listing_id PK, FK
+        TEXT feed PK
+        TEXT detail
+        INTEGER first_seen
+        INTEGER last_seen
+        INTEGER gone_at
+    }
+    net_mute {
+        TEXT subject PK
+        INTEGER muted_at
+        TEXT feeds
+        TEXT note
+    }
+    net_network {
+        TEXT prefix PK
+        INTEGER asn
+        TEXT as_name
+        INTEGER listed
+        INTEGER own
+        TEXT drop_id
+    }
     product {
         TEXT id PK
         TEXT name
@@ -940,6 +1104,7 @@ erDiagram
         TEXT alias PK
         TEXT vuln_id FK
     }
+    alert }o--o| net_listing : "listing_id"
     alert }o--o| finding : "finding_id"
     component }o--|| product : "product_id"
     component_baseline }o--|| product : "product_id"
@@ -962,6 +1127,8 @@ erDiagram
     image_version }o--|| product : "product_id"
     llm_output }o--|| vuln : "vuln_id"
     mute |o--|| finding : "finding_id"
+    net_entry_address }o--|| net_entry : "entry_id"
+    net_listing_feed }o--|| net_listing : "listing_id"
     release }o--|| product : "product_id"
     release_check }o--|| product : "product_id"
     running_version }o--|| product : "product_id"
