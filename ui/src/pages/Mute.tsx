@@ -1,54 +1,27 @@
-// The page behind a mute link: one finding and one button. Opening the link
-// changes nothing; only the button does, so link previews cannot mute.
+// The page behind a mute link: one finding or listing and one button. Opening
+// the link changes nothing; only the button does, so link previews cannot mute.
 import { useState } from "react";
 
 import { getMute, postMute } from "../api/client";
-import type { MuteState } from "../api/types";
+import type { FindingRow, MuteState } from "../api/types";
 import { ErrorNote } from "../components/ErrorNote";
 import { findingAction, LevelBadge } from "../components/LevelBadge";
+import { feedName } from "../components/ListingRow";
 import { isNotFound } from "../components/NotFound";
 import { formatDateTime } from "../components/RelTime";
 import { SignalChips } from "../components/SignalChips";
 import { useApi } from "../data";
-import { Link, sep, usePageTitle } from "../router";
+import { addressUrl, Link, sep, usePageTitle } from "../router";
 import { clip } from "./Overview";
 
 export const maxNote = 500;
 // summaryMax keeps an advisory's paragraph-long summary to a few lines.
 const summaryMax = 180;
 
-function Card({
-  state,
-  onDone,
-  token,
-}: {
-  state: MuteState;
-  onDone: (s: MuteState) => void;
-  token: string;
-}) {
-  const f = state.finding;
-  const [note, setNote] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState<string>("");
-
-  const submit = () => {
-    setBusy(true);
-    setFailed("");
-    postMute(token, state.muted ? "unmute" : "mute", state.muted ? "" : note)
-      .then(
-        (next) => {
-          setNote("");
-          onDone(next);
-        },
-        (err: unknown) =>
-          setFailed(err instanceof Error ? err.message : String(err)),
-      )
-      .finally(() => setBusy(false));
-  };
-
+function FindingAbout({ finding: f }: { finding: FindingRow }) {
   const inside = f.component !== f.productId || f.version !== f.running;
   return (
-    <div className="panel slate">
+    <>
       <div className="min-w-0">
         <span className="pname">{f.productName}</span>{" "}
         <span className="code">{f.running}</span>
@@ -69,6 +42,67 @@ function Card({
         <LevelBadge level={findingAction(f)} />
         <SignalChips finding={{ ...f, muted: false }} />
       </div>
+    </>
+  );
+}
+
+function ListingAbout({ state }: { state: MuteState }) {
+  const names = state.names ?? [];
+  const feeds = state.feeds ?? [];
+  return (
+    <>
+      <div className="mute-title">
+        <span className="ver subject">{state.subject}</span>
+      </div>
+      {names.length > 0 && <p className="text-muted">{names.join(", ")}</p>}
+      <ul className="plainlist mt-3">
+        {feeds.map((f) => (
+          <li key={f.feed} className={f.goneAt ? "text-faint" : undefined}>
+            {feedName(f.feed)}
+            {f.goneAt && ", delisted"}
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+function Card({
+  state,
+  onDone,
+  token,
+}: {
+  state: MuteState;
+  onDone: (s: MuteState) => void;
+  token: string;
+}) {
+  const listing = state.kind === "listing";
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<string>("");
+
+  const submit = () => {
+    setBusy(true);
+    setFailed("");
+    postMute(token, state.muted ? "unmute" : "mute", state.muted ? "" : note)
+      .then(
+        (next) => {
+          setNote("");
+          onDone(next);
+        },
+        (err: unknown) =>
+          setFailed(err instanceof Error ? err.message : String(err)),
+      )
+      .finally(() => setBusy(false));
+  };
+
+  return (
+    <div className="panel slate">
+      {listing ? (
+        <ListingAbout state={state} />
+      ) : (
+        <FindingAbout finding={state.finding} />
+      )}
 
       {state.muted ? (
         <div className="mute-state" role="status">
@@ -89,7 +123,11 @@ function Card({
             className="note-box"
             maxLength={maxNote}
             value={note}
-            placeholder="Why, e.g. the affected module is not deployed"
+            placeholder={
+              listing
+                ? "Why, e.g. delisting is requested"
+                : "Why, e.g. the affected module is not deployed"
+            }
             onChange={(e) => setNote(e.target.value)}
           />
           <span className="block text-right text-faint text-xs">
@@ -110,16 +148,29 @@ function Card({
         disabled={busy}
         onClick={submit}
       >
-        {state.muted ? "Unmute" : "Mute this finding"}
+        {state.muted
+          ? "Unmute"
+          : listing
+            ? "Mute this listing"
+            : "Mute this finding"}
       </button>
       <p className="l2 mt-3">
-        A muted finding stays visible on the dashboard and alerts again if it
-        becomes more urgent or exploited.
+        {listing
+          ? "A muted listing stays visible on the dashboard and alerts again if a further feed lists it."
+          : "A muted finding stays visible on the dashboard and alerts again if it becomes more urgent or exploited."}
       </p>
       <p className="l2 mt-1">
-        <Link to={`/v/${encodeURIComponent(f.vulnId)}`}>
-          Details of {f.vulnId}
-        </Link>
+        {listing ? (
+          state.subject && (
+            <Link to={addressUrl(state.subject)}>
+              Details of {state.subject}
+            </Link>
+          )
+        ) : (
+          <Link to={`/v/${encodeURIComponent(state.finding.vulnId)}`}>
+            Details of {state.finding.vulnId}
+          </Link>
+        )}
       </p>
     </div>
   );
@@ -142,7 +193,9 @@ export function MutePage({ token }: { token: string }) {
   const state = posted && posted.over === data ? posted.state : data;
   return (
     <div className="mute">
-      <h1 className="title">Mute a finding</h1>
+      <h1 className="title">
+        {state?.kind === "listing" ? "Mute a listing" : "Mute a finding"}
+      </h1>
       {error && <ErrorNote error={error} onRetry={reload} stale={!!data} />}
       {state ? (
         <Card

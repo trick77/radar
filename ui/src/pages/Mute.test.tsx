@@ -79,6 +79,46 @@ test("unmutes; a failed POST says why", async () => {
   );
 });
 
+test("a listing shows its address and feeds and mutes on the button only", async () => {
+  const feed = {
+    feed: "blocklist_de",
+    detail: "",
+    firstSeen: "2026-12-22T10:00:00Z",
+    lastSeen: "2026-12-24T10:00:00Z",
+    goneAt: null,
+  };
+  // The hub sends no finding with a listing.
+  const listing = (over: Partial<MuteState> = {}): MuteState => ({
+    ...state(over),
+    finding: undefined as unknown as MuteState["finding"],
+    kind: "listing",
+    subject: "203.0.113.128/25",
+    names: ["office", "mail.example.net"],
+    feeds: [feed, { ...feed, feed: "cins", goneAt: "2026-12-23T10:00:00Z" }],
+  });
+  getMuteMock.mockResolvedValue(listing());
+  render(<MutePage token="tok" />);
+  expect(await screen.findByText("203.0.113.128/25")).toBeInTheDocument();
+  expect(
+    screen.getByRole("heading", { name: "Mute a listing" }),
+  ).toBeInTheDocument();
+  expect(screen.getByText("office, mail.example.net")).toBeInTheDocument();
+  expect(screen.getByText("blocklist.de")).toBeInTheDocument();
+  expect(screen.getByText("CINS Army, delisted")).toBeInTheDocument();
+  expect(
+    screen.getByRole("link", { name: "Details of 203.0.113.128/25" }),
+  ).toHaveAttribute("href", "/a/203.0.113.128-25");
+  expect(postMuteMock).not.toHaveBeenCalled();
+
+  postMuteMock.mockResolvedValue(listing({ muted: true }));
+  getMuteMock.mockReturnValue(new Promise(() => {}));
+  fireEvent.click(screen.getByRole("button", { name: "Mute this listing" }));
+  expect(postMuteMock).toHaveBeenCalledWith("tok", "mute", "");
+  expect(
+    await screen.findByRole("button", { name: "Unmute" }),
+  ).toBeInTheDocument();
+});
+
 test("a bad token says so and nothing else; other errors an alert", async () => {
   getMuteMock.mockRejectedValue(
     Object.assign(new Error("not found"), { status: 404 }),
