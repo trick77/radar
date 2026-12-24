@@ -15,6 +15,7 @@ import (
 	"github.com/trick77/ship/kit/httpx"
 
 	"github.com/trick77/radar/internal/alert"
+	"github.com/trick77/radar/internal/netgrid"
 	"github.com/trick77/radar/internal/source/ipfeed"
 	"github.com/trick77/radar/internal/store"
 )
@@ -161,6 +162,36 @@ type netReader struct {
 	mutes    map[string]store.NetMute
 	// open are the open listings, newest first.
 	open []ListingRow
+	// What only the network page shows, read by history: every listing there ever was, the daily counts by prefix
+	// and the time of the request.
+	ever []store.NetListing
+	days map[string][]NetworkDay
+	now  time.Time
+}
+
+const (
+	// pastDays is how far back an entry's stays on the feeds are shown.
+	pastDays = 90
+	// trendDays is how far back the count of an announced network is shown.
+	trendDays = 30
+)
+
+// history reads what the network page shows beyond the present.
+func (n *netReader) history(ctx context.Context, st *store.Store, now time.Time) error {
+	n.now = now
+	var err error
+	if n.ever, err = st.NetListings(ctx, store.NetListingQuery{IncludeResolved: true}); err != nil {
+		return err
+	}
+	days, err := st.NetNetworkDays(ctx, now.AddDate(0, 0, -trendDays).Format(time.DateOnly))
+	if err != nil {
+		return err
+	}
+	n.days = map[string][]NetworkDay{}
+	for _, d := range days {
+		n.days[d.Prefix] = append(n.days[d.Prefix], NetworkDay{Day: d.Day, Listed: d.Listed})
+	}
+	return nil
 }
 
 func (a *api) netReader(ctx context.Context) (*netReader, error) {
@@ -305,10 +336,20 @@ func (n *netReader) leadsInto(e store.NetEntry, nn announcedNet) bool {
 func (n *netReader) entryRow(e store.NetEntry) EntryRow {
 	row := EntryRow{ID: e.ID, Kind: e.Kind, Value: e.Value, Label: e.Label, Error: e.Error,
 		LastChecked: tsPtr(e.LastChecked), Addresses: []EntryAddress{}, Earlier: []EarlierAddress{},
-		Listings: []ListingRow{}}
+		Listings: []ListingRow{}, Past: []PastListing{}}
 	for _, a := range e.Addresses {
-		row.Addresses = append(row.Addresses, EntryAddress{Address: a.Address, Since: ts(a.FirstSeen), Drop: a.DropID})
+		addr := EntryAddress{Address: a.Address, Since: ts(a.FirstSeen), Drop: a.DropID}
+		if nn := n.network(a.Address); nn != nil {
+			addr.Network = nn.Prefix
+		}
+		if pfx, ok := parseSubject(a.Address); ok && a.Near != nil {
+			if hood, ok := netgrid.Hood(pfx); ok {
+				addr.Near, addr.Hood = a.Near, hood.String()
+			}
+		}
+		row.Addresses = append(row.Addresses, addr)
 	}
+	n.past(e, &row)
 	for _, a := range e.Earlier {
 		row.Earlier = append(row.Earlier, EarlierAddress{Address: a.Address, From: ts(a.FirstSeen), Until: ts(*a.Until)})
 	}
@@ -320,15 +361,62 @@ func (n *netReader) entryRow(e store.NetEntry) EntryRow {
 	return row
 }
 
+// past fills in the stays of e on the feeds and since when it is clean.
+func (n *netReader) past(e store.NetEntry, row *EntryRow) {
+	from, clean, listed := n.now.AddDate(0, 0, -pastDays), e.CreatedAt, false
+	for _, l := range n.ever {
+		if _, ids := n.leading(l.Subject); !slices.Contains(ids, e.ID) {
+			continue
+		}
+		switch {
+		case l.ResolvedAt == nil:
+			listed = true
+		case l.ResolvedAt.After(clean):
+			clean = *l.ResolvedAt
+		}
+		if l.ResolvedAt == nil || !l.ResolvedAt.Before(from) {
+			row.Past = append(row.Past, PastListing{From: ts(l.FirstSeen), Until: tsPtr(l.ResolvedAt)})
+		}
+	}
+	slices.Reverse(row.Past) // the listings are newest first
+	if !listed {
+		row.CleanSince = tsOrNull(clean)
+	}
+}
+
 func (n *netReader) networkRow(nn announcedNet) NetworkRow {
 	row := NetworkRow{Prefix: nn.Prefix, ASN: nn.ASN, ASName: nn.ASName, Own: nn.Own, Drop: nn.DropID,
-		Entries: []int64{}}
+		Entries: []int64{}, First: nn.prefix.Addr().String(), Last: netgrid.Last(nn.prefix).String(),
+		Cells: append([]int{}, nn.Cells...), Marks: []NetworkMark{}, Trend: append([]NetworkDay{}, n.days[nn.Prefix]...)}
 	if nn.Listed >= 0 {
 		row.Listed = &nn.Listed
+	}
+	if nn.prefix.Addr().Is4() {
+		size := int64(1) << (nn.prefix.Addr().BitLen() - nn.prefix.Bits())
+		row.Size = &size
+	}
+	mark := func(subject string, listed bool) {
+		best := n.network(subject)
+		pfx, ok := parseSubject(subject)
+		if !ok || best == nil || best.prefix != nn.prefix {
+			return
+		}
+		m := NetworkMark{Listed: listed}
+		if m.From, m.To = netgrid.Span(nn.prefix, pfx); !slices.Contains(row.Marks, m) {
+			row.Marks = append(row.Marks, m)
+		}
 	}
 	for _, e := range n.entries {
 		if n.leadsInto(e, nn) {
 			row.Entries = append(row.Entries, e.ID)
+		}
+		for _, a := range e.Addresses {
+			mark(a.Address, false)
+		}
+	}
+	for _, l := range n.open {
+		if !l.Muted {
+			mark(l.Subject, true)
 		}
 	}
 	return row
@@ -351,6 +439,9 @@ func (n *netReader) listings(ls []store.NetListing, q string) []ListingRow {
 // network answers GET /api/v1/network.
 func (a *api) network(w http.ResponseWriter, r *http.Request) {
 	n, err := a.netReader(r.Context())
+	if err == nil {
+		err = n.history(r.Context(), a.d.Store, a.now())
+	}
 	if err != nil {
 		failed(w, r, err)
 		return
@@ -400,6 +491,9 @@ func (a *api) postEntry(w http.ResponseWriter, r *http.Request) {
 	}
 	a.watchedChanged()
 	n, err := a.netReader(ctx)
+	if err == nil {
+		err = n.history(ctx, st, now)
+	}
 	if err != nil {
 		failed(w, r, err)
 		return

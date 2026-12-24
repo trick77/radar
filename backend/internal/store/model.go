@@ -564,6 +564,9 @@ type NetEntryAddress struct {
 	Until *time.Time
 	// DropID is the Spamhaus SBL id of a DROP entry covering or overlapping the address, empty when there is none.
 	DropID string
+	// Near counts the feed entries of others in the neighbourhood of the address; nil when it was not counted or the
+	// address is a subnet wider than a neighbourhood.
+	Near *int
 }
 
 // NetListing is one episode of a watched subject being on threat feeds. Listed again after it resolved, the subject
@@ -609,6 +612,20 @@ type NetNetwork struct {
 	Own    int
 	// DropID is the Spamhaus SBL id when DROP has the whole network, empty otherwise.
 	DropID string
+	// Cells counts the feed entries in each of the equal parts the prefix is cut into, first part first; nil before
+	// they were counted.
+	Cells []int
+}
+
+// NetNetworkDay is how many feed entries an announced network had inside it on a day.
+//
+// Table: net_network_day
+type NetNetworkDay struct {
+	// Day is 2006-01-02, UTC.
+	Day    string
+	Prefix string
+	Listed int
+	Own    int
 }
 
 // NetMute silences a subject, across listings, until a feed other than Feeds lists it.

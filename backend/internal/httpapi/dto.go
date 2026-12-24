@@ -358,6 +358,18 @@ type EntryAddress struct {
 	Address string `json:"address"`
 	Since   string `json:"since"`
 	Drop    string `json:"drop"`
+	// Network is the prefix of the announced network around it, "" when none is known.
+	Network string `json:"network"`
+	// Near counts the feed entries of others in Hood, the neighbourhood around it; nil and "" when not counted or for
+	// a subnet wider than a neighbourhood.
+	Near *int   `json:"near"`
+	Hood string `json:"hood"`
+}
+
+// PastListing is a stay of an entry on the threat feeds; Until is nil while it lasts.
+type PastListing struct {
+	From  string  `json:"from"`
+	Until *string `json:"until"`
 }
 
 // EarlierAddress is an address an entry no longer leads to.
@@ -381,6 +393,11 @@ type EntryRow struct {
 	LastChecked *string `json:"lastChecked"`
 	// Listings are the open ones.
 	Listings []ListingRow `json:"listings"`
+	// Past are the stays of the last pastDays days on the feeds, the open ones too, oldest first. They are those of
+	// the addresses it leads to now.
+	Past []PastListing `json:"past"`
+	// CleanSince is when the last stay ended, or else when the entry was added; nil while it is listed.
+	CleanSince *string `json:"cleanSince"`
 }
 
 // NetworkRow is an announced network around watched addresses. Display only: what else is listed in it is not ours.
@@ -394,6 +411,30 @@ type NetworkRow struct {
 	Drop   string `json:"drop"`
 	// Entries are the ids of the entries with a current address inside it.
 	Entries []int64 `json:"entries"`
+	// First and Last are its first and last address; Size counts its addresses, nil for IPv6.
+	First string `json:"first"`
+	Last  string `json:"last"`
+	Size  *int64 `json:"size"`
+	// Cells counts the feed entries in each of the equal parts it is cut into, first part first; empty before they
+	// were counted. Marks are the parts with something of ours in them.
+	Cells []int         `json:"cells"`
+	Marks []NetworkMark `json:"marks"`
+	// Trend is Listed day by day over the last trendDays days, oldest first; a day without a full count is left out.
+	Trend []NetworkDay `json:"trend"`
+}
+
+// NetworkMark is a run of parts of an announced network, counted from 0: one a watched address or subnet lies in, or
+// with Listed one a listing of ours that is not muted lies in.
+type NetworkMark struct {
+	From   int  `json:"from"`
+	To     int  `json:"to"`
+	Listed bool `json:"listed"`
+}
+
+// NetworkDay is how many feed entries an announced network had inside it on Day (2006-01-02, UTC).
+type NetworkDay struct {
+	Day    string `json:"day"`
+	Listed int    `json:"listed"`
 }
 
 // NetworkList is the network route's answer.

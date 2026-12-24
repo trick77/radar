@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -380,10 +381,11 @@ func TestNetwork_neighboursAndDropNeverList(t *testing.T) {
 		t.Errorf("alerts = %+v, %v, want none", al, err)
 	}
 	want := []store.NetNetwork{
-		{Prefix: "198.51.0.0/16", ASN: 64502, ASName: "Other", Listed: 1},
-		{Prefix: "203.0.113.0/24", ASN: 64500, ASName: "Example Hosting", Listed: 2, DropID: "SBL1"},
+		{Prefix: "198.51.0.0/16", ASN: 64502, ASName: "Other", Listed: 1, Cells: cells(1)},
+		{Prefix: "203.0.113.0/24", ASN: 64500, ASName: "Example Hosting", Listed: 2, DropID: "SBL1",
+			Cells: cells(12, 12)},
 	}
-	if got := e.networks(t); !slices.Equal(got, want) {
+	if got := e.networks(t); !reflect.DeepEqual(got, want) {
 		t.Errorf("networks = %+v, want %+v", got, want)
 	}
 	for id, sbl := range map[int64]string{addr.ID: "SBL1", subnet.ID: "SBL2"} {
@@ -530,7 +532,7 @@ func TestNetwork_countsNeedAFeed(t *testing.T) {
 	want := store.NetNetwork{Prefix: "203.0.113.0/24", ASN: 64500, ASName: "Example", Listed: -1}
 	check := func(when string) {
 		t.Helper()
-		if got := e.networks(t); !slices.Equal(got, []store.NetNetwork{want}) {
+		if got := e.networks(t); !reflect.DeepEqual(got, []store.NetNetwork{want}) {
 			t.Errorf("%s: networks = %+v, want %+v", when, got, want)
 		}
 	}
@@ -538,7 +540,7 @@ func TestNetwork_countsNeedAFeed(t *testing.T) {
 
 	e.net.list(ipfeed.IPsum, "203.0.113.7", "203.0.113.50")
 	e.run(t, e.p.PassFast)
-	want.Listed, want.Own = 2, 1
+	want.Listed, want.Own, want.Cells = 2, 1, cells(1, 12)
 	check("with a feed")
 
 	delete(e.net.entries, ipfeed.IPsum)
@@ -547,8 +549,126 @@ func TestNetwork_countsNeedAFeed(t *testing.T) {
 
 	e.net.list(ipfeed.IPsum, "198.51.100.1")
 	e.run(t, e.p.PassFast)
-	want.Listed, want.Own = 0, 0
+	want.Listed, want.Own, want.Cells = 0, 0, cells()
 	check("nothing listed")
+
+	// The other block list was never read: the counts are no day of the trend.
+	if days, err := e.st.NetNetworkDays(ctx, ""); err != nil || len(days) != 0 {
+		t.Errorf("days without every block list = %+v, %v, want none", days, err)
+	}
+}
+
+// cells are the 64 parts of a network with one feed entry in each of at.
+func cells(at ...int) []int {
+	out := make([]int, 64)
+	for _, i := range at {
+		out[i]++
+	}
+	return out
+}
+
+// near is how many feed entries of others are around the entry's addresses.
+func (e *netEnv) near(t *testing.T, id int64) []int {
+	t.Helper()
+	out := []int{}
+	for _, a := range e.entry(t, id).Addresses {
+		if a.Near == nil {
+			out = append(out, -1)
+		} else {
+			out = append(out, *a.Near)
+		}
+	}
+	return out
+}
+
+func TestNetwork_dayCountsAndNeighbourhood(t *testing.T) {
+	e := newNetEnv(t)
+	addr := e.watch(t, store.NetKindAddress, "203.0.118.47")
+	narrow := e.watch(t, store.NetKindSubnet, "203.0.119.128/25")
+	wide := e.watch(t, store.NetKindSubnet, "198.51.96.0/22")
+	six := e.watch(t, store.NetKindAddress, "2001:db8:40::20")
+	e.net.networks = []asblocks.Network{
+		{Prefix: netip.MustParsePrefix("203.0.112.0/20"), ASN: 64500},
+		{Prefix: netip.MustParsePrefix("198.51.96.0/19"), ASN: 64501},
+	}
+	// Around the address: two of others, one of them on both lists, and its own. Around the narrow subnet: one in
+	// the other half of its /24; the one inside it is its own. The wide subnet has no neighbourhood.
+	e.net.list(ipfeed.BlocklistDE, "203.0.118.47", "203.0.118.9", "203.0.118.200", "203.0.119.7", "203.0.119.130",
+		"203.0.127.255", "198.51.97.1", "198.51.120.1", "2001:db8:40:1::9", "2001:db8:41::9")
+	e.net.list(ipfeed.IPsum, "203.0.118.9")
+	e.scan(t)
+
+	for id, want := range map[int64]int{addr.ID: 2, narrow.ID: 1, wide.ID: -1, six.ID: 1} {
+		if got := e.near(t, id); !slices.Equal(got, []int{want}) {
+			t.Errorf("near of entry %d = %v, want %d", id, got, want)
+		}
+	}
+	// A /20 is cut into parts of 64 addresses, a /19 into parts of 128.
+	want := []store.NetNetwork{
+		{Prefix: "198.51.96.0/19", ASN: 64501, Listed: 2, Own: 1, Cells: cells(2, 48)},
+		{Prefix: "203.0.112.0/20", ASN: 64500, Listed: 6, Own: 2, Cells: cells(24, 24, 27, 28, 30, 63)},
+	}
+	if got := e.networks(t); !reflect.DeepEqual(got, want) {
+		t.Errorf("networks = %+v, want %+v", got, want)
+	}
+	days := func() []string {
+		t.Helper()
+		ds, err := e.st.NetNetworkDays(ctx, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := []string{}
+		for _, d := range ds {
+			if d.Prefix == "203.0.112.0/20" {
+				out = append(out, fmt.Sprintf("%s %d/%d", d.Day, d.Listed, d.Own))
+			}
+		}
+		return out
+	}
+	today := e.clk.Now().UTC().Format(time.DateOnly)
+	if got := days(); !slices.Equal(got, []string{today + " 6/2"}) {
+		t.Errorf("days = %q", got)
+	}
+
+	// A quiet day is a day too, though nothing changed and nothing is told.
+	e.clk.add(24 * time.Hour)
+	before := e.changes.Load()
+	e.run(t, e.p.PassFast)
+	tomorrow := e.clk.Now().UTC().Format(time.DateOnly)
+	if got := days(); !slices.Equal(got, []string{today + " 6/2", tomorrow + " 6/2"}) {
+		t.Errorf("days after a quiet day = %q", got)
+	}
+	if got := e.changes.Load(); got != before {
+		t.Errorf("%d changes from a quiet day", got-before)
+	}
+
+	// The later count of a day replaces the earlier one.
+	e.net.list(ipfeed.IPsum, "203.0.118.9", "203.0.113.1")
+	e.run(t, e.p.PassFast)
+	if got := days(); !slices.Equal(got, []string{today + " 6/2", tomorrow + " 7/2"}) {
+		t.Errorf("days after a second count = %q", got)
+	}
+
+	// With a block list missing the networks show what the other has, the day keeps its full count, and the
+	// neighbourhood follows the page.
+	delete(e.net.entries, ipfeed.BlocklistDE)
+	e.run(t, e.p.PassFast)
+	if n := e.networks(t)[1]; n.Listed != 2 {
+		t.Errorf("network with one block list = %+v, want 2 listed", n)
+	}
+	if got := days(); !slices.Equal(got, []string{today + " 6/2", tomorrow + " 7/2"}) {
+		t.Errorf("days with a block list missing = %q", got)
+	}
+	if got := e.near(t, addr.ID); !slices.Equal(got, []int{1}) {
+		t.Errorf("near with one block list = %v, want 1", got)
+	}
+
+	// No block list at all says nothing: the neighbourhood stays.
+	delete(e.net.entries, ipfeed.IPsum)
+	e.run(t, e.p.PassFast)
+	if got := e.near(t, addr.ID); !slices.Equal(got, []int{1}) {
+		t.Errorf("near without a block list = %v, want 1", got)
+	}
 }
 
 func TestNetwork_lastCheckedNeedsAFeed(t *testing.T) {

@@ -202,17 +202,39 @@ func TestNetworkList(t *testing.T) {
 
 	subnet := fx.addEntry(t, "203.0.113.0/24", "Office")
 	domain := fx.addEntry(t, "www.example.org", "")
-	other := fx.addEntry(t, "2001:db8::1", "")
+	// Watched for longer than the others: it has a past.
+	day := func(back int) time.Time { return now.AddDate(0, 0, -back) }
+	other, err := fx.st.AddNetEntry(ctx, store.NetKindAddress, "2001:db8::1", "", day(200))
+	must(t, err)
+	_, err = fx.st.SetNetEntryAddresses(ctx, other.ID, other.Value, []string{other.Value}, day(200))
+	must(t, err)
 	earlier := now.Add(-time.Hour - store.NetAddressGrace)
 	fx.leadsTo(t, domain, earlier, "198.51.100.1")
 	fx.leadsTo(t, domain, now.Add(-time.Hour), "203.0.113.10")
 	must(t, fx.st.SetNetEntryError(ctx, domain.ID, domain.Value, "no such host"))
 	must(t, fx.st.SetNetEntriesChecked(ctx, []int64{domain.ID}, now))
 	must(t, fx.st.SetNetAddressDrop(ctx, "203.0.113.10", "SBL1"))
-	must(t, fx.st.PutNetNetworks(ctx, []store.NetNetwork{
-		{Prefix: "203.0.112.0/22", ASN: 64500, ASName: "EXAMPLE", Listed: 7, Own: 1, DropID: "SBL2"},
+	cells := make([]int, 64)
+	cells[16], cells[40] = 3, 4
+	networks := []store.NetNetwork{
+		{Prefix: "203.0.112.0/22", ASN: 64500, ASName: "EXAMPLE", Listed: 7, Own: 1, DropID: "SBL2", Cells: cells},
 		{Prefix: "203.0.0.0/16", ASN: 64501, ASName: "WIDE", Listed: -1},
-	}))
+	}
+	must(t, fx.st.PutNetNetworks(ctx, networks))
+	// The day before the trend begins is left out, a day without a count is no point.
+	for back, listed := range map[int]int{trendDays + 1: 1, trendDays: 2, 7: 5, 0: 7} {
+		networks[0].Listed = listed
+		must(t, fx.st.PutNetNetworkDays(ctx, networks, day(back)))
+	}
+	for subject, near := range map[string]int{"203.0.113.10": 4, "203.0.113.0/24": 2, "2001:db8::1": 0} {
+		_, err := fx.st.SetNetAddressNear(ctx, subject, &near)
+		must(t, err)
+	}
+	// The other entry was listed twice and is clean since the second stay ended; the first is too long ago to show.
+	for _, back := range []int{pastDays + 10, 10} {
+		gone := fx.listed(t, "2001:db8::1", day(back), ipfeed.CINS)
+		must(t, fx.st.ResolveNetListing(ctx, gone.ID, day(back-1)))
+	}
 	l := fx.listed(t, "203.0.113.10", now, ipfeed.CINS)
 	fx.listed(t, "203.0.113.128/25", now.Add(-time.Hour), ipfeed.IPsum)
 
@@ -228,23 +250,49 @@ func TestNetworkList(t *testing.T) {
 		Network: &ListingNetwork{Prefix: "203.0.112.0/22", ASN: 64500, ASName: "EXAMPLE"}}
 	checked := ts(now)
 	wantEqual(t, "domain entry", got.Entries[1], EntryRow{ID: domain.ID, Kind: "domain", Value: "www.example.org",
-		Addresses: []EntryAddress{{Address: "203.0.113.10", Since: ts(now.Add(-time.Hour)), Drop: "SBL1"}},
-		Earlier:   []EarlierAddress{{Address: "198.51.100.1", From: ts(earlier), Until: ts(earlier)}},
-		Error:     "no such host", LastChecked: &checked, Listings: []ListingRow{row}})
+		Addresses: []EntryAddress{{Address: "203.0.113.10", Since: ts(now.Add(-time.Hour)), Drop: "SBL1",
+			Network: "203.0.112.0/22", Near: new(4), Hood: "203.0.113.0/24"}},
+		Earlier: []EarlierAddress{{Address: "198.51.100.1", From: ts(earlier), Until: ts(earlier)}},
+		Error:   "no such host", LastChecked: &checked, Listings: []ListingRow{row},
+		Past: []PastListing{{From: ts(now)}}})
 	if c := got.Entries[0].LastChecked; c != nil {
 		t.Errorf("subnet checked %q, want nil: saving it is no check", *c)
 	}
 	wantEqual(t, "subnet listings", subjects(got.Entries[0].Listings), []string{"203.0.113.10", "203.0.113.128/25"})
+	wantEqual(t, "subnet past", got.Entries[0].Past, []PastListing{{From: ts(now.Add(-time.Hour))}, {From: ts(now)}})
+	wantEqual(t, "subnet address", got.Entries[0].Addresses[0].Hood, "203.0.113.0/24")
 	wantEqual(t, "other listings", got.Entries[2].Listings, []ListingRow{})
 	if got.Entries[2].ID != other.ID {
 		t.Errorf("order = %+v", got.Entries)
 	}
-	// Both networks contain the two entries: they stand in the narrowest only.
+	wantEqual(t, "other past", got.Entries[2].Past, []PastListing{{From: ts(day(10)), Until: new(ts(day(9)))}})
+	wantEqual(t, "other clean since", got.Entries[2].CleanSince, new(ts(day(9))))
+	// No announced network is known around it, so it has a neighbourhood but no block.
+	wantEqual(t, "other address", got.Entries[2].Addresses, []EntryAddress{{Address: "2001:db8::1", Since: ts(day(200)),
+		Near: new(0), Hood: "2001:db8::/48"}})
+	// Both networks contain the two entries: they stand in the narrowest only, and so do their marks: the subnet,
+	// the domain's address in it, and the two listings.
 	wantEqual(t, "networks", got.Networks, []NetworkRow{
-		{Prefix: "203.0.0.0/16", ASN: 64501, ASName: "WIDE", Entries: []int64{}},
+		{Prefix: "203.0.0.0/16", ASN: 64501, ASName: "WIDE", Entries: []int64{}, First: "203.0.0.0",
+			Last: "203.0.255.255", Size: new(int64(65536)), Cells: []int{}, Marks: []NetworkMark{},
+			Trend: []NetworkDay{}},
 		{Prefix: "203.0.112.0/22", ASN: 64500, ASName: "EXAMPLE", Listed: new(7), Own: 1, Drop: "SBL2",
-			Entries: []int64{subnet.ID, domain.ID}},
+			Entries: []int64{subnet.ID, domain.ID}, First: "203.0.112.0", Last: "203.0.115.255",
+			Size: new(int64(1024)), Cells: cells,
+			Marks: []NetworkMark{{From: 16, To: 31}, {From: 16, To: 16}, {From: 16, To: 16, Listed: true},
+				{From: 24, To: 31, Listed: true}},
+			Trend: []NetworkDay{{Day: day(trendDays).Format(time.DateOnly), Listed: 2},
+				{Day: day(7).Format(time.DateOnly), Listed: 5}, {Day: now.Format(time.DateOnly), Listed: 7}}},
 	})
+
+	// A muted listing is no mark, and a new entry is clean since it was added.
+	must(t, fx.st.SetNetMute(ctx, store.NetMute{Subject: "203.0.113.10", MutedAt: now, Feeds: []string{ipfeed.CINS}}))
+	fx.getJSON(t, "/api/v1/network", &got)
+	wantEqual(t, "marks with a mute", got.Networks[1].Marks, []NetworkMark{{From: 16, To: 31}, {From: 16, To: 16},
+		{From: 24, To: 31, Listed: true}})
+	added := fx.addEntry(t, "198.51.100.9", "")
+	wantEqual(t, "added clean since", added.CleanSince, new(ts(now)))
+	wantEqual(t, "added past", added.Past, []PastListing{})
 }
 
 // With nested announced networks each address counts for its narrowest one; a domain can still lead into several.
@@ -261,9 +309,18 @@ func TestNetworkList_nestedNetworks(t *testing.T) {
 	}))
 	var got NetworkList
 	fx.getJSON(t, "/api/v1/network", &got)
-	wantEqual(t, "networks", got.Networks, []NetworkRow{
-		{Prefix: "203.0.0.0/16", ASN: 64501, Listed: new(0), Entries: []int64{outer.ID, wide.ID, domain.ID}},
-		{Prefix: "203.0.112.0/22", ASN: 64500, Listed: new(0), Entries: []int64{inner.ID, domain.ID}},
+	entries := map[string][]int64{}
+	marks := map[string][]NetworkMark{}
+	for _, n := range got.Networks {
+		entries[n.Prefix], marks[n.Prefix] = n.Entries, n.Marks
+	}
+	wantEqual(t, "entries", entries, map[string][]int64{
+		"203.0.0.0/16":   {outer.ID, wide.ID, domain.ID},
+		"203.0.112.0/22": {inner.ID, domain.ID},
+	})
+	wantEqual(t, "marks", marks, map[string][]NetworkMark{
+		"203.0.0.0/16":   {{From: 1, To: 1}, {From: 28, To: 29}},
+		"203.0.112.0/22": {{From: 16, To: 16}},
 	})
 }
 

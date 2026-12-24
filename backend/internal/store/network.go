@@ -86,7 +86,7 @@ func (s *Store) netEntries(ctx context.Context, id int64) ([]NetEntry, error) {
 		return nil, err
 	}
 
-	addrs, err := s.db.QueryContext(ctx, `SELECT entry_id, address, first_seen, until, drop_id FROM net_entry_address
+	addrs, err := s.db.QueryContext(ctx, `SELECT entry_id, address, first_seen, until, drop_id, near FROM net_entry_address
 		WHERE ?1 = 0 OR entry_id = ?1 ORDER BY until DESC, address, id`, id)
 	if err != nil {
 		return nil, err
@@ -97,9 +97,14 @@ func (s *Store) netEntries(ctx context.Context, id int64) ([]NetEntry, error) {
 			a     NetEntryAddress
 			first int64
 			until sql.NullInt64
+			near  sql.NullInt64
 		)
-		if err := addrs.Scan(&a.EntryID, &a.Address, &first, &until, &a.DropID); err != nil {
+		if err := addrs.Scan(&a.EntryID, &a.Address, &first, &until, &a.DropID, &near); err != nil {
 			return nil, err
+		}
+		if near.Valid {
+			n := int(near.Int64)
+			a.Near = &n
 		}
 		a.FirstSeen, a.Until = unixTime(first), ptrFromNull(until)
 		i, ok := index[a.EntryID]
@@ -189,6 +194,13 @@ func (s *Store) SetNetAddressDrop(ctx context.Context, address, dropID string) e
 	_, err := s.db.ExecContext(ctx, `UPDATE net_entry_address SET drop_id = ? WHERE address = ? AND until IS NULL
 		AND drop_id <> ?`, dropID, address, dropID)
 	return err
+}
+
+// SetNetAddressNear sets how many feed entries of others are around a current address or subnet, of every entry
+// leading to it; nil for not counted. changed reports whether it was another number before.
+func (s *Store) SetNetAddressNear(ctx context.Context, address string, near *int) (changed bool, err error) {
+	return inserted(s.db.ExecContext(ctx, `UPDATE net_entry_address SET near = ?1 WHERE address = ?2 AND until IS NULL
+		AND near IS NOT ?1`, near, address))
 }
 
 // NetWatched is one watched subject, an address or a CIDR, with the entries leading to it.
@@ -413,8 +425,12 @@ func (s *Store) PutNetNetworks(ctx context.Context, ns []NetNetwork) error {
 			return err
 		}
 		for _, n := range ns {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO net_network (prefix, asn, as_name, listed, own, drop_id)
-				VALUES (?, ?, ?, ?, ?, ?)`, n.Prefix, n.ASN, n.ASName, n.Listed, n.Own, n.DropID); err != nil {
+			cells, err := jsonList(n.Cells)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO net_network (prefix, asn, as_name, listed, own, drop_id, cells)
+				VALUES (?, ?, ?, ?, ?, ?, ?)`, n.Prefix, n.ASN, n.ASName, n.Listed, n.Own, n.DropID, cells); err != nil {
 				return err
 			}
 		}
@@ -424,7 +440,7 @@ func (s *Store) PutNetNetworks(ctx context.Context, ns []NetNetwork) error {
 
 // NetNetworks lists the announced networks by prefix (as text).
 func (s *Store) NetNetworks(ctx context.Context) ([]NetNetwork, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT prefix, asn, as_name, listed, own, drop_id FROM net_network
+	rows, err := s.db.QueryContext(ctx, `SELECT prefix, asn, as_name, listed, own, drop_id, cells FROM net_network
 		ORDER BY prefix`)
 	if err != nil {
 		return nil, err
@@ -432,11 +448,60 @@ func (s *Store) NetNetworks(ctx context.Context) ([]NetNetwork, error) {
 	defer func() { _ = rows.Close() }()
 	var out []NetNetwork
 	for rows.Next() {
-		var n NetNetwork
-		if err := rows.Scan(&n.Prefix, &n.ASN, &n.ASName, &n.Listed, &n.Own, &n.DropID); err != nil {
+		var (
+			n     NetNetwork
+			cells string
+		)
+		if err := rows.Scan(&n.Prefix, &n.ASN, &n.ASName, &n.Listed, &n.Own, &n.DropID, &cells); err != nil {
+			return nil, err
+		}
+		if n.Cells, err = decodeList[int](cells); err != nil {
 			return nil, err
 		}
 		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// NetNetworkDayKeep is how long a day's counts are kept.
+const NetNetworkDayKeep = 90 * 24 * time.Hour
+
+// PutNetNetworkDays stores the counts of ns as those of at's day, replacing earlier ones of that day, and forgets the
+// days older than NetNetworkDayKeep. A network not counted yet (Listed below 0) is left out.
+func (s *Store) PutNetNetworkDays(ctx context.Context, ns []NetNetwork, at time.Time) error {
+	day := at.UTC().Format(time.DateOnly)
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		for _, n := range ns {
+			if n.Listed < 0 {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO net_network_day (day, prefix, listed, own) VALUES (?, ?, ?, ?)
+				ON CONFLICT (day, prefix) DO UPDATE SET listed = excluded.listed, own = excluded.own`, day, n.Prefix,
+				n.Listed, n.Own); err != nil {
+				return err
+			}
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM net_network_day WHERE day < ?`,
+			at.UTC().Add(-NetNetworkDayKeep).Format(time.DateOnly))
+		return err
+	})
+}
+
+// NetNetworkDays lists the daily counts from fromDay on, by prefix (as text), then day.
+func (s *Store) NetNetworkDays(ctx context.Context, fromDay string) ([]NetNetworkDay, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT day, prefix, listed, own FROM net_network_day WHERE day >= ?
+		ORDER BY prefix, day`, fromDay)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []NetNetworkDay
+	for rows.Next() {
+		var d NetNetworkDay
+		if err := rows.Scan(&d.Day, &d.Prefix, &d.Listed, &d.Own); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
 	}
 	return out, rows.Err()
 }
