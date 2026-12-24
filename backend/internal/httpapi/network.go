@@ -183,15 +183,54 @@ func (n *netReader) history(ctx context.Context, st *store.Store, now time.Time)
 	if n.ever, err = st.NetListings(ctx, store.NetListingQuery{IncludeResolved: true}); err != nil {
 		return err
 	}
-	days, err := st.NetNetworkDays(ctx, now.AddDate(0, 0, -trendDays).Format(time.DateOnly))
+	days, err := st.NetNetworkDays(ctx, "")
 	if err != nil {
 		return err
 	}
+	// Of the days before the trend only the last: without it one day missing where the trend begins would leave
+	// nothing to compare with.
+	from := now.AddDate(0, 0, -trendDays).Format(time.DateOnly)
 	n.days = map[string][]NetworkDay{}
 	for _, d := range days {
-		n.days[d.Prefix] = append(n.days[d.Prefix], NetworkDay{Day: d.Day, Listed: d.Listed})
+		trend := n.days[d.Prefix]
+		// The days come oldest first: one at or before the first day replaces the one before it.
+		if len(trend) > 0 && d.Day <= from {
+			trend = trend[:len(trend)-1]
+		}
+		n.days[d.Prefix] = append(trend, NetworkDay{Day: d.Day, Listed: d.Listed})
 	}
 	return nil
+}
+
+// stay is when e led to the subject of l while it was listed: until is nil while that lasts. ok is false when it never
+// did. An address e no longer leads to counts for as long as it did.
+func stay(e store.NetEntry, l store.NetListing) (until *time.Time, ok bool) {
+	pfx, valid := parseSubject(l.Subject)
+	if !valid {
+		return nil, false
+	}
+	around := func(a store.NetEntryAddress) bool {
+		apfx, ok := parseSubject(a.Address)
+		return ok && within(pfx, apfx)
+	}
+	if slices.ContainsFunc(e.Addresses, around) {
+		return l.ResolvedAt, true
+	}
+	for _, a := range e.Earlier {
+		if !around(a) || l.FirstSeen.After(*a.Until) || l.ResolvedAt != nil && l.ResolvedAt.Before(a.FirstSeen) {
+			continue
+		}
+		if until == nil || a.Until.After(*until) {
+			until = a.Until
+		}
+	}
+	if until == nil {
+		return nil, false
+	}
+	if l.ResolvedAt != nil && l.ResolvedAt.Before(*until) {
+		until = l.ResolvedAt
+	}
+	return until, true
 }
 
 func (a *api) netReader(ctx context.Context) (*netReader, error) {
@@ -365,17 +404,18 @@ func (n *netReader) entryRow(e store.NetEntry) EntryRow {
 func (n *netReader) past(e store.NetEntry, row *EntryRow) {
 	from, clean, listed := n.now.AddDate(0, 0, -pastDays), e.CreatedAt, false
 	for _, l := range n.ever {
-		if _, ids := n.leading(l.Subject); !slices.Contains(ids, e.ID) {
+		until, ok := stay(e, l)
+		if !ok {
 			continue
 		}
 		switch {
-		case l.ResolvedAt == nil:
+		case until == nil:
 			listed = true
-		case l.ResolvedAt.After(clean):
-			clean = *l.ResolvedAt
+		case until.After(clean):
+			clean = *until
 		}
-		if l.ResolvedAt == nil || !l.ResolvedAt.Before(from) {
-			row.Past = append(row.Past, PastListing{From: ts(l.FirstSeen), Until: tsPtr(l.ResolvedAt)})
+		if until == nil || !until.Before(from) {
+			row.Past = append(row.Past, PastListing{From: ts(l.FirstSeen), Until: tsPtr(until)})
 		}
 	}
 	slices.Reverse(row.Past) // the listings are newest first
@@ -387,9 +427,15 @@ func (n *netReader) past(e store.NetEntry, row *EntryRow) {
 func (n *netReader) networkRow(nn announcedNet) NetworkRow {
 	row := NetworkRow{Prefix: nn.Prefix, ASN: nn.ASN, ASName: nn.ASName, Own: nn.Own, Drop: nn.DropID,
 		Entries: []int64{}, First: nn.prefix.Addr().String(), Last: netgrid.Last(nn.prefix).String(),
-		Cells: append([]int{}, nn.Cells...), Marks: []NetworkMark{}, Trend: append([]NetworkDay{}, n.days[nn.Prefix]...)}
+		Cells: append([]int{}, nn.Cells...), Marks: []NetworkMark{}, Trend: append([]NetworkDay{}, n.days[nn.Prefix]...),
+		Partial: nn.Partial, Inside: []string{}}
 	if nn.Listed >= 0 {
 		row.Listed = &nn.Listed
+	}
+	for _, other := range n.networks {
+		if other.prefix != nn.prefix && within(nn.prefix, other.prefix) {
+			row.Inside = append(row.Inside, other.Prefix)
+		}
 	}
 	if nn.prefix.Addr().Is4() {
 		size := int64(1) << (nn.prefix.Addr().BitLen() - nn.prefix.Bits())

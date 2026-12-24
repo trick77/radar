@@ -217,12 +217,13 @@ func TestNetworkList(t *testing.T) {
 	cells := make([]int, 64)
 	cells[16], cells[40] = 3, 4
 	networks := []store.NetNetwork{
-		{Prefix: "203.0.112.0/22", ASN: 64500, ASName: "EXAMPLE", Listed: 7, Own: 1, DropID: "SBL2", Cells: cells},
+		{Prefix: "203.0.112.0/22", ASN: 64500, ASName: "EXAMPLE", Listed: 7, Own: 1, DropID: "SBL2", Cells: cells,
+			Partial: true},
 		{Prefix: "203.0.0.0/16", ASN: 64501, ASName: "WIDE", Listed: -1},
 	}
 	must(t, fx.st.PutNetNetworks(ctx, networks))
-	// The day before the trend begins is left out, a day without a count is no point.
-	for back, listed := range map[int]int{trendDays + 1: 1, trendDays: 2, 7: 5, 0: 7} {
+	// The day the trend begins has no count: the last one before it stands in, the ones before that are left out.
+	for back, listed := range map[int]int{trendDays + 9: 9, trendDays + 2: 1, 7: 5, 0: 7} {
 		networks[0].Listed = listed
 		must(t, fx.st.PutNetNetworkDays(ctx, networks, day(back)))
 	}
@@ -275,14 +276,15 @@ func TestNetworkList(t *testing.T) {
 	wantEqual(t, "networks", got.Networks, []NetworkRow{
 		{Prefix: "203.0.0.0/16", ASN: 64501, ASName: "WIDE", Entries: []int64{}, First: "203.0.0.0",
 			Last: "203.0.255.255", Size: new(int64(65536)), Cells: []int{}, Marks: []NetworkMark{},
-			Trend: []NetworkDay{}},
+			Trend: []NetworkDay{}, Inside: []string{}},
 		{Prefix: "203.0.112.0/22", ASN: 64500, ASName: "EXAMPLE", Listed: new(7), Own: 1, Drop: "SBL2",
 			Entries: []int64{subnet.ID, domain.ID}, First: "203.0.112.0", Last: "203.0.115.255",
 			Size: new(int64(1024)), Cells: cells,
 			Marks: []NetworkMark{{From: 16, To: 31}, {From: 16, To: 16}, {From: 16, To: 16, Listed: true},
 				{From: 24, To: 31, Listed: true}},
-			Trend: []NetworkDay{{Day: day(trendDays).Format(time.DateOnly), Listed: 2},
-				{Day: day(7).Format(time.DateOnly), Listed: 5}, {Day: now.Format(time.DateOnly), Listed: 7}}},
+			Trend: []NetworkDay{{Day: day(trendDays + 2).Format(time.DateOnly), Listed: 1},
+				{Day: day(7).Format(time.DateOnly), Listed: 5}, {Day: now.Format(time.DateOnly), Listed: 7}},
+			Partial: true, Inside: []string{"203.0.0.0/16"}},
 	})
 
 	// A muted listing is no mark, and a new entry is clean since it was added.
@@ -293,6 +295,41 @@ func TestNetworkList(t *testing.T) {
 	added := fx.addEntry(t, "198.51.100.9", "")
 	wantEqual(t, "added clean since", added.CleanSince, new(ts(now)))
 	wantEqual(t, "added past", added.Past, []PastListing{})
+}
+
+// A domain that moved away from a listed address was listed for as long as it led there: its new address makes it
+// clean since then, not since it was added.
+func TestNetworkList_pastOfAnEarlierAddress(t *testing.T) {
+	fx := newFixture(t)
+	day := func(back int) time.Time { return now.AddDate(0, 0, -back) }
+	domain, err := fx.st.AddNetEntry(ctx, store.NetKindDomain, "www.example.org", "", day(200))
+	must(t, err)
+	leads := func(back int, addr string) {
+		t.Helper()
+		_, err := fx.st.SetNetEntryAddresses(ctx, domain.ID, domain.Value, []string{addr}, day(back))
+		must(t, err)
+	}
+	leads(40, "203.0.113.10")
+	gone := fx.listed(t, "203.0.113.10", day(30), ipfeed.CINS)
+	leads(21, "203.0.113.10")
+	leads(20, "198.51.100.1") // the old address ends where it was last seen
+	must(t, fx.st.ResolveNetListing(ctx, gone.ID, day(20)))
+	// Listed again when the domain no longer led there: somebody else's stay.
+	fx.addEntry(t, "203.0.113.10", "")
+	fx.listed(t, "203.0.113.10", day(5), ipfeed.CINS)
+
+	var got NetworkList
+	fx.getJSON(t, "/api/v1/network", &got)
+	e := got.Entries[0]
+	wantEqual(t, "listings", e.Listings, []ListingRow{})
+	wantEqual(t, "past", e.Past, []PastListing{{From: ts(day(30)), Until: new(ts(day(21)))}})
+	wantEqual(t, "clean since", e.CleanSince, new(ts(day(21))))
+	// The address itself is listed now, and was while the domain led to it.
+	wantEqual(t, "past of the address", got.Entries[1].Past, []PastListing{{From: ts(day(30)),
+		Until: new(ts(day(20)))}, {From: ts(day(5))}})
+	if got.Entries[1].CleanSince != nil {
+		t.Errorf("address clean since %s, want nil: it is listed", *got.Entries[1].CleanSince)
+	}
 }
 
 // With nested announced networks each address counts for its narrowest one; a domain can still lead into several.
