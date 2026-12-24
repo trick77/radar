@@ -1467,10 +1467,10 @@ body {
   }
   .nets > li {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) 64px;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2.4fr) 64px;
     gap: 12px 32px;
     align-items: baseline;
-    padding: 20px 0 20px 16px;
+    padding: 24px 0 24px 16px;
     border-bottom: 1px solid var(--color-border);
     font-size: 14px;
     overflow-wrap: anywhere;
@@ -1480,15 +1480,145 @@ body {
     font-size: 16px;
     white-space: normal;
   }
-  /* The announced network and, beside it, how much of it is listed. */
-  .net-block {
-    display: grid;
-    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
-    gap: 2px 24px;
+  /* What the counts of the blocks are compared with: said once, above them. */
+  .net-period {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 20px;
     align-items: baseline;
+    margin-top: 40px;
+    color: var(--color-muted);
+    font-size: 13px;
+  }
+  .net-period > span {
+    margin-right: auto;
+  }
+  .net-period button {
+    padding: 0 0 2px;
+    color: var(--color-muted);
+    cursor: pointer;
+  }
+  .net-period button:hover,
+  .net-period button[aria-pressed="true"] {
+    color: var(--color-ink);
+  }
+  .net-period button[aria-pressed="true"] {
+    box-shadow: inset 0 -1px 0 var(--color-ink);
+  }
+  .net-period + .nets-panel {
+    margin-top: 10px;
+  }
+  /* The second sentence under the title stands close to the first. */
+  .lead.lead-more {
+    margin-top: 2px;
+  }
+  .lead b {
+    font-weight: 400;
   }
   .net-block + .net-block {
-    margin-top: 12px;
+    margin-top: 24px;
+  }
+  /* The announced network, how much of it is listed, and how that moved. */
+  .blk-top {
+    display: grid;
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) 150px;
+    gap: 2px 24px;
+    align-items: start;
+  }
+  .blk-count {
+    color: var(--color-ink);
+    font-size: 16px;
+    white-space: nowrap;
+  }
+  .delta {
+    margin-left: 10px;
+    color: var(--color-muted);
+    font-size: 13px;
+  }
+  .spark {
+    grid-column: 3;
+  }
+  .spark svg {
+    display: block;
+    width: 100%;
+    height: 34px;
+    overflow: visible;
+  }
+  .spark-line {
+    fill: none;
+    stroke: var(--color-muted);
+    stroke-width: 1.25;
+    stroke-linejoin: round;
+  }
+  .spark-now {
+    fill: var(--color-ink);
+  }
+  .spark-from {
+    fill: var(--color-bg);
+    stroke: var(--color-muted);
+  }
+  .spark-then {
+    stroke: var(--color-line);
+    stroke-dasharray: 2 3;
+  }
+  .spark-cap,
+  .blk-cap {
+    display: flex;
+    justify-content: space-between;
+    gap: 4px 16px;
+    color: var(--color-faint);
+  }
+  .spark-cap {
+    font-size: 11px;
+  }
+  /* The block from its first address to its last. Other people's listings are
+     grey, the brighter the more; a frame is ours, red a listing of ours. */
+  .blk-strip {
+    display: grid;
+    gap: 1px;
+    height: 14px;
+    margin-top: 16px;
+  }
+  .blk-strip i {
+    background: var(--color-raised);
+  }
+  .blk-strip i[style] {
+    background: rgb(250 249 245 / var(--lit));
+  }
+  .blk-strip i.ours {
+    outline: 1px solid var(--color-ink);
+    outline-offset: 1px;
+    z-index: 1;
+  }
+  /* Not .hit: that is the line of a listing under an entry. */
+  .blk-strip i.struck {
+    background: var(--color-now);
+    outline: 1px solid var(--color-now);
+    outline-offset: 1px;
+    z-index: 2;
+  }
+  .blk-cap {
+    flex-wrap: wrap;
+    margin-top: 6px;
+    font-size: 12px;
+  }
+  .blk-near {
+    color: var(--color-muted);
+  }
+  /* An entry's last 90 days, a listed day red. */
+  .past {
+    display: grid;
+    grid-template-columns: repeat(90, 1fr);
+    gap: 1px;
+    height: 8px;
+    max-width: 270px;
+    margin: 10px 0 4px;
+  }
+  .past i {
+    background: var(--color-raised);
+  }
+  .past i.on {
+    background: var(--color-now);
   }
   .net-remove {
     text-align: right;
@@ -1803,6 +1933,16 @@ body {
   .actions > li {
     grid-template-columns: 96px minmax(0, 1fr) minmax(72px, max-content);
   }
+  /* How a block's count moved goes under the count: beside it there is no
+     room for both. */
+  .blk-top {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 110px;
+    gap: 2px 16px;
+  }
+  .delta {
+    display: block;
+    margin-left: 0;
+  }
   .act-badge,
   .act-age {
     grid-row: 1;
@@ -1860,11 +2000,22 @@ body {
     grid-row: 2;
     grid-column: 1 / -1;
   }
-  .net-block {
-    grid-template-columns: minmax(0, 1fr) max-content;
+  /* The days to compare with stay on one line, under what they are for. */
+  .net-period > span {
+    flex-basis: 100%;
   }
-  .net-block > :last-child {
-    text-align: right;
+  .net-period button {
+    min-height: 44px;
+  }
+  /* The network over the whole width, the count and its line below it. */
+  .blk-top {
+    grid-template-columns: minmax(0, 1fr) 120px;
+  }
+  .blk-top > :first-child {
+    grid-column: 1 / -1;
+  }
+  .spark {
+    grid-column: 2;
   }
   .net-head .addform {
     width: 100%;

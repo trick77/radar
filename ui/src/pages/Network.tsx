@@ -13,11 +13,13 @@ import type {
   NetworkRow,
 } from "../api/types";
 import { AddEntry } from "../components/AddEntry";
+import { BlockStrip } from "../components/BlockStrip";
 import { Empty } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
 import { feedsText, ListingBadge } from "../components/Listing";
 import { NetVerdict } from "../components/NetVerdict";
-import { age, useNow } from "../components/RelTime";
+import { age, span, useNow } from "../components/RelTime";
+import { before, counted, Spark } from "../components/Spark";
 import { useApi } from "../data";
 import { Link, usePageTitle } from "../router";
 
@@ -81,40 +83,151 @@ function Hit({ e, l }: { e: EntryRow; l: ListingRow }) {
   );
 }
 
-// Block is an announced network the entry is in: whose it is, and how much of
-// it is listed. Other people's listings are information, no finding of ours:
-// never red.
-function Block({ n }: { n: NetworkRow }) {
+// The days a count can be compared with.
+const periods = [
+  { back: 1, name: "yesterday", within: "since yesterday", ago: "yesterday" },
+  { back: 7, name: "7 days ago", within: "in 7 days", ago: "a week ago" },
+  { back: 30, name: "30 days ago", within: "in 30 days", ago: "a month ago" },
+] as const;
+type Period = (typeof periods)[number];
+
+const num = (n: number) => n.toLocaleString("en-US");
+
+// Delta is how the count moved since the day of the period. More is no alarm
+// and fewer no success: they are other people's addresses.
+function Delta({ n, period }: { n: NetworkRow; period: Period }) {
+  const now = useNow();
+  if (n.listed === null) return null;
+  const then = before(n.trend, period.back, now);
+  if (then === undefined) {
+    const days = counted(n.trend, now);
+    return (
+      <span className="delta">
+        counted {days > 1 ? `for ${days} days` : "since today"}
+      </span>
+    );
+  }
+  const d = n.listed - then;
+  if (d === 0) return <span className="delta">unchanged {period.within}</span>;
+  const pct = then > 0 && Math.round((Math.abs(d) / then) * 100);
+  return (
+    <span className="delta">
+      <span className={d > 0 ? "text-ink" : undefined}>
+        {d > 0 ? "▲" : "▼"} {num(Math.abs(d))}
+      </span>{" "}
+      {pct !== false && `(${d > 0 ? "+" : "−"}${pct} %) `}
+      {period.within}
+    </span>
+  );
+}
+
+// share is how much of an IPv4 block is listed, in percent.
+function share(listed: number, size: number): string {
+  const pct = (listed / size) * 100;
+  return pct < 0.1 ? "under 0.1" : pct.toFixed(1);
+}
+
+// Block is an announced network the entry is in: whose it is, how much of it
+// is listed, how that moved and where in it the listed sit. Other people's
+// listings are information, no finding of ours: never red.
+function Block({
+  n,
+  e,
+  period,
+}: {
+  n: NetworkRow;
+  e: EntryRow;
+  period: Period;
+}) {
+  const now = useNow();
+  const some = n.listed !== null && n.listed > 0;
+  // An empty block that was empty then too has nothing to say about it.
+  const moved = some || (before(n.trend, period.back, now) ?? 0) > 0;
   return (
     <div className="net-block">
-      <div>
-        <span className="ver">{n.prefix}</span>
-        <span className="l2">
-          {n.asName ? `${n.asName}, AS${n.asn}` : `AS${n.asn}`}
-        </span>
-        {n.drop && <span className="l2">on Spamhaus DROP ({n.drop})</span>}
-      </div>
-      {n.listed === null ? (
-        <div className="text-muted">Not checked yet</div>
-      ) : (
-        <div className={n.listed > 0 ? "text-ink" : "text-muted"}>
-          {n.listed > 0 ? `${n.listed} listed` : "None listed"}
+      <div className="blk-top">
+        <div>
+          <span className="ver">{n.prefix}</span>
           <span className="l2">
-            in this block{n.own > 0 && `, ${n.own} yours`}
+            {n.asName ? `${n.asName}, AS${n.asn}` : `AS${n.asn}`}
           </span>
+          {n.drop && <span className="l2">on Spamhaus DROP ({n.drop})</span>}
         </div>
-      )}
+        {n.listed === null ? (
+          <div className="text-muted">Not checked yet</div>
+        ) : (
+          <div className={some ? undefined : "text-muted"}>
+            <span className={some ? "blk-count" : undefined}>
+              {some ? `${num(n.listed)} listed` : "None listed"}
+            </span>
+            {moved && <Delta n={n} period={period} />}
+            <span className="l2">
+              {some && n.size !== null
+                ? `${share(n.listed, n.size)} % of ${num(n.size)} addresses`
+                : "in this block"}
+              {n.own > 0 && `, ${n.own} yours`}
+            </span>
+          </div>
+        )}
+        {n.listed !== null && (some || n.trend.some((d) => d.listed > 0)) && (
+          <Spark
+            trend={n.trend}
+            listed={n.listed}
+            back={period.back}
+            now={now}
+          />
+        )}
+      </div>
+      {some && <BlockStrip n={n} e={e} />}
     </div>
+  );
+}
+
+const dayMs = 24 * 60 * 60 * 1000;
+const pastDays = 90;
+
+// Past is what an entry has behind it: for how long it is clean, and its stays
+// on the feeds of the last 90 days as a line, a listed day red.
+function Past({ e }: { e: EntryRow }) {
+  const now = useNow();
+  if (unchecked(e)) return null;
+  const start = now - pastDays * dayMs;
+  const listed = (i: number) =>
+    e.past.some(
+      (p) =>
+        Date.parse(p.from) < start + (i + 1) * dayMs &&
+        (p.until === null || Date.parse(p.until) >= start + i * dayMs),
+    );
+  const stays = e.past.length;
+  const said = [
+    e.cleanSince && `Clean for ${span(e.cleanSince, now)}`,
+    stays > 0 &&
+      `${e.cleanSince ? "listed" : "Listed"} ${stays === 1 ? "once" : `${stays} times`} in ${pastDays} days`,
+  ].filter((s) => !!s);
+  if (said.length === 0) return null;
+  return (
+    <>
+      {stays > 0 && (
+        <span className="past" aria-hidden="true">
+          {Array.from({ length: pastDays }, (_, i) => (
+            <i key={i} className={listed(i) ? "on" : undefined} />
+          ))}
+        </span>
+      )}
+      <span className="l2">{said.join(", ")}</span>
+    </>
   );
 }
 
 function Entry({
   e,
   blocks,
+  period,
   onRemoved,
 }: {
   e: EntryRow;
   blocks: NetworkRow[];
+  period: Period;
   onRemoved: () => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -153,12 +266,15 @@ function Entry({
             on Spamhaus DROP ({d})
           </span>
         ))}
+        <Past e={e} />
       </div>
       <div className="net-blocks">
         {blocks.length === 0 ? (
           <span className="text-muted">No announced network known</span>
         ) : (
-          blocks.map((n) => <Block key={n.prefix} n={n} />)
+          blocks.map((n) => (
+            <Block key={n.prefix} n={n} e={e} period={period} />
+          ))
         )}
       </div>
       <div className="net-remove">
@@ -184,11 +300,59 @@ function Entry({
   );
 }
 
+// around are the networks with an entry in them that were counted.
+function around(networks: NetworkRow[]): NetworkRow[] {
+  return networks.filter((n) => n.entries.length > 0 && n.listed !== null);
+}
+
+// Around says how much is listed in the networks around the entries, all of
+// them together, and how that moved where it can be told.
+function Around({
+  networks,
+  period,
+}: {
+  networks: NetworkRow[];
+  period: Period;
+}) {
+  const now = useNow();
+  const nets = around(networks);
+  if (nets.length === 0) return null;
+  const total = nets.reduce((s, n) => s + (n.listed ?? 0), 0);
+  const moves = nets.flatMap((n) => {
+    const then = before(n.trend, period.back, now);
+    return then === undefined ? [] : [(n.listed ?? 0) - then];
+  });
+  const d = moves.reduce((s, m) => s + m, 0);
+  const where = `in ${nets.length} ${nets.length === 1 ? "network" : "networks"}`;
+  return (
+    <p className="lead lead-line lead-more">
+      Around you: <b>{total > 0 ? `${num(total)} listed` : "none listed"}</b>{" "}
+      {where}
+      {moves.length > 0 &&
+        (d === 0 ? (
+          <>, as many as {period.ago}</>
+        ) : (
+          <>
+            ,{" "}
+            <b>
+              {num(Math.abs(d))} {d > 0 ? "more" : "fewer"}
+            </b>{" "}
+            than {period.ago}
+          </>
+        ))}
+    </p>
+  );
+}
+
 function Entries({
   data: { entries, networks },
+  period,
+  onPeriod,
   onRemoved,
 }: {
   data: NetworkList;
+  period: Period;
+  onPeriod: (p: Period) => void;
   onRemoved: () => void;
 }) {
   if (entries.length === 0)
@@ -198,19 +362,37 @@ function Entries({
       </div>
     );
   return (
-    <ul className="panel nets-panel plainlist nets">
-      {entries
-        .slice()
-        .sort((a, b) => rank(a) - rank(b))
-        .map((e) => (
-          <Entry
-            key={e.id}
-            e={e}
-            blocks={networks.filter((n) => n.entries.includes(e.id))}
-            onRemoved={onRemoved}
-          />
-        ))}
-    </ul>
+    <>
+      {around(networks).length > 0 && (
+        <div className="net-period" role="group" aria-label="Compared with">
+          <span>Listed neighbours, compared with</span>
+          {periods.map((p) => (
+            <button
+              key={p.back}
+              type="button"
+              aria-pressed={p === period}
+              onClick={() => onPeriod(p)}
+            >
+              {p.name}
+            </button>
+          ))}
+        </div>
+      )}
+      <ul className="panel nets-panel plainlist nets">
+        {entries
+          .slice()
+          .sort((a, b) => rank(a) - rank(b))
+          .map((e) => (
+            <Entry
+              key={e.id}
+              e={e}
+              blocks={networks.filter((n) => n.entries.includes(e.id))}
+              period={period}
+              onRemoved={onRemoved}
+            />
+          ))}
+      </ul>
+    </>
   );
 }
 
@@ -232,8 +414,10 @@ function Loading() {
         <Bones w={130} l2={70} />
         <div className="net-blocks">
           <div className="net-block">
-            <Bones w={130} l2={190} />
-            <Bones w={70} l2={80} />
+            <div className="blk-top">
+              <Bones w={130} l2={190} />
+              <Bones w={70} l2={80} />
+            </div>
           </div>
         </div>
       </li>
@@ -244,6 +428,7 @@ function Loading() {
 export function NetworkPage() {
   usePageTitle("Network");
   const { data, error, reload } = useApi(getNetwork, []);
+  const [period, setPeriod] = useState<Period>(periods[1]);
   return (
     <>
       <div className="net-head">
@@ -262,12 +447,18 @@ export function NetworkPage() {
                   />
                 )}
           </p>
+          {data && <Around networks={data.networks} period={period} />}
         </div>
         <AddEntry onAdded={reload} />
       </div>
       {error && <ErrorNote error={error} onRetry={reload} stale={!!data} />}
       {data ? (
-        <Entries data={data} onRemoved={reload} />
+        <Entries
+          data={data}
+          period={period}
+          onPeriod={setPeriod}
+          onRemoved={reload}
+        />
       ) : (
         !error && <Loading />
       )}
