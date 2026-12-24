@@ -521,6 +521,36 @@ func TestNetwork_entryDeletedDuringThePass(t *testing.T) {
 	e.wantActivity(t, "listing-new", "203.0.113.8 listed on blocklist_de")
 }
 
+// Without a block list nothing is known about a network: neither "none listed" nor a lower count than before.
+func TestNetwork_countsNeedAFeed(t *testing.T) {
+	e := newNetEnv(t)
+	e.watch(t, store.NetKindAddress, "203.0.113.7")
+	e.net.networks = []asblocks.Network{{Prefix: netip.MustParsePrefix("203.0.113.0/24"), ASN: 64500, Name: "Example"}}
+	e.scan(t)
+	want := store.NetNetwork{Prefix: "203.0.113.0/24", ASN: 64500, ASName: "Example", Listed: -1}
+	check := func(when string) {
+		t.Helper()
+		if got := e.networks(t); !slices.Equal(got, []store.NetNetwork{want}) {
+			t.Errorf("%s: networks = %+v, want %+v", when, got, want)
+		}
+	}
+	check("before the first feed")
+
+	e.net.list(ipfeed.IPsum, "203.0.113.7", "203.0.113.50")
+	e.run(t, e.p.PassFast)
+	want.Listed, want.Own = 2, 1
+	check("with a feed")
+
+	delete(e.net.entries, ipfeed.IPsum)
+	e.run(t, e.p.PassFast)
+	check("feeds gone")
+
+	e.net.list(ipfeed.IPsum, "198.51.100.1")
+	e.run(t, e.p.PassFast)
+	want.Listed, want.Own = 0, 0
+	check("nothing listed")
+}
+
 func TestNetwork_lastCheckedNeedsAFeed(t *testing.T) {
 	e := newNetEnv(t)
 	addr := e.watch(t, store.NetKindAddress, "203.0.113.7")

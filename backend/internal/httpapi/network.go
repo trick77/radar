@@ -321,8 +321,11 @@ func (n *netReader) entryRow(e store.NetEntry) EntryRow {
 }
 
 func (n *netReader) networkRow(nn announcedNet) NetworkRow {
-	row := NetworkRow{Prefix: nn.Prefix, ASN: nn.ASN, ASName: nn.ASName, Listed: nn.Listed, Own: nn.Own,
-		Drop: nn.DropID, Entries: []int64{}}
+	row := NetworkRow{Prefix: nn.Prefix, ASN: nn.ASN, ASName: nn.ASName, Own: nn.Own, Drop: nn.DropID,
+		Entries: []int64{}}
+	if nn.Listed >= 0 {
+		row.Listed = &nn.Listed
+	}
 	for _, e := range n.entries {
 		if n.leadsInto(e, nn) {
 			row.Entries = append(row.Entries, e.ID)

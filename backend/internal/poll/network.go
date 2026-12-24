@@ -394,6 +394,9 @@ func (p *Poller) matchNetwork(ctx context.Context, ps *pass, watched []watchedNe
 	if !known {
 		return nil
 	}
+	if len(loaded) == 0 {
+		inside = nil
+	}
 	return p.putNetworks(ctx, ps, networks, inside, drops, allDrops)
 }
 
@@ -578,7 +581,8 @@ func (p *Poller) announcedNetworks(ps *pass, watched []watchedNet) (networks []a
 	return networks, true
 }
 
-// putNetworks stores the announced networks with what is listed inside them. Display only: no activity, no listing.
+// putNetworks stores the announced networks with what is listed inside them; inside is nil when no block list could be
+// read: the counts before stay. Display only: no activity, no listing.
 func (p *Poller) putNetworks(ctx context.Context, ps *pass, networks []asblocks.Network,
 	inside []map[netip.Prefix]bool, drops []ipfeed.Entry, allDrops bool) error {
 	st := p.o.Store
@@ -596,18 +600,25 @@ func (p *Poller) putNetworks(ctx context.Context, ps *pass, networks []asblocks.
 	}
 	var rows []store.NetNetwork
 	for i, n := range networks {
-		row := store.NetNetwork{Prefix: n.Prefix.String(), ASN: int64(n.ASN), ASName: n.Name, Listed: len(inside[i]),
+		row := store.NetNetwork{Prefix: n.Prefix.String(), ASN: int64(n.ASN), ASName: n.Name, Listed: -1,
 			DropID: dropID(drops, n.Prefix, false)}
-		for e := range inside[i] {
-			if own[subjectText(e)] {
-				row.Own++
+		if inside != nil {
+			row.Listed = len(inside[i])
+			for e := range inside[i] {
+				if own[subjectText(e)] {
+					row.Own++
+				}
 			}
 		}
-		if row.DropID == "" && !allDrops {
-			for _, s := range stored {
-				if s.Prefix == row.Prefix {
-					row.DropID = s.DropID
-				}
+		for _, s := range stored {
+			if s.Prefix != row.Prefix {
+				continue
+			}
+			if inside == nil {
+				row.Listed, row.Own = s.Listed, s.Own
+			}
+			if row.DropID == "" && !allDrops {
+				row.DropID = s.DropID
 			}
 		}
 		rows = append(rows, row)

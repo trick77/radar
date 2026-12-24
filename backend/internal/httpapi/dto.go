@@ -388,8 +388,8 @@ type NetworkRow struct {
 	Prefix string `json:"prefix"`
 	ASN    int64  `json:"asn"`
 	ASName string `json:"asName"`
-	// Listed counts the feed entries inside it, Own those of them that are ours.
-	Listed int    `json:"listed"`
+	// Listed counts the feed entries inside it, nil before the first feed was read; Own those of them that are ours.
+	Listed *int   `json:"listed"`
 	Own    int    `json:"own"`
 	Drop   string `json:"drop"`
 	// Entries are the ids of the entries with a current address inside it.

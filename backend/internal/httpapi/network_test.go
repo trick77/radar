@@ -211,7 +211,7 @@ func TestNetworkList(t *testing.T) {
 	must(t, fx.st.SetNetAddressDrop(ctx, "203.0.113.10", "SBL1"))
 	must(t, fx.st.PutNetNetworks(ctx, []store.NetNetwork{
 		{Prefix: "203.0.112.0/22", ASN: 64500, ASName: "EXAMPLE", Listed: 7, Own: 1, DropID: "SBL2"},
-		{Prefix: "203.0.0.0/16", ASN: 64501, ASName: "WIDE"},
+		{Prefix: "203.0.0.0/16", ASN: 64501, ASName: "WIDE", Listed: -1},
 	}))
 	l := fx.listed(t, "203.0.113.10", now, ipfeed.CINS)
 	fx.listed(t, "203.0.113.128/25", now.Add(-time.Hour), ipfeed.IPsum)
@@ -242,7 +242,7 @@ func TestNetworkList(t *testing.T) {
 	// Both networks contain the two entries: they stand in the narrowest only.
 	wantEqual(t, "networks", got.Networks, []NetworkRow{
 		{Prefix: "203.0.0.0/16", ASN: 64501, ASName: "WIDE", Entries: []int64{}},
-		{Prefix: "203.0.112.0/22", ASN: 64500, ASName: "EXAMPLE", Listed: 7, Own: 1, Drop: "SBL2",
+		{Prefix: "203.0.112.0/22", ASN: 64500, ASName: "EXAMPLE", Listed: new(7), Own: 1, Drop: "SBL2",
 			Entries: []int64{subnet.ID, domain.ID}},
 	})
 }
@@ -262,8 +262,8 @@ func TestNetworkList_nestedNetworks(t *testing.T) {
 	var got NetworkList
 	fx.getJSON(t, "/api/v1/network", &got)
 	wantEqual(t, "networks", got.Networks, []NetworkRow{
-		{Prefix: "203.0.0.0/16", ASN: 64501, Entries: []int64{outer.ID, wide.ID, domain.ID}},
-		{Prefix: "203.0.112.0/22", ASN: 64500, Entries: []int64{inner.ID, domain.ID}},
+		{Prefix: "203.0.0.0/16", ASN: 64501, Listed: new(0), Entries: []int64{outer.ID, wide.ID, domain.ID}},
+		{Prefix: "203.0.112.0/22", ASN: 64500, Listed: new(0), Entries: []int64{inner.ID, domain.ID}},
 	})
 }
 
@@ -320,7 +320,8 @@ func TestNetworkFindings_neighboursAreNoListing(t *testing.T) {
 	wantEqual(t, "listings", got.Listings, []ListingRow{})
 	var nl NetworkList
 	fx.getJSON(t, "/api/v1/network", &nl)
-	if len(nl.Networks) != 1 || nl.Networks[0].Listed != 12 || nl.Networks[0].Drop != "SBL1" {
+	if len(nl.Networks) != 1 || nl.Networks[0].Listed == nil || *nl.Networks[0].Listed != 12 ||
+		nl.Networks[0].Drop != "SBL1" {
 		t.Errorf("networks = %+v", nl.Networks)
 	}
 }
