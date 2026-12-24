@@ -33,9 +33,16 @@ export function App() {
   // overview.
   const overview = useApi(getOverview, []);
   const me = useMe();
+  // The name sits right of the check time: both show up together, or the later
+  // one would push the other aside.
+  const settled = !!(me.data || me.error);
   return (
     <div className="min-h-screen">
-      <Header route={route} overview={overview.data} name={me.data?.name} />
+      <Header
+        route={route}
+        overview={settled ? overview.data : undefined}
+        name={overview.data || overview.error ? me.data?.name : undefined}
+      />
       <main className="page">
         <Page route={route} overview={overview} />
       </main>

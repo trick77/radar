@@ -20,7 +20,34 @@ import { isNotFound, NotFound } from "../components/NotFound";
 import { formatDate, formatDateTime, RelTime } from "../components/RelTime";
 import { useApi } from "../data";
 import { addressUrl, Link, usePageTitle } from "../router";
-import { dropText, ListedCount, neighbours, NoListing } from "./Network";
+
+// neighbours says how much of an announced network is listed.
+function neighbours(n: NetworkRow): string {
+  return n.listed === 0
+    ? "nothing listed"
+    : `${n.listed} listed ${n.listed === 1 ? "address" : "addresses"} in this network, ${n.own} yours`;
+}
+
+function dropText(drop: string): string {
+  return `on Spamhaus DROP (${drop})`;
+}
+
+// ListedCount is the state of what has open listings.
+function ListedCount({ listings }: { listings: ListingRow[] }) {
+  const muted = listings.every((l) => l.muted);
+  return (
+    <span className={muted ? "text-muted" : "bad-t"}>
+      {listings.length} listed{muted && ", muted"}
+    </span>
+  );
+}
+
+// NoListing is the state of what has none: clean only once a feed was read.
+function NoListing({ checked }: { checked: boolean }) {
+  return (
+    <span className="text-muted">{checked ? "Clean" : "Not checked yet"}</span>
+  );
+}
 
 // listedInside are the open listings of addresses and segments inside the
 // subject when it is a watched subnet.

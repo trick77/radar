@@ -79,6 +79,8 @@
 }
 
 html {
+  /* A scrollbar that comes with the data would push the page aside. */
+  scrollbar-gutter: stable;
   color-scheme: dark;
 }
 
@@ -137,7 +139,7 @@ body {
   .wordmark {
     margin-right: 16px;
     color: var(--color-ink);
-    font: 500 25px/44px var(--font-serif);
+    font: 400 24px/44px var(--font-serif);
   }
   .wordmark:hover {
     text-decoration: none;
@@ -248,7 +250,7 @@ body {
   }
   .title {
     max-width: 40ch;
-    font: 500 30px/1.2 var(--font-serif);
+    font: 400 32px/1.25 var(--font-serif);
     text-wrap: balance;
     overflow-wrap: anywhere;
   }
@@ -268,7 +270,7 @@ body {
   }
   .h2 {
     margin: 30px 0 10px;
-    font: 500 21px/1.3 var(--font-serif);
+    font: 400 19px/1.4 var(--font-serif);
   }
   .h2 small {
     margin-left: 10px;
@@ -583,7 +585,7 @@ body {
   .tile-v {
     margin: 4px 0 10px;
     color: var(--color-ink);
-    font: 500 34px/1.15 var(--font-serif);
+    font: 400 34px/1.15 var(--font-serif);
   }
   .tile-v small {
     margin-left: 8px;
@@ -645,7 +647,7 @@ body {
     gap: 12px;
   }
   .lane h3 {
-    font: 500 18px/1.3 var(--font-serif);
+    font: 400 18px/1.3 var(--font-serif);
     overflow-wrap: anywhere;
   }
   .lane-why {
@@ -1163,7 +1165,7 @@ body {
   }
   .verdict {
     margin: 0;
-    font: 500 22px/1.3 var(--font-serif);
+    font: 400 22px/1.3 var(--font-serif);
     overflow-wrap: anywhere;
   }
   .verdict-sub {
@@ -1440,40 +1442,193 @@ body {
   .addform .l2 {
     flex-basis: 100%;
   }
-  /* The announced network as the head of the entries inside it. Information
-     only, so it is muted and carries no badge. */
-  .t tr.grp td {
-    padding-top: 14px;
-    padding-bottom: 8px;
-    border-bottom-color: var(--color-border);
-    color: var(--color-muted);
-    font-size: 13px;
-  }
-  .t tbody + tbody tr.grp td {
-    border-top: 1px solid var(--color-border);
-  }
-  .grp-line {
+  /* The network page: a line per entry, room for more only when listed. */
+  .net-head {
     display: flex;
     flex-wrap: wrap;
-    gap: 2px 16px;
+    gap: 14px 32px;
+    align-items: flex-end;
+    justify-content: space-between;
+  }
+  /* A long verdict wraps in its own column, the form stays where it is. */
+  .net-head > :first-child {
+    flex: 1 1 280px;
+    min-width: 0;
+  }
+  .net-head .addform {
+    margin: 0;
+  }
+  .nets-panel {
+    margin-top: 20px;
+  }
+  .nets > li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.2fr) 64px;
+    gap: 6px 24px;
+    align-items: baseline;
+    min-height: 50px;
+    padding: 12px 18px;
+    border-bottom: 1px solid var(--color-raised);
+    font-size: 14px;
+    overflow-wrap: anywhere;
+  }
+  .nets > li:last-child {
+    border-bottom: 0;
+  }
+  .net-value {
+    color: var(--color-ink);
+    font-size: 16px;
+    white-space: normal;
+  }
+  .net-around {
+    color: var(--color-muted);
+  }
+  .net-remove {
+    text-align: right;
+  }
+  .hit {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
     align-items: baseline;
   }
-  .grp-line .ver {
+
+  /* The overview: a row per area, a cell per product. Placeholders share the
+     measures, so nothing moves when the answer comes. */
+  .lead-line {
+    min-height: 24px;
+    line-height: 24px;
+  }
+  /* In a line of text, so the line keeps its height. */
+  .bone.skeleton {
+    display: inline-block;
+    max-width: 100%;
+    vertical-align: middle;
+  }
+  .areas {
+    margin-top: 20px;
+  }
+  .area {
+    display: grid;
+    grid-template-columns: 132px minmax(0, 1fr);
+    gap: 8px 24px;
+    padding: 18px;
+  }
+  .area + .area {
+    border-top: 1px solid var(--color-raised);
+  }
+  .area h2,
+  .area-name {
+    color: var(--color-ink);
+    font: 400 19px/1.4 var(--font-serif);
+  }
+  .area-body {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 18px;
+    align-items: center;
+    min-height: 46px;
+  }
+  .cells {
+    flex: 1 0 100%;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(20px, 1fr));
+    gap: 3px;
+  }
+  .cell {
+    display: block;
+    height: 30px;
+    border-radius: 3px;
+  }
+  .cell.skeleton {
+    height: 30px;
+  }
+  .cell:hover,
+  .cell:focus-visible {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 1px;
+  }
+  .cell-now {
+    background: var(--color-now);
+  }
+  .cell-soon {
+    background: var(--color-soon);
+  }
+  .cell-nofix {
+    background: var(--hatch);
+    box-shadow: inset 0 0 0 1.5px var(--color-now);
+  }
+  .cell-watch {
+    background: var(--color-watch);
+  }
+  .cell-open {
+    box-shadow: inset 0 0 0 1.5px var(--color-line);
+  }
+  .cell-clear {
+    background: var(--color-border);
+  }
+  .cells-key {
+    flex: 1 0 100%;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 18px;
+    align-content: flex-start;
+    min-height: 22px;
+    margin: 0;
+    color: var(--color-muted);
+    font-size: 13px;
+    line-height: 22px;
+  }
+  .cells-key > span {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .cells-key i {
+    width: 10px;
+    height: 10px;
+    border-radius: 2px;
+  }
+  .cells-key b {
     color: var(--color-text);
+    font-weight: 500;
+  }
+  .cells-hint {
+    margin-left: auto;
+    color: var(--color-text);
+  }
+  .actions > li {
+    display: grid;
+    grid-template-columns:
+      112px minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, 1.7fr)
+      92px;
+    gap: 4px 20px;
+    align-items: baseline;
+    min-height: 68px;
+    padding: 12px 18px;
+    border-bottom: 1px solid var(--color-raised);
     font-size: 14px;
+    overflow-wrap: anywhere;
   }
-  .t tr.in-grp > td:first-child {
-    padding-left: 36px;
+  .actions > li:last-child {
+    border-bottom: 0;
   }
-  /* The listed addresses of a watched subnet, below it. */
-  .t tr.sub td {
-    background: var(--row-wash);
+  .act-who,
+  .act-what {
+    color: var(--color-ink);
+    font-size: 15px;
   }
-  .t tr.sub > td:first-child {
-    padding-left: 44px;
+  .act-what {
+    font-weight: 500;
   }
-  .t tr.sub.in-grp > td:first-child {
-    padding-left: 62px;
+  .act-do > div + div {
+    margin-top: 6px;
+  }
+  .act-age {
+    color: var(--color-muted);
+    text-align: right;
+    white-space: nowrap;
   }
   /* A name and its value, a line each. */
   .kv > li {
@@ -1495,7 +1650,7 @@ body {
   }
   .mute-title {
     margin: 12px 0;
-    font: 500 22px/1.3 var(--font-serif);
+    font: 400 22px/1.3 var(--font-serif);
     overflow-wrap: anywhere;
   }
   .mute-title .code {
@@ -1514,7 +1669,7 @@ body {
   }
   .mute-invalid {
     margin-top: 40px;
-    font: 500 24px/1.3 var(--font-serif);
+    font: 400 24px/1.3 var(--font-serif);
     text-align: center;
   }
   .note-box {
@@ -1632,21 +1787,74 @@ body {
   .t-cards .skeleton-row td:is(td, :first-child, :last-child) {
     display: block;
   }
-  /* A group's head stays a line across, its rows are cards below it. */
-  .t-cards tr.grp > td:is(td, :first-child, :last-child) {
-    display: block;
-    border-top: 0;
-    text-align: left;
+}
+
+@media (max-width: 1000px) {
+  .actions > li {
+    grid-template-columns: 112px minmax(0, 1fr) 92px;
   }
-  .t-cards tr.sub {
-    padding-left: 36px;
-    background: var(--row-wash);
+  .act-badge,
+  .act-age {
+    grid-row: 1;
+  }
+  .act-age {
+    grid-column: 3;
+  }
+  .act-do,
+  .act-why {
+    grid-column: 2 / -1;
   }
 }
 
 @media (max-width: 720px) {
-  .listing {
+  .listing,
+  .area {
     grid-template-columns: minmax(0, 1fr);
+  }
+  /* The key takes two lines here. */
+  .cells-key {
+    min-height: 46px;
+  }
+  .cells-hint {
+    display: none;
+  }
+  .actions > li,
+  .nets > li {
+    grid-template-columns: minmax(0, 1fr) max-content;
+  }
+  .actions > li > div {
+    grid-column: 1 / -1;
+  }
+  .actions > li > .act-badge {
+    grid-column: 1;
+  }
+  .actions > li > .act-age {
+    grid-column: 2;
+  }
+  .net-label,
+  .net-around {
+    grid-column: 1 / -1;
+  }
+  .net-label:empty,
+  .net-around:empty {
+    display: none;
+  }
+  .net-remove {
+    grid-column: 2;
+    order: -1;
+  }
+  .nets .hit {
+    order: -3;
+  }
+  .net-value {
+    order: -2;
+  }
+  .net-head .addform {
+    width: 100%;
+  }
+  .net-head .btn {
+    flex: 1;
+    justify-content: center;
   }
   .kv > li {
     grid-template-columns: minmax(0, 1fr);
@@ -1676,6 +1884,9 @@ body {
   }
   .meta {
     gap: 0 12px;
+  }
+  .user {
+    margin-left: auto;
   }
   .user-name {
     display: none;

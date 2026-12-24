@@ -44,14 +44,14 @@ export function AddEntry({ onAdded }: { onAdded: () => void }) {
       <input
         className="search short"
         aria-label="Label"
-        placeholder="Label"
+        placeholder="Label, optional"
         autoComplete="off"
         value={label}
         disabled={busy}
         onChange={(e) => setLabel(e.target.value)}
       />
-      <button type="submit" className="chip sel" disabled={busy}>
-        Add
+      <button type="submit" className="btn btn-pri" disabled={busy}>
+        Watch
       </button>
       {failed && (
         <span role="alert" className="l2 bad-t">
