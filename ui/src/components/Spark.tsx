@@ -17,13 +17,22 @@ export function dayNumber(at: string | number): number {
 // Point is a count on a day.
 type Point = { day: number; listed: number };
 
-// series is the trend with what is listed now as today's count.
-function series(trend: NetworkDay[], listed: number, now: number): Point[] {
+// series is the trend with what is listed now as today's count; with null,
+// when that is no full count, the trend ends where it ends.
+function series(
+  trend: NetworkDay[],
+  listed: number | null,
+  now: number,
+): Point[] {
   const today = dayNumber(now);
   const out = trend
     .map((d) => ({ day: dayNumber(d.day), listed: d.listed }))
-    .filter((p) => p.day < today && p.day >= today - windowDays);
-  out.push({ day: today, listed });
+    .filter(
+      (p) =>
+        p.day >= today - windowDays &&
+        (listed === null ? p.day <= today : p.day < today),
+    );
+  if (listed !== null) out.push({ day: today, listed });
   return out;
 }
 
@@ -57,7 +66,7 @@ export function Spark({
   now,
 }: {
   trend: NetworkDay[];
-  listed: number;
+  listed: number | null;
   back: number;
   now: number;
 }) {

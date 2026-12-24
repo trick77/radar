@@ -98,6 +98,9 @@ const num = (n: number) => n.toLocaleString("en-US");
 function Delta({ n, period }: { n: NetworkRow; period: Period }) {
   const now = useNow();
   if (n.listed === null) return null;
+  // A count without every block list is lower than it is: no fall to report.
+  if (n.partial)
+    return <span className="delta">a block list could not be read</span>;
   const then = before(n.trend, period.back, now);
   if (then === undefined) {
     const days = counted(n.trend, now);
@@ -142,7 +145,8 @@ function Block({
   const now = useNow();
   const some = n.listed !== null && n.listed > 0;
   // An empty block that was empty then too has nothing to say about it.
-  const moved = some || (before(n.trend, period.back, now) ?? 0) > 0;
+  const moved =
+    some || n.partial || (before(n.trend, period.back, now) ?? 0) > 0;
   return (
     <div className="net-block">
       <div className="blk-top">
@@ -172,7 +176,7 @@ function Block({
         {n.listed !== null && (some || n.trend.some((d) => d.listed > 0)) && (
           <Spark
             trend={n.trend}
-            listed={n.listed}
+            listed={n.partial ? null : n.listed}
             back={period.back}
             now={now}
           />
@@ -317,10 +321,16 @@ function Around({
   const now = useNow();
   const nets = around(networks);
   if (nets.length === 0) return null;
-  const total = nets.reduce((s, n) => s + (n.listed ?? 0), 0);
-  const moves = nets.flatMap((n) => {
+  // A network inside another one is counted with that one already.
+  const outer = nets.filter(
+    (n) => !n.inside.some((p) => nets.some((o) => o.prefix === p)),
+  );
+  const total = outer.reduce((s, n) => s + (n.listed ?? 0), 0);
+  // One count that is too low makes the sum say nothing of how it moved.
+  const whole = outer.every((n) => !n.partial);
+  const moves = outer.flatMap((n) => {
     const then = before(n.trend, period.back, now);
-    return then === undefined ? [] : [(n.listed ?? 0) - then];
+    return then === undefined || !whole ? [] : [(n.listed ?? 0) - then];
   });
   const d = moves.reduce((s, m) => s + m, 0);
   const where = `in ${nets.length} ${nets.length === 1 ? "network" : "networks"}`;
