@@ -543,6 +543,16 @@ type NetEntry struct {
 	Earlier   []NetEntryAddress
 }
 
+// NetWatchedEntry names an entry leading to a watched subject.
+//
+// Table: net_entry
+type NetWatchedEntry struct {
+	ID    int64
+	Kind  string
+	Value string
+	Label string
+}
+
 // NetEntryAddress is one address (or, for a subnet entry, the CIDR) an entry leads to, or led to until Until.
 //
 // Table: net_entry_address

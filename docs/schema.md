@@ -452,6 +452,7 @@ Foreign keys:
 Go types:
 
 - `store.NetEntry` (internal/store): NetEntry is an address, domain or subnet the operator entered to be watched against threat feeds.
+- `store.NetWatchedEntry` (internal/store): NetWatchedEntry names an entry leading to a watched subject.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |

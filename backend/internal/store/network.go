@@ -169,14 +169,6 @@ type NetWatched struct {
 	Entries []NetWatchedEntry
 }
 
-// NetWatchedEntry names an entry leading to a watched subject.
-type NetWatchedEntry struct {
-	ID    int64
-	Kind  string
-	Value string
-	Label string
-}
-
 // NetWatched lists the current addresses and subnets of all entries, each once, by subject (as text).
 func (s *Store) NetWatched(ctx context.Context) ([]NetWatched, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT a.address, e.id, e.kind, e.value, e.label
