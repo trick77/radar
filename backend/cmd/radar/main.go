@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"sync"
@@ -358,6 +359,5 @@ func serve(log *slog.Logger) error {
 		OIDC: oidcSvc, MCPToken: cfg.MCPToken, PublicURL: cfg.PublicURL, Kick: kick}))
 	// An open event stream is never idle: without this, shutdown would wait out its timeout.
 	srv.RegisterOnShutdown(events.Close)
-	log.Info("started", "addr", cfg.Addr)
-	return httpx.Serve(ctx, srv, shutdownTimeout)
+	return httpx.ServeReady(ctx, srv, shutdownTimeout, func(net.Addr) { log.Info("started", "addr", cfg.Addr) })
 }
