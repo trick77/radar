@@ -289,9 +289,6 @@ func TestNetListings_filters(t *testing.T) {
 	}{
 		{"open", NetListingQuery{}, []int64{c.ID, b.ID}},
 		{"all", NetListingQuery{IncludeResolved: true}, []int64{c.ID, b.ID, a.ID}},
-		{"subject open", NetListingQuery{Subject: "203.0.113.7"}, []int64{c.ID}},
-		{"subject all", NetListingQuery{Subject: "203.0.113.7", IncludeResolved: true}, []int64{c.ID, a.ID}},
-		{"unknown", NetListingQuery{Subject: "203.0.113.1", IncludeResolved: true}, nil},
 	} {
 		ls, err := s.NetListings(ctx, tc.q)
 		if err != nil {

@@ -296,15 +296,14 @@ func (p *planner) listingRow(l netListing, feed, title string) store.Alert {
 		Title: title, CreatedAt: p.now}
 }
 
-// listingLinks are the links of a listing's push; none without a public URL. A "/" in the subject is written "-":
-// an encoded slash does not survive every reverse proxy.
+// listingLinks are the links of a listing's push; none without a public URL.
 func (p *planner) listingLinks(l netListing) links {
 	base := p.a.o.PublicURL
 	if base == "" {
 		return links{}
 	}
 	return links{
-		details: base + "/a/" + strings.ReplaceAll(l.Subject, "/", "-"),
+		details: base + "/network",
 		mute:    base + "/m/" + ListingToken(p.a.o.Secret, l.ID),
 	}
 }

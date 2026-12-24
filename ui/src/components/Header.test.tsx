@@ -10,7 +10,6 @@ test.each<[Route, string | undefined]>([
   [{ name: "software" }, "Software"],
   [{ name: "product", id: "php" }, "Software"],
   [{ name: "network" }, "Network"],
-  [{ name: "address", subject: "203.0.113.128/25" }, "Network"],
   [{ name: "hosts" }, "Hosts"],
   [{ name: "host", id: "web1" }, "Hosts"],
   [{ name: "vuln", id: "CVE-2026-1" }, undefined],

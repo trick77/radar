@@ -1,6 +1,7 @@
-// The network page: the watched addresses, domains and subnets, a line each.
-// Clean is the rule, so it is said once for all of them; only a listed or an
-// unchecked entry gets words of its own.
+// The network page: the watched addresses, domains and subnets, each with the
+// announced network around it and how much of that is listed. Clean is the
+// rule, so it is said once for all of them; only a listed or an unchecked
+// entry gets words of its own.
 import { useState } from "react";
 
 import { deleteEntry, getNetwork } from "../api/client";
@@ -9,15 +10,16 @@ import type {
   ListingRow,
   NetworkCounts,
   NetworkList,
+  NetworkRow,
 } from "../api/types";
 import { AddEntry } from "../components/AddEntry";
 import { Empty } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
-import { feedsText, ListingBadge } from "../components/ListingRow";
+import { feedsText, ListingBadge } from "../components/Listing";
 import { NetVerdict } from "../components/NetVerdict";
 import { age, useNow } from "../components/RelTime";
 import { useApi } from "../data";
-import { addressUrl, Link, usePageTitle } from "../router";
+import { Link, usePageTitle } from "../router";
 
 // unchecked is an entry that can not be called clean: never matched against a
 // feed, or a domain that leads nowhere.
@@ -60,30 +62,65 @@ function Hit({ e, l }: { e: EntryRow; l: ListingRow }) {
       <span>
         {l.subject !== e.value && (
           <>
-            <Link to={addressUrl(l.subject)} className="ver underline">
-              {l.subject}
-            </Link>{" "}
+            <span className="ver">{l.subject}</span>{" "}
           </>
         )}
         {feedsText(l)}
       </span>
       <span className="text-muted">for {age(l.firstSeen, now)}</span>
+      {l.muteToken && (
+        <Link
+          to={`/m/${encodeURIComponent(l.muteToken)}`}
+          className="textbtn"
+          aria-label={`${l.muted ? "Unmute" : "Mute"} ${l.subject}`}
+        >
+          {l.muted ? "Unmute" : "Mute"}
+        </Link>
+      )}
+    </div>
+  );
+}
+
+// Block is an announced network the entry is in: whose it is, and how much of
+// it is listed. Other people's listings are information, no finding of ours:
+// never red.
+function Block({ n }: { n: NetworkRow }) {
+  return (
+    <div className="net-block">
+      <div>
+        <span className="ver">{n.prefix}</span>
+        <span className="l2">
+          {n.asName ? `${n.asName}, AS${n.asn}` : `AS${n.asn}`}
+        </span>
+        {n.drop && <span className="l2">on Spamhaus DROP ({n.drop})</span>}
+      </div>
+      <div className={n.listed > 0 ? "text-ink" : "text-muted"}>
+        {n.listed > 0 ? `${n.listed} listed` : "None listed"}
+        <span className="l2">
+          in this block{n.own > 0 && `, ${n.own} yours`}
+        </span>
+      </div>
     </div>
   );
 }
 
 function Entry({
   e,
-  providers,
+  blocks,
   onRemoved,
 }: {
   e: EntryRow;
-  // providers are who announces the networks around the entry.
-  providers: string[];
+  blocks: NetworkRow[];
   onRemoved: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState("");
+  // A DROP entry over the address itself, where its block does not say it.
+  const drops = new Set(
+    e.addresses
+      .map((a) => a.drop)
+      .filter((d) => d !== "" && !blocks.some((n) => n.drop === d)),
+  );
   const remove = () => {
     if (!window.confirm(`Stop watching ${e.value}?`)) return;
     setBusy(true);
@@ -96,34 +133,30 @@ function Entry({
   };
   return (
     <li>
-      {e.listings.map((l) => (
-        <Hit key={l.id} e={e} l={l} />
-      ))}
-      <div className="net-value ver">
-        {e.kind === "domain" ? (
-          e.value
-        ) : (
-          <Link to={addressUrl(e.value)}>{e.value}</Link>
-        )}
-      </div>
-      <div className="net-label">
-        {e.label}
-        {e.kind === "domain" && e.addresses.length > 0 && (
-          <span className="l2">
-            {e.addresses.map((a, i) => (
-              <span key={a.address}>
-                {i > 0 && ", "}
-                <Link to={addressUrl(a.address)} className="ver">
-                  {a.address}
-                </Link>
-              </span>
-            ))}
-          </span>
-        )}
+      <div className="net-entry">
+        <span className="net-value ver">{e.value}</span>
+        {e.label && <span className="l2">{e.label}</span>}
+        {e.kind === "domain" &&
+          e.addresses.map((a) => (
+            <span key={a.address} className="l2 ver">
+              {a.address}
+            </span>
+          ))}
         {unchecked(e) && <span className="l2">Not checked yet</span>}
         {e.error && <span className="l2 warn-t">{e.error}</span>}
+        {[...drops].map((d) => (
+          <span key={d} className="l2">
+            on Spamhaus DROP ({d})
+          </span>
+        ))}
       </div>
-      <div className="net-around">{providers.join(", ")}</div>
+      <div className="net-blocks">
+        {blocks.length === 0 ? (
+          <span className="text-muted">No announced network known</span>
+        ) : (
+          blocks.map((n) => <Block key={n.prefix} n={n} />)
+        )}
+      </div>
       <div className="net-remove">
         <button
           type="button"
@@ -135,6 +168,9 @@ function Entry({
           Remove
         </button>
       </div>
+      {e.listings.map((l) => (
+        <Hit key={l.id} e={e} l={l} />
+      ))}
       {failed && (
         <div role="alert" className="hit bad-t">
           Could not remove: {failed}
@@ -157,13 +193,6 @@ function Entries({
         <Empty>Nothing watched yet. Add an address, domain or subnet.</Empty>
       </div>
     );
-  const providers = (e: EntryRow) => [
-    ...new Set(
-      networks
-        .filter((n) => n.entries.includes(e.id))
-        .map((n) => (n.asName ? `${n.asName}, AS${n.asn}` : `AS${n.asn}`)),
-    ),
-  ];
   return (
     <ul className="panel nets-panel plainlist nets">
       {entries
@@ -173,7 +202,7 @@ function Entries({
           <Entry
             key={e.id}
             e={e}
-            providers={providers(e)}
+            blocks={networks.filter((n) => n.entries.includes(e.id))}
             onRemoved={onRemoved}
           />
         ))}
@@ -181,15 +210,28 @@ function Entries({
   );
 }
 
+function Bones({ w, l2 }: { w: number; l2: number }) {
+  return (
+    <div>
+      <span className="bone skeleton" style={{ width: w }} />
+      <span className="l2">
+        <span className="bone skeleton" style={{ width: l2 }} />
+      </span>
+    </div>
+  );
+}
+
 function Loading() {
   return (
     <ul className="panel nets-panel plainlist nets" aria-hidden="true">
       <li>
-        {[130, 70, 200].map((width) => (
-          <div key={width}>
-            <span className="bone skeleton" style={{ width }} />
+        <Bones w={130} l2={70} />
+        <div className="net-blocks">
+          <div className="net-block">
+            <Bones w={130} l2={190} />
+            <Bones w={70} l2={80} />
           </div>
-        ))}
+        </div>
       </li>
     </ul>
   );

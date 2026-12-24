@@ -313,16 +313,13 @@ func (s *Store) ResolveNetListing(ctx context.Context, id int64, at time.Time) e
 
 // NetListingQuery filters NetListings; the zero value is every open listing.
 type NetListingQuery struct {
-	// Subject narrows to one address or CIDR when set.
-	Subject string
 	// IncludeResolved lists resolved listings too.
 	IncludeResolved bool
 }
 
 // NetListings lists the listings q selects with their feeds, newest first.
 func (s *Store) NetListings(ctx context.Context, q NetListingQuery) ([]NetListing, error) {
-	return queryNetListings(ctx, s.db, `WHERE (?1 = '' OR subject = ?1) AND (?2 OR resolved_at IS NULL)`, q.Subject,
-		boolInt(q.IncludeResolved))
+	return queryNetListings(ctx, s.db, `WHERE ? OR resolved_at IS NULL`, boolInt(q.IncludeResolved))
 }
 
 // NetListing reads a listing by id, open or resolved, with its feeds.

@@ -175,7 +175,7 @@ test("listings stand after the now findings, newest first", async () => {
   expect(rows[2]).toHaveTextContent("Subnet is listed");
   expect(rows[3]).toHaveTextContent("Later one");
   fireEvent.click(within(rows[2]).getByText("Subnet is listed"));
-  expect(window.location.pathname).toBe("/a/203.0.113.128-25");
+  expect(window.location.pathname).toBe("/network");
 });
 
 test("muted and resolved listings are quiet", async () => {

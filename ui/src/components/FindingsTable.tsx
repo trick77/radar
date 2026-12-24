@@ -4,12 +4,12 @@
 import type { ReactNode } from "react";
 
 import type { FindingRow, ListingRow } from "../api/types";
-import { addressUrl, Link, sep } from "../router";
+import { Link, sep } from "../router";
 import { clip, rowClick } from "../pages/Software";
 import { Cell } from "./Cell";
 import { Empty, SkeletonRows } from "./Empty";
 import { findingAction, LevelBadge } from "./LevelBadge";
-import { feedsText, ListingBadge, ListingSubject } from "./ListingRow";
+import { feedsText, ListingBadge, ListingSubject } from "./Listing";
 import { ProductIcon } from "./ProductIcon";
 import { age, formatDate, useNow } from "./RelTime";
 import { SignalChips } from "./SignalChips";
@@ -146,10 +146,7 @@ function ListingRowView({ l, now }: { l: ListingRow; now: number }) {
     (f) => l.resolvedAt !== null || f.goneAt === null,
   ).length;
   return (
-    <tr
-      className={`go${quiet ? " quiet" : ""}`}
-      onClick={rowClick(addressUrl(l.subject))}
-    >
+    <tr className={`go${quiet ? " quiet" : ""}`} onClick={rowClick("/network")}>
       <Cell label="Action">
         <ListingBadge listing={l} />
       </Cell>

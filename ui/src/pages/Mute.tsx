@@ -6,12 +6,12 @@ import { getMute, postMute } from "../api/client";
 import type { FindingRow, MuteState } from "../api/types";
 import { ErrorNote } from "../components/ErrorNote";
 import { findingAction, LevelBadge } from "../components/LevelBadge";
-import { feedName } from "../components/ListingRow";
+import { feedName } from "../components/Listing";
 import { isNotFound } from "../components/NotFound";
 import { formatDateTime } from "../components/RelTime";
 import { SignalChips } from "../components/SignalChips";
 import { useApi } from "../data";
-import { addressUrl, Link, sep, usePageTitle } from "../router";
+import { Link, sep, usePageTitle } from "../router";
 import { clip } from "./Overview";
 
 export const maxNote = 500;
@@ -161,11 +161,7 @@ function Card({
       </p>
       <p className="l2 mt-1">
         {listing ? (
-          state.subject && (
-            <Link to={addressUrl(state.subject)}>
-              Details of {state.subject}
-            </Link>
-          )
+          <Link to="/network">All watched addresses</Link>
         ) : (
           <Link to={`/v/${encodeURIComponent(state.finding.vulnId)}`}>
             Details of {state.finding.vulnId}

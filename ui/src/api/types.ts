@@ -297,16 +297,6 @@ export type NetworkRow = {
 
 export type NetworkList = { entries: EntryRow[]; networks: NetworkRow[] };
 
-export type AddressDetail = {
-  subject: string;
-  names: string[];
-  // entries are those that lead to the subject.
-  entries: EntryRow[];
-  listing: ListingRow | null;
-  network: NetworkRow | null;
-  history: ActivityRow[];
-};
-
 export type ComponentRow = {
   name: string;
   role: "self" | "managed" | "plugin" | "bundled";

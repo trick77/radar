@@ -20,8 +20,6 @@ function section(route: Route): Route["name"] {
       return "hosts";
     case "product":
       return "software";
-    case "address":
-      return "network";
     default:
       return route.name;
   }

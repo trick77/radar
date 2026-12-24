@@ -1,7 +1,5 @@
 // The backend's JSON API and its change stream.
-import { subjectPath } from "../router";
 import type {
-  AddressDetail,
   EntryRow,
   FindingList,
   FindingParams,
@@ -14,10 +12,6 @@ import type {
   ProductDetail,
   VulnDetail,
 } from "./types";
-
-// They live with the routes, which use the same form: page tests replace this
-// module as a whole, and links must keep working there.
-export { subjectFromPath, subjectPath } from "../router";
 
 const base = "/api/v1";
 
@@ -145,12 +139,6 @@ export function addEntry(value: string, label: string): Promise<EntryRow> {
 
 export function deleteEntry(id: number): Promise<void> {
   return request<void>(`/network/entries/${id}`, { method: "DELETE" });
-}
-
-export function getAddress(subject: string): Promise<AddressDetail> {
-  return request<AddressDetail>(
-    `/network/addresses/${seg(subjectPath(subject))}`,
-  );
 }
 
 export function getMute(token: string): Promise<MuteState> {

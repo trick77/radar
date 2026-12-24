@@ -402,17 +402,6 @@ type NetworkList struct {
 	Networks []NetworkRow `json:"networks"`
 }
 
-// AddressDetail is a watched or once listed address or subnet.
-type AddressDetail struct {
-	Subject string     `json:"subject"`
-	Names   []string   `json:"names"`
-	Entries []EntryRow `json:"entries"`
-	// Listing is the open listing, else the last one, nil when it was never listed.
-	Listing *ListingRow   `json:"listing"`
-	Network *NetworkRow   `json:"network"`
-	History []ActivityRow `json:"history"`
-}
-
 // ComponentVersionRow is the component version a running product version carries.
 type ComponentVersionRow struct {
 	Running string `json:"running"`

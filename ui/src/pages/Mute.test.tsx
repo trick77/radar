@@ -106,8 +106,8 @@ test("a listing shows its address and feeds and mutes on the button only", async
   expect(screen.getByText("blocklist.de")).toBeInTheDocument();
   expect(screen.getByText("CINS Army, delisted")).toBeInTheDocument();
   expect(
-    screen.getByRole("link", { name: "Details of 203.0.113.128/25" }),
-  ).toHaveAttribute("href", "/a/203.0.113.128-25");
+    screen.getByRole("link", { name: "All watched addresses" }),
+  ).toHaveAttribute("href", "/network");
   expect(postMuteMock).not.toHaveBeenCalled();
 
   postMuteMock.mockResolvedValue(listing({ muted: true }));
