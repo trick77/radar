@@ -36,6 +36,23 @@ func TestVerify_rejects(t *testing.T) {
 	}
 }
 
+func TestListingToken_ownSignature(t *testing.T) {
+	secret := []byte("secret")
+	tok := ListingToken(secret, 42)
+	if got, ok := VerifyListing(secret, tok); !ok || got != 42 {
+		t.Errorf("VerifyListing(%q) = %d, %v", tok, got, ok)
+	}
+	if id, ok := Verify(secret, tok); ok {
+		t.Errorf("a listing token verified as finding %d", id)
+	}
+	if id, ok := VerifyListing(secret, Token(secret, 42)); ok {
+		t.Errorf("a finding token verified as listing %d", id)
+	}
+	if id, ok := VerifyListing([]byte("another"), tok); ok {
+		t.Errorf("another secret's token verified as listing %d", id)
+	}
+}
+
 func TestLoadSecret(t *testing.T) {
 	dir := t.TempDir()
 	if got, err := LoadSecret("configured", dir); err != nil || string(got) != "configured" {

@@ -143,7 +143,7 @@ type planner struct {
 	fixGroups map[string][]groupEntry
 }
 
-// Plan queues the alerts the current findings call for; it sends nothing.
+// Plan queues the alerts the current findings and network listings call for; it sends nothing.
 func (a *Alerter) Plan(ctx context.Context) error {
 	p := &planner{a: a, st: a.o.Store, now: a.o.Now(), vulns: map[string]store.Vuln{},
 		fixes: map[string]patch.Product{}, pushed: map[int64]bool{}, alerts: map[int64][]store.Alert{},
@@ -235,7 +235,10 @@ func (a *Alerter) Plan(ctx context.Context) error {
 	if err := p.pushGroups(ctx); err != nil {
 		return err
 	}
-	return p.pushFixGroups(ctx)
+	if err := p.pushFixGroups(ctx); err != nil {
+		return err
+	}
+	return p.network(ctx)
 }
 
 // scanned reads an own-image product's scans: done is false while none exists or a part of one is still pending.
@@ -1125,7 +1128,8 @@ func (p *planner) queue(ctx context.Context, al *store.Alert) (queued bool, err 
 // Send delivers pending alerts, each on its own: one failing does not hold up the next. At most MaxSends go out per
 // call. An alert tried before waits retryAfter its last attempt; one older than MaxAge is given up, also without a
 // Sender (a backlog from before a channel was configured never goes out). Without a Sender nothing is sent. An alert
-// whose finding resolved is given up, unless another running version still has the vuln open.
+// whose finding resolved is given up, unless another running version still has the vuln open; so is one whose network
+// listing resolved.
 func (a *Alerter) Send(ctx context.Context) error {
 	st := a.o.Store
 	pending, err := st.PendingAlerts(ctx)
@@ -1158,6 +1162,18 @@ func (a *Alerter) Send(ctx context.Context) error {
 				continue
 			}
 			vulnID = f.VulnID
+		}
+		if al.ListingID != 0 {
+			l, ok, err := st.NetListing(ctx, al.ListingID)
+			if err != nil {
+				return err
+			}
+			if !ok || l.ResolvedAt != nil {
+				if err := st.GiveUpAlert(ctx, al.ID, resolvedText, now); err != nil {
+					return err
+				}
+				continue
+			}
 		}
 		if now.Sub(al.CreatedAt) >= MaxAge {
 			if err := a.expire(ctx, al, vulnID, now); err != nil {

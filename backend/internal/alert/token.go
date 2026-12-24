@@ -21,22 +21,46 @@ const sigLen = 22
 // secretFile is the mute secret's file in the data dir when BACKEND_MUTE_SECRET is not set.
 const secretFile = "mute.key"
 
-// sign is the signature part of a mute token.
-func sign(secret []byte, findingID int64) string {
+// Prefixes of the signed text: they keep a finding's token from verifying as a listing's and the other way round.
+const (
+	findingPrefix = "mute:"
+	listingPrefix = "netmute:"
+)
+
+// sign is the signature part of a mute token: over prefix and the decimal id.
+func sign(secret []byte, prefix string, id int64) string {
 	m := hmac.New(sha256.New, secret)
-	_, _ = m.Write([]byte("mute:" + strconv.FormatInt(findingID, 10)))
+	_, _ = m.Write([]byte(prefix + strconv.FormatInt(id, 10)))
 	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))[:sigLen]
 }
 
 // Token signs a finding id for a mute link: the id in base 36, a dot and the first 22 characters of the base64url
 // HMAC-SHA256 of "mute:<decimal id>".
 func Token(secret []byte, findingID int64) string {
-	return strconv.FormatInt(findingID, 36) + "." + sign(secret, findingID)
+	return makeToken(secret, findingPrefix, findingID)
 }
 
 // Verify returns the finding id a token signs; ok is false for a token not made by Token with secret. Only the
 // canonical spelling of the id is accepted, so one finding has one token.
 func Verify(secret []byte, token string) (findingID int64, ok bool) {
+	return verifyToken(secret, findingPrefix, token)
+}
+
+// ListingToken signs a network listing's id for a mute link: as Token, over "netmute:<decimal id>".
+func ListingToken(secret []byte, listingID int64) string {
+	return makeToken(secret, listingPrefix, listingID)
+}
+
+// VerifyListing returns the listing id a token signs; ok is false for a token not made by ListingToken with secret.
+func VerifyListing(secret []byte, token string) (listingID int64, ok bool) {
+	return verifyToken(secret, listingPrefix, token)
+}
+
+func makeToken(secret []byte, prefix string, id int64) string {
+	return strconv.FormatInt(id, 36) + "." + sign(secret, prefix, id)
+}
+
+func verifyToken(secret []byte, prefix, token string) (int64, bool) {
 	idPart, sig, found := strings.Cut(token, ".")
 	if !found || len(sig) != sigLen {
 		return 0, false
@@ -45,7 +69,7 @@ func Verify(secret []byte, token string) (findingID int64, ok bool) {
 	if err != nil || id <= 0 || strconv.FormatInt(id, 36) != idPart {
 		return 0, false
 	}
-	if !hmac.Equal([]byte(sig), []byte(sign(secret, id))) {
+	if !hmac.Equal([]byte(sig), []byte(sign(secret, prefix, id))) {
 		return 0, false
 	}
 	return id, true
