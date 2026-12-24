@@ -354,6 +354,14 @@ func vulnIDs(fs []mcpFinding) []string {
 	return out
 }
 
+func TestMCP_storeFailureHidesItsText(t *testing.T) {
+	fx := newFixture(t)
+	must(t, fx.st.Close())
+	if r := fx.call(t, "list_findings", map[string]any{}); !r.IsError || r.text() != "internal error" {
+		t.Errorf("list_findings = %+v, want a bare internal error", r)
+	}
+}
+
 func TestMCP_listFindings(t *testing.T) {
 	fx := newFixture(t)
 	o := fx.ownImages(t)

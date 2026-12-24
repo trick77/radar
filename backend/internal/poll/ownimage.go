@@ -559,7 +559,7 @@ func (p *Poller) ingestBundled(ctx context.Context, ps *pass, images []store.Pro
 			if ctx.Err() != nil {
 				return false, ctx.Err()
 			}
-			p.o.Log.Warn("advisory not stored", "source", SrcOSV, "id", a.ID, logging.Err(err))
+			p.o.Log.Warn("advisory not stored", "source", SrcOSV, "advisory", a.ID, logging.Err(err))
 			continue
 		}
 		ps.changed = ps.changed || changed

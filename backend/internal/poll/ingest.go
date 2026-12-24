@@ -106,7 +106,7 @@ func (p *Poller) ingestAdvisoriesStored(ctx context.Context, ps *pass, prod stor
 				if ctx.Err() != nil {
 					return false, false, ctx.Err()
 				}
-				p.o.Log.Warn("advisory not stored", "source", src, "id", a.ID, logging.Err(err))
+				p.o.Log.Warn("advisory not stored", "source", src, "advisory", a.ID, logging.Err(err))
 				stored = false
 				continue
 			}

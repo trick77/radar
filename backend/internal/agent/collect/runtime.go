@@ -170,7 +170,7 @@ func (r *Runtime) addVersionEnv(ctx context.Context, cs []agentwire.Container) [
 			env, valid = versionEnv(ins.Config.Env)
 			r.envs[id] = env
 			if valid > maxVersionEnv {
-				r.logger().Warn("version variables cut", "socket", r.socket, "image", shortID(id),
+				r.logger().Warn("version variables cut", "socket", r.socket, "image_id", shortID(id),
 					"found", valid, "reported", maxVersionEnv)
 			}
 		}

@@ -45,7 +45,7 @@ func main() {
 		}
 		os.Exit(httpx.Healthcheck(httpx.LocalURL(cfg.Addr, "/healthz")))
 	}
-	// Run by hand: the error goes to stderr as plain text, not through the JSON logger.
+	// Run by hand: the error goes to stderr as plain text, not through the logger.
 	if len(os.Args) > 1 && os.Args[1] == "host" {
 		if err := hostCmd(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "radar host: %v\n", err)
@@ -53,13 +53,20 @@ func main() {
 		}
 		return
 	}
-	// A bad BACKEND_LOG_LEVEL fails boot instead of logging at info.
-	log, err := logging.Setup(logging.Options{Level: os.Getenv("BACKEND_LOG_LEVEL"), LevelVar: "BACKEND_LOG_LEVEL"})
+	notifyOnly := len(os.Args) > 1 && os.Args[1] == "notify-test"
+	opts := logging.Options{LevelVar: "BACKEND_LOG_LEVEL", Format: logging.ECS, Service: "radar"}
+	if notifyOnly {
+		opts.Format = logging.Text // run by hand, read by a person
+	}
+	// First at the default level: a bad BACKEND_LOG_LEVEL fails boot, and that line has the log's format too.
+	_, _ = logging.Setup(opts)
+	opts.Level = os.Getenv("BACKEND_LOG_LEVEL")
+	log, err := logging.Setup(opts)
 	if err != nil {
 		slog.Error("fatal", logging.Err(err))
 		os.Exit(1)
 	}
-	if len(os.Args) > 1 && os.Args[1] == "notify-test" {
+	if notifyOnly {
 		if err := notifyTest(log); err != nil {
 			log.Error("notify test failed", logging.Err(err))
 			os.Exit(1)
@@ -70,6 +77,7 @@ func main() {
 		log.Error("fatal", logging.Err(err))
 		os.Exit(1)
 	}
+	log.Info("stopped")
 }
 
 // channels builds the notification channels; nil when none is configured. Errors never quote a URL.
@@ -122,7 +130,7 @@ func llmSummariser(cfg config.Config, st *store.Store, log *slog.Logger, onChang
 		log.Info("no LLM model configured (BACKEND_LLM_MODEL): no vuln texts")
 		return nil, nil
 	}
-	llmLog := log.With("component", "llm")
+	llmLog := log.With("area", "llm")
 	chat, err := llm.FromEnv(cfg.LLMModel, llmwire.Config{Logger: llmLog})
 	if err != nil {
 		return nil, fmt.Errorf("BACKEND_LLM_MODEL %s: %w", cfg.LLMModel, err)
@@ -164,22 +172,23 @@ func discoverOIDC(ctx context.Context, cfg config.Config) (*kitauth.OIDC, error)
 // while discovery retries in the background, and the Sign-in button appears once it succeeds. The retries stop with
 // ctx; wg waits for them.
 func browserSignIn(ctx context.Context, cfg config.Config, log *slog.Logger, wg *sync.WaitGroup) *atomic.Pointer[kitauth.OIDC] {
+	log = log.With("area", "login")
 	svc := new(atomic.Pointer[kitauth.OIDC])
 	if !cfg.OIDC.Enabled() {
-		log.Info("browser sign-in: admin token only")
+		log.Info("browser sign-in by admin token only")
 		return svc
 	}
 	ready := func(s *kitauth.OIDC) {
 		svc.Store(s)
-		log.Info("browser sign-in: OIDC", "issuer", cfg.OIDC.Issuer, "redirect", cfg.RedirectURL())
+		log.Info("browser sign-in by OIDC available", "issuer", cfg.OIDC.Issuer, "redirect", cfg.RedirectURL())
 	}
 	s, err := discoverOIDC(ctx, cfg)
 	if err == nil {
 		ready(s)
 		return svc
 	}
-	log.Warn("browser sign-in: OIDC discovery failed, admin token only until it succeeds", "issuer", cfg.OIDC.Issuer,
-		"err", err)
+	log.Warn("OIDC discovery failed, admin token only until it succeeds", "issuer", cfg.OIDC.Issuer,
+		logging.Err(err))
 	wg.Go(func() {
 		delay := oidcRetryFirst
 		for {
@@ -199,15 +208,15 @@ func browserSignIn(ctx context.Context, cfg config.Config, log *slog.Logger, wg 
 				return
 			}
 			delay = min(delay*2, oidcRetryMax)
-			log.Warn("browser sign-in: OIDC discovery failed again", "issuer", cfg.OIDC.Issuer, "retry_in", delay,
-				"err", err)
+			log.Warn("OIDC discovery failed again", "issuer", cfg.OIDC.Issuer, "retry_in", delay,
+				logging.Err(err))
 		}
 	})
 	return svc
 }
 
 func serve(log *slog.Logger) error {
-	log.Info("starting radar hub", "version", version.String())
+	log.Info("starting")
 	cfg, err := config.Load(os.Getenv)
 	if err != nil {
 		return err
@@ -231,7 +240,7 @@ func serve(log *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("sync watchlist: %w", err)
 	}
-	log.Info("watchlist synced", "products", len(wl.Products))
+	log.Info("watchlist synced", "count", len(wl.Products))
 	if len(ignored) > 0 {
 		log.Info("watchlist running ignored, versions are set in the UI", "products", ignored)
 	}
@@ -255,10 +264,10 @@ func serve(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	alerter := alert.New(alert.Options{Store: st, Sender: sender, Log: log.With("component", "alert"),
+	alerter := alert.New(alert.Options{Store: st, Sender: sender, Log: log.With("area", "alert"),
 		PublicURL: cfg.PublicURL, Secret: secret, Hook: cfg.HookURL != ""})
 	hooks := hook.New(hook.Options{Store: st, URL: cfg.HookURL, Token: cfg.HookToken,
-		Log: log.With("component", "hook")})
+		Log: log.With("area", "hook")})
 	// The poller ends with the run context; stop it before the store closes, also when the server fails to start.
 	var polling sync.WaitGroup
 	defer func() {
@@ -274,7 +283,7 @@ func serve(log *slog.Logger) error {
 	var rc *registry.Client
 	if !cfg.Offline {
 		rc = registry.New(nil, cfg.RegistryAuth, "radar/"+version.String()+" (+https://github.com/trick77/radar)")
-		rc.SetLogger(log.With("component", "registry"))
+		rc.SetLogger(log.With("area", "registry"))
 	}
 	var poller *poll.Poller
 	if cfg.Offline {
@@ -291,7 +300,7 @@ func serve(log *slog.Logger) error {
 			Store:    st,
 			Sources:  poll.NewSources(source.NewClient(nil), srcCfg),
 			Network:  poll.NewNetworkSources(filepath.Join(cfg.DataDir, "feeds")),
-			Log:      log.With("component", "poll"),
+			Log:      log.With("area", "poll"),
 			Fast:     cfg.PollFast,
 			Slow:     cfg.PollSlow,
 			Daily:    cfg.PollDaily,
@@ -320,7 +329,7 @@ func serve(log *slog.Logger) error {
 		kick = poller.Kick
 	}
 	invOpts := inventory.Options{Store: st, Mapper: inventory.NewMapper(wl),
-		Log: log.With("component", "inventory"), DropAfter: cfg.HostDropAfter, OnChange: events.Publish, Kick: kick}
+		Log: log.With("area", "inventory"), DropAfter: cfg.HostDropAfter, OnChange: events.Publish, Kick: kick}
 	if cfg.Offline {
 		log.Info("offline: image digests are not looked up at their registry")
 	} else {
@@ -349,6 +358,6 @@ func serve(log *slog.Logger) error {
 		OIDC: oidcSvc, MCPToken: cfg.MCPToken, PublicURL: cfg.PublicURL, Kick: kick}))
 	// An open event stream is never idle: without this, shutdown would wait out its timeout.
 	srv.RegisterOnShutdown(events.Close)
-	log.Info("listening", "addr", cfg.Addr)
+	log.Info("started", "addr", cfg.Addr)
 	return httpx.Serve(ctx, srv, shutdownTimeout)
 }
