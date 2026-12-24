@@ -7,6 +7,7 @@ import type {
   Action,
   ListingRow,
   NetworkCounts,
+  NewestFinding,
   Overview,
   ProductRow,
 } from "../api/types";
@@ -38,26 +39,31 @@ export {
 
 const productUrl = (id: string) => `/p/${encodeURIComponent(id)}`;
 
-// Standing is what a product's cell shows; open are products with nothing open
-// whose contents were not all looked at.
-type Standing = Action | "open" | "clear";
+// Standing is what a product's cell shows; muted are products whose open
+// findings are all muted, open those with nothing open whose contents were not
+// all looked at.
+type Standing = Action | "muted" | "open" | "clear";
 
-const standings: Standing[] = [...actions, "open", "clear"];
+const standings: Standing[] = [...actions, "muted", "open", "clear"];
 
 const standingWord: Record<Standing, string> = {
   now: "now",
   soon: "soon",
   nofix: "no fix yet",
   watch: "to watch",
+  muted: "muted",
   open: "not fully checked",
   clear: "nothing open",
 };
 
+function halfChecked(p: ProductRow): boolean {
+  return !p.baselined || beingChecked(p) || scanIncomplete(p);
+}
+
 function standing(p: ProductRow): Standing {
-  if (p.level !== "clear") return p.level;
-  return !p.baselined || beingChecked(p) || scanIncomplete(p)
-    ? "open"
-    : "clear";
+  if (p.due) return p.due.level;
+  if (p.level !== "clear") return "muted";
+  return halfChecked(p) ? "open" : "clear";
 }
 
 // The number of products of the last visit, so the placeholder has as many
@@ -82,6 +88,8 @@ function Cells({ products }: { products: ProductRow[] }) {
     .sort((a, b) => standings.indexOf(a.s) - standings.indexOf(b.s));
   const stop = Math.min(at, rows.length - 1);
   const move = (e: KeyboardEvent<HTMLElement>) => {
+    // With a modifier the arrows are the browser's Back and Forward.
+    if (e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
     const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
     const next = step && e.currentTarget.children[stop + step];
     if (!next) return;
@@ -188,22 +196,22 @@ const count = (n: number, one: string, many: string) =>
   `${n} ${n === 1 ? one : many}`;
 
 type Item = { urgent: boolean; since: string } & (
-  { product: ProductRow } | { listing: ListingRow }
+  { product: ProductRow; due: NewestFinding } | { listing: ListingRow }
 );
 
-// needsAction is a row per product to upgrade and per listing nobody muted,
-// now before soon, the newest first. A listing counts as now.
+// needsAction is a row per product to upgrade and per listing, without what is
+// muted, now before soon, the newest first. A listing counts as now.
 function needsAction(o: Overview): Item[] {
   const items: Item[] = [];
   for (const p of o.products) {
-    if (p.level !== "now" && p.level !== "soon") continue;
-    const n = p.newest;
+    const due = p.due;
+    if (due?.level !== "now" && due?.level !== "soon") continue;
     // The exposure starts where the finding of an earlier version did.
     const since =
       (o.exposure[p.id] ?? []).find(
-        (r) => r.to === null && r.vulnId === n?.vulnId,
-      )?.from ?? n?.firstSeen;
-    items.push({ urgent: p.level === "now", since: since ?? "", product: p });
+        (r) => r.to === null && r.vulnId === due.vulnId,
+      )?.from ?? due.firstSeen;
+    items.push({ urgent: due.level === "now", since, product: p, due });
   }
   for (const l of o.network.listings) {
     if (!l.muted) items.push({ urgent: true, since: l.firstSeen, listing: l });
@@ -215,10 +223,13 @@ function needsAction(o: Overview): Item[] {
 }
 
 // What is what to install for a product, a line per running version that has
-// an upgrade as urgent as the product.
-function What({ p }: { p: ProductRow }) {
+// an upgrade at least as urgent as level. An upgrade's own level counts muted
+// findings too.
+function What({ p, level }: { p: ProductRow; level: Action }) {
   const due = p.running.flatMap((r) =>
-    r.upgrade?.level === p.level ? [{ r, u: r.upgrade }] : [],
+    r.upgrade && actions.indexOf(r.upgrade.level) <= actions.indexOf(level)
+      ? [{ r, u: r.upgrade }]
+      : [],
   );
   if (due.length === 0)
     return (
@@ -296,25 +307,30 @@ function ActionRow({
   );
 }
 
-function ProductAction({ p, since }: { p: ProductRow; since: string }) {
-  const n = p.newest;
+function ProductAction({
+  p,
+  due,
+  since,
+}: {
+  p: ProductRow;
+  due: NewestFinding;
+  since: string;
+}) {
   return (
     <ActionRow
-      badge={p.level !== "clear" && <LevelBadge level={p.level} />}
+      badge={<LevelBadge level={due.level} />}
       who={<Link to={productUrl(p.id)}>{p.name}</Link>}
       sub={
         <span className="ver">
           {p.running.map((r) => r.version).join(", ")}
         </span>
       }
-      what={<What p={p} />}
-      why={n && clip(n.summary || n.vulnId, 90)}
+      what={<What p={p} level={due.level} />}
+      why={clip(due.summary || due.vulnId, 90)}
       whySub={
-        n && (
-          <Link to={`/v/${encodeURIComponent(n.vulnId)}`} className="code">
-            {n.vulnId}
-          </Link>
-        )
+        <Link to={`/v/${encodeURIComponent(due.vulnId)}`} className="code">
+          {due.vulnId}
+        </Link>
       }
       since={since}
     />
@@ -405,6 +421,8 @@ function Loaded({ data }: { data: Overview }) {
   const { products, network } = data;
   const items = needsAction(data);
   const now = items.filter((i) => i.urgent).length;
+  // Nothing found is an all-clear only once everything was looked at.
+  const unread = products.some(halfChecked) || network.unchecked > 0;
   useEffect(() => {
     try {
       localStorage.setItem(cellsKey, String(products.length));
@@ -416,7 +434,9 @@ function Loaded({ data }: { data: Overview }) {
     <>
       <p className="lead lead-line">
         {items.length === 0
-          ? "Nothing needs action"
+          ? unread
+            ? "Nothing found so far, not everything is checked yet"
+            : "Nothing needs action"
           : `${count(items.length, "thing needs", "things need")} action, ${now === items.length ? (now === 1 ? "now" : "all of them now") : now === 0 ? "none of them now" : `${now} of them now`}`}
       </p>
       <div className="panel areas">
@@ -448,7 +468,11 @@ function Loaded({ data }: { data: Overview }) {
         </div>
         {items.length === 0 ? (
           <div className="panel">
-            <Empty>Nothing to install and no address to look after.</Empty>
+            <Empty>
+              {unread
+                ? "Nothing so far. What the open checks find shows up here."
+                : "Nothing to install and no address to look after."}
+            </Empty>
           </div>
         ) : (
           <ul className="panel plainlist actions">
@@ -457,6 +481,7 @@ function Loaded({ data }: { data: Overview }) {
                 <ProductAction
                   key={`p${i.product.id}`}
                   p={i.product}
+                  due={i.due}
                   since={i.since}
                 />
               ) : (

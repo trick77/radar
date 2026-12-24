@@ -29,14 +29,15 @@ export function NetVerdict({ counts: c }: { counts: NetworkCounts }) {
     );
   const parts = [
     listed > 0 && `${listed} of ${c.entries} on threat feeds`,
+    c.unchecked > 0 && `${c.unchecked} not checked yet`,
     muted > 0 && `${muted} listed, muted`,
     clean > 0 && `${clean} clean`,
-    c.unchecked > 0 && `${c.unchecked} not checked yet`,
   ].filter((p) => p !== false);
   return (
     <span className={listed > 0 ? "bad-t" : undefined}>
       <Dot tone={listed > 0 ? "bad" : undefined} />
       {parts.join(", ")}
+      {c.unchecked < c.entries && checked}
     </span>
   );
 }

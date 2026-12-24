@@ -79,7 +79,7 @@ const region = (name: string) => within(screen.getByRole("region", { name }));
 test("lists a row per product and listing, now before soon, newest first", () => {
   const soon = product({ id: "java", name: "Java", level: "soon" });
   soon.running = [running({ upgrade: upgrade({ level: "soon" }) })];
-  soon.newest = { ...soon.newest!, vulnId: "CVE-2026-2", level: "soon" };
+  soon.due = { ...soon.newest!, vulnId: "CVE-2026-2", level: "soon" };
   show({
     products: [soon, bazarr(), product()],
     network: network({
@@ -198,6 +198,52 @@ test("a cell per product, most urgent first, unread ones not clear", () => {
   expect(software.queryByText("Java, nothing open")).toBeNull();
 });
 
+test("what is muted needs no action", () => {
+  const php = product();
+  const soon = { ...php.newest!, vulnId: "CVE-2026-3", level: "soon" } as const;
+  show({
+    products: [
+      product({ due: null }),
+      // The upgrade is as urgent as the muted finding.
+      product({ id: "partly", name: "Partly", due: soon }),
+    ],
+  });
+  const rows = region("Needs action").getAllByRole("listitem");
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toHaveTextContent("Patch soon");
+  expect(rows[0]).toHaveTextContent("Upgrade to 8.3.37");
+  expect(rows[0]).toHaveTextContent("CVE-2026-3");
+  expect(screen.getByRole("link", { name: "PHP, muted" })).toBeInTheDocument();
+  expect(
+    screen.getByRole("link", { name: "Partly, soon" }),
+  ).toBeInTheDocument();
+});
+
+test.each<[string, Partial<Overview>]>([
+  ["a product", { products: [product({ ...clear, baselined: false })] }],
+  [
+    "an address",
+    { products: [product(clear)], network: network({ unchecked: 1 }) },
+  ],
+])("no all-clear while %s is not checked", (_, over) => {
+  show(over);
+  expect(screen.getByText(/^Nothing found so far/)).toBeInTheDocument();
+  expect(screen.queryByText("Nothing needs action")).toBeNull();
+  expect(screen.queryByText(/Nothing to install/)).toBeNull();
+});
+
+test("the arrow keys with a modifier stay the browser's", () => {
+  show({ products: [product(), bazarr()] });
+  const [first] = region("Software").getAllByRole("link", { name: /, / });
+  first.focus();
+  // fireEvent returns false once the default is prevented.
+  for (const key of ["altKey", "metaKey"])
+    expect(fireEvent.keyDown(first, { key: "ArrowRight", [key]: true })).toBe(
+      true,
+    );
+  expect(first).toHaveFocus();
+});
+
 test("clean addresses are one sentence", () => {
   show({ products: [product(clear)] });
   expect(region("Network").getByText(/All 5 clean/)).toHaveTextContent(
@@ -211,7 +257,11 @@ test("clean addresses are one sentence", () => {
 
 test.each<[string, Partial<NetworkCounts>, string]>([
   ["one entry", { entries: 1 }, "Clean, checked 2 h ago"],
-  ["an unchecked one", { unchecked: 1 }, "4 clean, 1 not checked yet"],
+  [
+    "an unchecked one",
+    { unchecked: 1 },
+    "1 not checked yet, 4 clean, checked 2 h ago",
+  ],
   [
     "a listed one",
     { listings: [listing({ entryIds: [1, 2] })] },
@@ -220,7 +270,7 @@ test.each<[string, Partial<NetworkCounts>, string]>([
   [
     "a muted one",
     { listings: [listing({ muted: true })] },
-    "1 listed, muted, 4 clean",
+    "1 listed, muted, 4 clean, checked 2 h ago",
   ],
 ])("sums up the network: %s", (_, over, text) => {
   show({ network: network(over) });

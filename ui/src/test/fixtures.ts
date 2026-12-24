@@ -53,8 +53,9 @@ export function running(over: Partial<RunningRow> = {}): RunningRow {
   };
 }
 
+// product has nothing muted unless due says so.
 export function product(over: Partial<ProductRow> = {}): ProductRow {
-  return {
+  const row: Omit<ProductRow, "due"> = {
     id: "php",
     name: "PHP",
     kind: "php",
@@ -86,6 +87,7 @@ export function product(over: Partial<ProductRow> = {}): ProductRow {
     scan: null,
     ...over,
   };
+  return { due: row.newest, ...row };
 }
 
 // ownImage is a product made from one of our own images: no release lines,

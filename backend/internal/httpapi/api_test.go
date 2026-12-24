@@ -349,6 +349,30 @@ func TestEvents(t *testing.T) {
 	}
 }
 
+// What a mute covers keeps the product's level, but nothing is due for it.
+func TestOverview_dueSkipsMuted(t *testing.T) {
+	fx := newFixture(t)
+	if due := fx.overviewRow(t, "litellm").Due; due == nil || due.VulnID != fx.f1.VulnID || due.Level != "now" {
+		t.Errorf("due = %+v, want %s", due, fx.f1.VulnID)
+	}
+	mute := func(f store.Finding) {
+		t.Helper()
+		must(t, fx.st.SetMute(t.Context(), store.Mute{FindingID: f.ID, MutedAt: f.FirstSeen, Level: f.Level}))
+	}
+	mute(fx.f1)
+	row := fx.overviewRow(t, "litellm")
+	if row.Level != "now" || row.Newest == nil || row.Newest.VulnID != fx.f1.VulnID {
+		t.Errorf("level = %s, newest = %+v, want them unchanged by the mute", row.Level, row.Newest)
+	}
+	if row.Due == nil || row.Due.VulnID != fx.f2.VulnID || row.Due.Level != "watch" {
+		t.Errorf("due = %+v, want %s", row.Due, fx.f2.VulnID)
+	}
+	mute(fx.f2)
+	if due := fx.overviewRow(t, "litellm").Due; due != nil {
+		t.Errorf("due = %+v, want none with everything muted", due)
+	}
+}
+
 func TestOverview_watchlistVersionReportedByAgent(t *testing.T) {
 	fx := newFixture(t)
 	other, err := fx.st.AddHost(ctx, "web2", []byte("other-hash"), now)
