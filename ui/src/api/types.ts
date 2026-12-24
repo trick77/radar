@@ -135,6 +135,17 @@ export type TargetCheck = {
 // libraries.
 export type CheckScope = "full" | "self";
 
+export type NewestFinding = {
+  vulnId: string;
+  summary: string;
+  level: Action;
+  firstSeen: string;
+  triggers: string[];
+  fixedIn: string;
+  nofixReason?: NofixReason;
+  nofixRelease?: string;
+};
+
 export type ProductRow = {
   id: string;
   name: string;
@@ -147,16 +158,9 @@ export type ProductRow = {
   counts: Counts;
   // level is the highest action of the open findings, clear when none is open.
   level: Action | "clear";
-  newest: {
-    vulnId: string;
-    summary: string;
-    level: Action;
-    firstSeen: string;
-    triggers: string[];
-    fixedIn: string;
-    nofixReason?: NofixReason;
-    nofixRelease?: string;
-  } | null;
+  newest: NewestFinding | null;
+  // due is newest without the muted findings.
+  due: NewestFinding | null;
   baselined: boolean;
   // latestCheck is the check of latest; null when not checked.
   latestCheck: TargetCheck | null;

@@ -175,8 +175,10 @@ type ProductRow struct {
 	LatestAt *string      `json:"latestAt"`
 	Counts   Counts       `json:"counts"`
 	// Level is the highest action of the open findings (now, soon, nofix, watch), clear when none is open.
-	Level     string         `json:"level"`
-	Newest    *NewestFinding `json:"newest"`
+	Level  string         `json:"level"`
+	Newest *NewestFinding `json:"newest"`
+	// Due is Newest without the muted findings; nil when nothing unmuted is open.
+	Due       *NewestFinding `json:"due"`
 	Baselined bool           `json:"baselined"`
 	// LatestCheck is the check of Latest; nil when it was not checked.
 	LatestCheck *TargetCheck `json:"latestCheck"`
@@ -1176,25 +1178,35 @@ func (r *reader) productRow(p store.Product, open []store.Finding) (ProductRow, 
 			row.Counts.add(patch.Action(f.Level, pf.fix.Patchable(f)))
 		}
 	}
-	top, topAction, err := r.highest(open)
-	if err != nil {
+	if row.Newest, err = r.newest(open); err != nil {
 		return ProductRow{}, err
 	}
-	if top != nil {
-		vi, err := r.vuln(top.VulnID)
-		if err != nil {
-			return ProductRow{}, err
-		}
-		reason, release, err := r.noFix(*top)
-		if err != nil {
-			return ProductRow{}, err
-		}
-		row.Level = topAction
-		row.Newest = &NewestFinding{VulnID: top.VulnID, Summary: vi.vuln.Summary, Level: topAction,
-			FirstSeen: ts(top.FirstSeen), Triggers: list(top.Triggers), FixedIn: top.FixedIn, NoFixReason: reason,
-			NoFixRelease: release}
+	if row.Newest != nil {
+		row.Level = row.Newest.Level
 	}
-	return row, nil
+	row.Due, err = r.newest(slices.DeleteFunc(slices.Clone(open), func(f store.Finding) bool {
+		_, muted := r.mutes[f.ID]
+		return muted
+	}))
+	return row, err
+}
+
+// newest is the most urgent of the open findings, the newest of these; nil when none is open.
+func (r *reader) newest(open []store.Finding) (*NewestFinding, error) {
+	top, action, err := r.highest(open)
+	if err != nil || top == nil {
+		return nil, err
+	}
+	vi, err := r.vuln(top.VulnID)
+	if err != nil {
+		return nil, err
+	}
+	reason, release, err := r.noFix(*top)
+	if err != nil {
+		return nil, err
+	}
+	return &NewestFinding{VulnID: top.VulnID, Summary: vi.vuln.Summary, Level: action, FirstSeen: ts(top.FirstSeen),
+		Triggers: list(top.Triggers), FixedIn: top.FixedIn, NoFixReason: reason, NoFixRelease: release}, nil
 }
 
 // componentRows builds the product's components, the self component first, then by name.

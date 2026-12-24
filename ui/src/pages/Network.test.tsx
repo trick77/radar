@@ -115,8 +115,8 @@ test("an entry a line, with who announces its networks, the unchecked first", as
   });
   render(<NetworkPage />);
   expect(
-    await screen.findByText("2 clean, 1 not checked yet"),
-  ).toBeInTheDocument();
+    await screen.findByText(/^1 not checked yet, 2 clean/),
+  ).toHaveTextContent("1 not checked yet, 2 clean, checked 2 h ago");
   expect(screen.getAllByRole("listitem")).toEqual([
     rowOf("192.0.2.9"),
     rowOf("198.51.100.7"),
@@ -198,7 +198,9 @@ test("a listed entry comes first and says where it is listed", async () => {
   });
   render(<NetworkPage />);
   expect(
-    await screen.findByText("2 of 4 on threat feeds, 1 listed, muted, 1 clean"),
+    await screen.findByText(
+      /^2 of 4 on threat feeds, 1 listed, muted, 1 clean/,
+    ),
   ).toHaveClass("bad-t");
   const [subnet, own, clean, quiet] = screen.getAllByRole("listitem");
   expect(

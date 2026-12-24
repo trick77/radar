@@ -1486,6 +1486,10 @@ body {
   .net-remove {
     text-align: right;
   }
+  /* An IPv6 address or a list of versions is longer than its column. */
+  :is(.nets, .actions, .area-body) .ver {
+    white-space: normal;
+  }
   .hit {
     grid-column: 1 / -1;
     display: flex;
@@ -1561,6 +1565,9 @@ body {
   }
   .cell-watch {
     background: var(--color-watch);
+  }
+  .cell-muted {
+    background: var(--color-line);
   }
   .cell-open {
     box-shadow: inset 0 0 0 1.5px var(--color-line);
