@@ -209,10 +209,15 @@ body {
     padding: 40px 24px 80px;
   }
 
-  /* What belongs together stands under one line. A wide table scrolls inside. */
+  /* What belongs together stands under one line. A wide table scrolls inside;
+     the clip edge lies 4px outside the content, so a focus ring at the edge
+     stays whole, and the line is drawn at the content's width. */
   .panel {
     overflow-x: auto;
-    border-top: 1px solid var(--color-line);
+    margin-inline: -4px;
+    padding: 1px 4px 0;
+    background: linear-gradient(var(--color-line), var(--color-line)) 4px 0 /
+      calc(100% - 8px) 1px no-repeat;
   }
   .pad {
     padding: 16px 0;
@@ -481,7 +486,7 @@ body {
   .t tr:has(> td:first-child .do-nofix) {
     --mark: var(--mark-nofix);
   }
-  .t tr.quiet {
+  .t tr.quiet:has(> td:first-child .do) {
     --mark: none;
   }
 
@@ -926,7 +931,7 @@ body {
     flex-wrap: wrap;
     gap: 0 6px;
   }
-  .pills > :not(:last-child)::after {
+  .pills > :has(+ :is(.do, .pill, .you, .pills:not(:empty)))::after {
     content: ",";
     color: var(--color-muted);
   }
@@ -996,7 +1001,6 @@ body {
   /* A product: what is left open after each upgrade, a column per step. */
   .steps {
     display: flex;
-    flex-wrap: wrap;
     margin: 0;
     padding: 0;
     list-style: none;
@@ -1005,7 +1009,7 @@ body {
     margin-top: 16px;
   }
   .step {
-    flex: 1 1 240px;
+    flex: 1 1 0;
     min-width: 0;
     padding: 20px 24px;
     border-left: 1px solid var(--color-border);
@@ -1507,8 +1511,9 @@ body {
     min-height: 24px;
     line-height: 24px;
   }
+  /* The sentence runs over two lines in all but the shortest case. */
   .lead.say.lead-line {
-    min-height: 48px;
+    min-height: 2.2em;
     line-height: 1.1;
   }
   /* In a line of text, so the line keeps its height. */
@@ -1616,7 +1621,7 @@ body {
     display: grid;
     grid-template-columns:
       96px minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, 1.7fr)
-      72px;
+      minmax(72px, max-content);
     gap: 4px 24px;
     align-items: baseline;
     min-height: 68px;
@@ -1796,7 +1801,7 @@ body {
 
 @media (max-width: 1000px) {
   .actions > li {
-    grid-template-columns: 96px minmax(0, 1fr) 72px;
+    grid-template-columns: 96px minmax(0, 1fr) minmax(72px, max-content);
   }
   .act-badge,
   .act-age {
@@ -1808,6 +1813,22 @@ body {
   .act-do,
   .act-why {
     grid-column: 2 / -1;
+  }
+  /* Four steps no longer fit side by side: one below the other, the line
+     between them lies across. */
+  .steps {
+    display: block;
+  }
+  .step,
+  .step:first-child {
+    padding: 16px 0;
+    border-left: 0;
+  }
+  .step + .step {
+    border-top: 1px solid var(--color-border);
+  }
+  .step-stack {
+    height: auto;
   }
 }
 
@@ -1937,15 +1958,6 @@ body {
   .lane-head > :not(.axis) {
     display: none;
   }
-  /* One step below the other: the line between them lies across. */
-  .step,
-  .step:first-child {
-    padding: 16px 0;
-    border-left: 0;
-  }
-  .step + .step {
-    border-top: 1px solid var(--color-border);
-  }
   .search {
     width: 100%;
     margin-left: 0;
@@ -1972,9 +1984,6 @@ body {
   /* The marks are placed absolutely: room for a version and a note that wrap. */
   .track-marks {
     height: 92px;
-  }
-  .step-stack {
-    height: auto;
   }
   .range {
     grid-template-columns: minmax(0, 1fr);
