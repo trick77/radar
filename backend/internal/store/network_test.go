@@ -326,13 +326,88 @@ func TestPutNetNetworks_replacesAllOrNothing(t *testing.T) {
 	}
 	next := []NetNetwork{
 		{Prefix: "2001:db8::/32", ASN: 4200000000, ASName: "Six"},
-		{Prefix: "203.0.113.0/24", ASN: 64501, ASName: "New", Listed: 5, Own: 1, DropID: "SBL2"}}
+		{Prefix: "203.0.113.0/24", ASN: 64501, ASName: "New", Listed: 5, Own: 1, DropID: "SBL2",
+			Cells: []int{0, 3, 2, 0}}}
 	if err := s.PutNetNetworks(ctx, next); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := s.NetNetworks(ctx); err != nil || !reflect.DeepEqual(got, next) {
 		t.Errorf("networks = %+v, %v", got, err)
 	}
+}
+
+func TestNetNetworkDays(t *testing.T) {
+	s := open(t)
+	ctx := t.Context()
+	put := func(at time.Time, ns ...NetNetwork) {
+		t.Helper()
+		if err := s.PutNetNetworkDays(ctx, ns, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, b := "198.51.100.0/24", "203.0.113.0/24"
+	day := func(back int) time.Time { return t0.AddDate(0, 0, -back) }
+	text := func(back int) string { return day(back).UTC().Format(time.DateOnly) }
+	put(day(89), NetNetwork{Prefix: a, Listed: 9})
+	put(day(1), NetNetwork{Prefix: a, Listed: 4, Own: 1}, NetNetwork{Prefix: b, Listed: 0})
+	// The last count of a day is the day's, and a network not counted yet has none.
+	put(t0, NetNetwork{Prefix: a, Listed: 5}, NetNetwork{Prefix: b, Listed: -1})
+	put(t0.Add(time.Minute), NetNetwork{Prefix: a, Listed: 6, Own: 2})
+
+	want := []NetNetworkDay{
+		{Day: text(89), Prefix: a, Listed: 9},
+		{Day: text(1), Prefix: a, Listed: 4, Own: 1},
+		{Day: text(0), Prefix: a, Listed: 6, Own: 2},
+		{Day: text(1), Prefix: b, Listed: 0},
+	}
+	if got, err := s.NetNetworkDays(ctx, ""); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("days = %+v, %v, want %+v", got, err, want)
+	}
+	if got, err := s.NetNetworkDays(ctx, text(0)); err != nil || !reflect.DeepEqual(got, want[2:3]) {
+		t.Errorf("days from today = %+v, %v, want %+v", got, err, want[2:3])
+	}
+	// A day older than the keep goes with the next count, whatever is counted then.
+	put(day(-2))
+	if got, err := s.NetNetworkDays(ctx, ""); err != nil || !reflect.DeepEqual(got, want[1:]) {
+		t.Errorf("days after the keep = %+v, %v, want %+v", got, err, want[1:])
+	}
+}
+
+func TestSetNetAddressNear(t *testing.T) {
+	s := open(t)
+	ctx := t.Context()
+	first := addEntry(t, s, NetKindAddress, "203.0.113.7", "", "203.0.113.7")
+	domain := addEntry(t, s, NetKindDomain, "www.example.org", "", "203.0.113.7", "203.0.113.8")
+	near := func(id int64) []*int {
+		var out []*int
+		for _, a := range entry(t, s, id).Addresses {
+			out = append(out, a.Near)
+		}
+		return out
+	}
+	if got := near(domain.ID); !reflect.DeepEqual(got, []*int{nil, nil}) {
+		t.Errorf("near before the first count = %v", got)
+	}
+	set := func(n *int, want bool) {
+		t.Helper()
+		if changed, err := s.SetNetAddressNear(ctx, "203.0.113.7", n); err != nil || changed != want {
+			t.Errorf("SetNetAddressNear = %v, %v, want %v", changed, err, want)
+		}
+	}
+	zero, three := 0, 3
+	set(nil, false)
+	// None around it is a count too.
+	set(&zero, true)
+	set(&zero, false)
+	set(&three, true)
+	// Every entry leading to the address has it.
+	if got := near(first.ID); !reflect.DeepEqual(got, []*int{&three}) {
+		t.Errorf("near of the address = %v", got)
+	}
+	if got := near(domain.ID); !reflect.DeepEqual(got, []*int{&three, nil}) {
+		t.Errorf("near of the domain = %v", got)
+	}
+	set(nil, true)
 }
 
 func TestNetMute_roundTrip(t *testing.T) {
@@ -421,6 +496,9 @@ func TestNetwork_closedDatabase(t *testing.T) {
 		"NetListings":        func() error { _, err := s.NetListings(ctx, NetListingQuery{}); return err },
 		"OpenNetListing":     func() error { _, _, err := s.OpenNetListing(ctx, "x"); return err },
 		"NetNetworks":        func() error { _, err := s.NetNetworks(ctx); return err },
+		"PutNetNetworkDays":  func() error { return s.PutNetNetworkDays(ctx, nil, t0) },
+		"NetNetworkDays":     func() error { _, err := s.NetNetworkDays(ctx, ""); return err },
+		"SetNetAddressNear":  func() error { _, err := s.SetNetAddressNear(ctx, "x", nil); return err },
 		"NetMute":            func() error { _, _, err := s.NetMute(ctx, "x"); return err },
 	} {
 		if err := call(); err == nil {

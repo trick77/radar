@@ -2,7 +2,7 @@
 
 # Database schema
 
-35 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+36 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## activity
 
@@ -487,6 +487,7 @@ Go types:
 | `last_seen` | INTEGER | no |  |  |
 | `until` | INTEGER | yes |  |  |
 | `drop_id` | TEXT | no | `''` |  |
+| `near` | INTEGER | yes |  |  |
 
 Foreign keys:
 
@@ -562,6 +563,20 @@ Go types:
 | `listed` | INTEGER | no | `0` |  |
 | `own` | INTEGER | no | `0` |  |
 | `drop_id` | TEXT | no | `''` |  |
+| `cells` | TEXT | no | `'[]'` |  |
+
+## net_network_day
+
+Go types:
+
+- `store.NetNetworkDay` (internal/store): NetNetworkDay is how many feed entries an announced network had inside it on a day.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `day` | TEXT | no |  | 1 |
+| `prefix` | TEXT | no |  | 2 |
+| `listed` | INTEGER | no |  |  |
+| `own` | INTEGER | no |  |  |
 
 ## product
 
@@ -971,6 +986,7 @@ erDiagram
         INTEGER last_seen
         INTEGER until
         TEXT drop_id
+        INTEGER near
     }
     net_listing {
         INTEGER id PK
@@ -1000,6 +1016,13 @@ erDiagram
         INTEGER listed
         INTEGER own
         TEXT drop_id
+        TEXT cells
+    }
+    net_network_day {
+        TEXT day PK
+        TEXT prefix PK
+        INTEGER listed
+        INTEGER own
     }
     product {
         TEXT id PK

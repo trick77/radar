@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/trick77/radar/internal/netgrid"
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/source/asblocks"
 	"github.com/trick77/radar/internal/source/ipfeed"
@@ -342,11 +343,14 @@ func (p *Poller) matchNetwork(ctx context.Context, ps *pass, watched []watchedNe
 	for i := range inside {
 		inside[i] = map[netip.Prefix]bool{}
 	}
+	hoods := hoodsOf(watched)
 	var (
 		drops    []ipfeed.Entry
 		allDrops = true
 		matches  []feedMatch
 		loaded   = map[string]bool{}
+		// allLists is false when a block list could not be read: the counts are too low then.
+		allLists = true
 	)
 	for _, f := range p.o.Network.Feeds() {
 		if len(watched) == 0 {
@@ -359,6 +363,7 @@ func (p *Poller) matchNetwork(ctx context.Context, ps *pass, watched []watchedNe
 			continue
 		}
 		if !ok {
+			allLists = false
 			continue
 		}
 		loaded[f.Name] = true
@@ -368,9 +373,19 @@ func (p *Poller) matchNetwork(ctx context.Context, ps *pass, watched []watchedNe
 					inside[i][e.Prefix] = true
 				}
 			}
+			ours := false
 			for _, w := range watched {
 				if e.Prefix.Overlaps(w.prefix) {
 					matches = append(matches, feedMatch{f.Name, e, w})
+					ours = true
+				}
+			}
+			if ours {
+				continue
+			}
+			for _, h := range hoods {
+				if within(e.Prefix, h.prefix) {
+					h.near[e.Prefix] = true
 				}
 			}
 		}
@@ -387,6 +402,9 @@ func (p *Poller) matchNetwork(ctx context.Context, ps *pass, watched []watchedNe
 		if err := p.markChecked(ctx, ps, watched); err != nil {
 			return err
 		}
+		if err := p.markNear(ctx, ps, watched, hoods); err != nil {
+			return err
+		}
 	}
 	if err := p.markDrops(ctx, ps, watched, drops, allDrops); err != nil {
 		return err
@@ -397,7 +415,47 @@ func (p *Poller) matchNetwork(ctx context.Context, ps *pass, watched []watchedNe
 	if len(loaded) == 0 {
 		inside = nil
 	}
-	return p.putNetworks(ctx, ps, networks, inside, drops, allDrops)
+	return p.putNetworks(ctx, ps, networks, inside, drops, allDrops, allLists)
+}
+
+// hood is the neighbourhood of a watched subject with the feed entries of others found in it.
+type hood struct {
+	// text is the watched subject.
+	text   string
+	prefix netip.Prefix
+	near   map[netip.Prefix]bool
+}
+
+// hoodsOf are the neighbourhoods of the watched subjects that have one.
+func hoodsOf(watched []watchedNet) []hood {
+	var out []hood
+	for _, w := range watched {
+		if prefix, ok := netgrid.Hood(w.prefix); ok {
+			out = append(out, hood{text: w.text, prefix: prefix, near: map[netip.Prefix]bool{}})
+		}
+	}
+	return out
+}
+
+// markNear stores how many feed entries of others are around each watched subject, none for one without a
+// neighbourhood. Display only: no activity, no listing.
+func (p *Poller) markNear(ctx context.Context, ps *pass, watched []watchedNet, hoods []hood) error {
+	counts := map[string]int{}
+	for _, h := range hoods {
+		counts[h.text] = len(h.near)
+	}
+	for _, w := range watched {
+		var near *int
+		if n, ok := counts[w.text]; ok {
+			near = &n
+		}
+		changed, err := p.o.Store.SetNetAddressNear(ctx, w.text, near)
+		if err != nil {
+			return err
+		}
+		ps.changed = ps.changed || changed
+	}
+	return nil
 }
 
 // markChecked records that the entries leading to the subjects were matched against a feed.
@@ -582,9 +640,10 @@ func (p *Poller) announcedNetworks(ps *pass, watched []watchedNet) (networks []a
 }
 
 // putNetworks stores the announced networks with what is listed inside them; inside is nil when no block list could be
-// read: the counts before stay. Display only: no activity, no listing.
+// read: the counts before stay. With every block list read (allLists) the counts also become those of the day: one
+// list missing would draw a dip into the trend that never was. Display only: no activity, no listing.
 func (p *Poller) putNetworks(ctx context.Context, ps *pass, networks []asblocks.Network,
-	inside []map[netip.Prefix]bool, drops []ipfeed.Entry, allDrops bool) error {
+	inside []map[netip.Prefix]bool, drops []ipfeed.Entry, allDrops, allLists bool) error {
 	st := p.o.Store
 	stored, err := st.NetNetworks(ctx)
 	if err != nil {
@@ -604,7 +663,9 @@ func (p *Poller) putNetworks(ctx context.Context, ps *pass, networks []asblocks.
 			DropID: dropID(drops, n.Prefix, false)}
 		if inside != nil {
 			row.Listed = len(inside[i])
+			row.Cells = make([]int, netgrid.Cells(n.Prefix))
 			for e := range inside[i] {
+				row.Cells[netgrid.Cell(n.Prefix, e.Addr())]++
 				if own[subjectText(e)] {
 					row.Own++
 				}
@@ -615,7 +676,7 @@ func (p *Poller) putNetworks(ctx context.Context, ps *pass, networks []asblocks.
 				continue
 			}
 			if inside == nil {
-				row.Listed, row.Own = s.Listed, s.Own
+				row.Listed, row.Own, row.Cells = s.Listed, s.Own, s.Cells
 			}
 			if row.DropID == "" && !allDrops {
 				row.DropID = s.DropID
@@ -624,9 +685,20 @@ func (p *Poller) putNetworks(ctx context.Context, ps *pass, networks []asblocks.
 		rows = append(rows, row)
 	}
 	slices.SortFunc(rows, func(a, b store.NetNetwork) int { return cmp.Compare(a.Prefix, b.Prefix) })
-	if slices.Equal(rows, stored) {
+	// Also with nothing changed: a quiet day is a day of the trend.
+	if inside != nil && allLists {
+		if err := st.PutNetNetworkDays(ctx, rows, ps.now); err != nil {
+			return err
+		}
+	}
+	if slices.EqualFunc(rows, stored, sameNetwork) {
 		return nil
 	}
 	ps.changed = true
 	return st.PutNetNetworks(ctx, rows)
+}
+
+func sameNetwork(a, b store.NetNetwork) bool {
+	return a.Prefix == b.Prefix && a.ASN == b.ASN && a.ASName == b.ASName && a.Listed == b.Listed && a.Own == b.Own &&
+		a.DropID == b.DropID && slices.Equal(a.Cells, b.Cells)
 }
