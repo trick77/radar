@@ -662,7 +662,7 @@ func (p *Poller) putNetworks(ctx context.Context, ps *pass, networks []asblocks.
 		row := store.NetNetwork{Prefix: n.Prefix.String(), ASN: int64(n.ASN), ASName: n.Name, Listed: -1,
 			DropID: dropID(drops, n.Prefix, false)}
 		if inside != nil {
-			row.Listed = len(inside[i])
+			row.Listed, row.Partial = len(inside[i]), !allLists
 			row.Cells = make([]int, netgrid.Cells(n.Prefix))
 			for e := range inside[i] {
 				row.Cells[netgrid.Cell(n.Prefix, e.Addr())]++
@@ -676,7 +676,7 @@ func (p *Poller) putNetworks(ctx context.Context, ps *pass, networks []asblocks.
 				continue
 			}
 			if inside == nil {
-				row.Listed, row.Own, row.Cells = s.Listed, s.Own, s.Cells
+				row.Listed, row.Own, row.Cells, row.Partial = s.Listed, s.Own, s.Cells, s.Partial
 			}
 			if row.DropID == "" && !allDrops {
 				row.DropID = s.DropID
@@ -700,5 +700,5 @@ func (p *Poller) putNetworks(ctx context.Context, ps *pass, networks []asblocks.
 
 func sameNetwork(a, b store.NetNetwork) bool {
 	return a.Prefix == b.Prefix && a.ASN == b.ASN && a.ASName == b.ASName && a.Listed == b.Listed && a.Own == b.Own &&
-		a.DropID == b.DropID && slices.Equal(a.Cells, b.Cells)
+		a.DropID == b.DropID && a.Partial == b.Partial && slices.Equal(a.Cells, b.Cells)
 }

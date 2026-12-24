@@ -540,7 +540,8 @@ func TestNetwork_countsNeedAFeed(t *testing.T) {
 
 	e.net.list(ipfeed.IPsum, "203.0.113.7", "203.0.113.50")
 	e.run(t, e.p.PassFast)
-	want.Listed, want.Own, want.Cells = 2, 1, cells(1, 12)
+	// The other block list was never read: what the one has is a part of the count.
+	want.Listed, want.Own, want.Cells, want.Partial = 2, 1, cells(1, 12), true
 	check("with a feed")
 
 	delete(e.net.entries, ipfeed.IPsum)
@@ -653,8 +654,8 @@ func TestNetwork_dayCountsAndNeighbourhood(t *testing.T) {
 	// neighbourhood follows the page.
 	delete(e.net.entries, ipfeed.BlocklistDE)
 	e.run(t, e.p.PassFast)
-	if n := e.networks(t)[1]; n.Listed != 2 {
-		t.Errorf("network with one block list = %+v, want 2 listed", n)
+	if n := e.networks(t)[1]; n.Listed != 2 || !n.Partial {
+		t.Errorf("network with one block list = %+v, want 2 listed, a part of the count", n)
 	}
 	if got := days(); !slices.Equal(got, []string{today + " 6/2", tomorrow + " 7/2"}) {
 		t.Errorf("days with a block list missing = %q", got)
@@ -668,6 +669,17 @@ func TestNetwork_dayCountsAndNeighbourhood(t *testing.T) {
 	e.run(t, e.p.PassFast)
 	if got := e.near(t, addr.ID); !slices.Equal(got, []int{1}) {
 		t.Errorf("near without a block list = %v, want 1", got)
+	}
+	if n := e.networks(t)[1]; n.Listed != 2 || !n.Partial {
+		t.Errorf("network without a block list = %+v, want the part it had", n)
+	}
+
+	// With both back the count is whole again.
+	e.net.list(ipfeed.BlocklistDE, "203.0.118.9")
+	e.net.list(ipfeed.IPsum, "203.0.118.9")
+	e.run(t, e.p.PassFast)
+	if n := e.networks(t)[1]; n.Listed != 1 || n.Partial {
+		t.Errorf("network with both block lists = %+v, want 1 listed, the whole count", n)
 	}
 }
 

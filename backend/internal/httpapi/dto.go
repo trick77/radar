@@ -420,7 +420,13 @@ type NetworkRow struct {
 	Cells []int         `json:"cells"`
 	Marks []NetworkMark `json:"marks"`
 	// Trend is Listed day by day over the last trendDays days, oldest first; a day without a full count is left out.
+	// The last count before those days comes first when there is one, so the oldest of them has something to be
+	// compared with.
 	Trend []NetworkDay `json:"trend"`
+	// Partial says Listed comes from a pass that could not read every block list: too low to compare with Trend.
+	Partial bool `json:"partial"`
+	// Inside are the prefixes of the other announced networks around it: their counts include its own.
+	Inside []string `json:"inside"`
 }
 
 // NetworkMark is a run of parts of an announced network, counted from 0: one a watched address or subnet lies in, or

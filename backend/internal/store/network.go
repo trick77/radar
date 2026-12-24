@@ -429,8 +429,10 @@ func (s *Store) PutNetNetworks(ctx context.Context, ns []NetNetwork) error {
 			if err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO net_network (prefix, asn, as_name, listed, own, drop_id, cells)
-				VALUES (?, ?, ?, ?, ?, ?, ?)`, n.Prefix, n.ASN, n.ASName, n.Listed, n.Own, n.DropID, cells); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO net_network (prefix, asn, as_name, listed, own, drop_id, cells,
+					partial)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, n.Prefix, n.ASN, n.ASName, n.Listed, n.Own, n.DropID, cells,
+				boolInt(n.Partial)); err != nil {
 				return err
 			}
 		}
@@ -440,8 +442,8 @@ func (s *Store) PutNetNetworks(ctx context.Context, ns []NetNetwork) error {
 
 // NetNetworks lists the announced networks by prefix (as text).
 func (s *Store) NetNetworks(ctx context.Context) ([]NetNetwork, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT prefix, asn, as_name, listed, own, drop_id, cells FROM net_network
-		ORDER BY prefix`)
+	rows, err := s.db.QueryContext(ctx, `SELECT prefix, asn, as_name, listed, own, drop_id, cells, partial
+		FROM net_network ORDER BY prefix`)
 	if err != nil {
 		return nil, err
 	}
@@ -452,7 +454,7 @@ func (s *Store) NetNetworks(ctx context.Context) ([]NetNetwork, error) {
 			n     NetNetwork
 			cells string
 		)
-		if err := rows.Scan(&n.Prefix, &n.ASN, &n.ASName, &n.Listed, &n.Own, &n.DropID, &cells); err != nil {
+		if err := rows.Scan(&n.Prefix, &n.ASN, &n.ASName, &n.Listed, &n.Own, &n.DropID, &cells, &n.Partial); err != nil {
 			return nil, err
 		}
 		if n.Cells, err = decodeList[int](cells); err != nil {

@@ -13,5 +13,8 @@ CREATE TABLE net_network_day (
 -- JSON array: the feed entries in each of the equal parts the prefix is cut into, first part first; [] = not counted.
 ALTER TABLE net_network ADD COLUMN cells TEXT NOT NULL DEFAULT '[]';
 
+-- 1 = listed, own and cells come from a pass that could not read every block list: too low to compare with a day.
+ALTER TABLE net_network ADD COLUMN partial INTEGER NOT NULL DEFAULT 0 CHECK (partial IN (0, 1));
+
 -- Feed entries of others in the /24 (IPv6: /48) around the address; NULL = not counted, or a subnet wider than that.
 ALTER TABLE net_entry_address ADD COLUMN near INTEGER;

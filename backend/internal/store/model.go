@@ -615,6 +615,9 @@ type NetNetwork struct {
 	// Cells counts the feed entries in each of the equal parts the prefix is cut into, first part first; nil before
 	// they were counted.
 	Cells []int
+	// Partial says the counts come from a pass that could not read every block list: they are too low to compare
+	// with the count of a day.
+	Partial bool
 }
 
 // NetNetworkDay is how many feed entries an announced network had inside it on a day.

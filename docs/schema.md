@@ -564,6 +564,11 @@ Go types:
 | `own` | INTEGER | no | `0` |  |
 | `drop_id` | TEXT | no | `''` |  |
 | `cells` | TEXT | no | `'[]'` |  |
+| `partial` | INTEGER | no | `0` |  |
+
+Checks:
+
+- `CHECK (partial IN (0, 1))`
 
 ## net_network_day
 
@@ -1017,6 +1022,7 @@ erDiagram
         INTEGER own
         TEXT drop_id
         TEXT cells
+        INTEGER partial
     }
     net_network_day {
         TEXT day PK
