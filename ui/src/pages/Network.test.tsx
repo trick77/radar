@@ -99,6 +99,8 @@ function network(over: Partial<NetworkRow> = {}): NetworkRow {
     cells: [],
     marks: [],
     trend: [],
+    partial: false,
+    inside: [],
     ...over,
   };
 }
@@ -429,6 +431,67 @@ test("fewer, nothing to compare with, IPv6 and an empty block", async () => {
   fireEvent.click(screen.getByRole("button", { name: "30 days ago" }));
   expect(fell).toHaveTextContent("counted for 10 days");
   expect(screen.getByText(/^Around you:/)).toHaveTextContent(/in 4 networks$/);
+});
+
+// A check without every block list counts too low: that is no fall.
+test("a count that is only a part is compared with nothing", async () => {
+  const week = [{ day: daysAgo(8), listed: 214 }];
+  getNetworkMock.mockResolvedValue({
+    entries: [entry()],
+    networks: [
+      network({ listed: 60, partial: true, trend: week }),
+      network({ prefix: "192.0.2.0/24", listed: 10, trend: week }),
+    ],
+  });
+  const { container } = render(<NetworkPage />);
+  const part = (await screen.findByText("60 listed", count)).closest(
+    ".net-block",
+  )!;
+  expect(part).toHaveTextContent("a block list could not be read");
+  expect(part).not.toHaveTextContent(/▼|in 7 days/);
+  // The line ends at the last full count: no dive at its end.
+  expect(part.querySelector(".spark-line")).toBeNull();
+  expect(screen.getByText("10 listed", count).closest("li")).toHaveTextContent(
+    "▼ 204 (−95 %) in 7 days",
+  );
+  expect(screen.getByText(/^Around you:/)).toHaveTextContent(
+    /70 listed in 2 networks$/,
+  );
+  expect(container.querySelector(".bad-t")).toBeNull();
+});
+
+// The count of a network has that of a network inside it in it.
+test("nested networks are summed once", async () => {
+  getNetworkMock.mockResolvedValue({
+    entries: [entry(), entry({ id: 2, value: "203.0.7.7" })],
+    networks: [
+      network({
+        prefix: "203.0.0.0/16",
+        entries: [2],
+        listed: 300,
+        trend: [{ day: daysAgo(8), listed: 295 }],
+      }),
+      network({
+        prefix: "203.0.112.0/22",
+        listed: 40,
+        inside: ["203.0.0.0/16"],
+        trend: [{ day: daysAgo(8), listed: 35 }],
+      }),
+      // The network around this one has no entry and is not shown: it counts
+      // itself.
+      network({
+        prefix: "198.51.100.0/24",
+        listed: 7,
+        inside: ["198.51.0.0/16"],
+      }),
+      network({ prefix: "198.51.0.0/16", entries: [], listed: 900 }),
+    ],
+  });
+  render(<NetworkPage />);
+  await screen.findByText("300 listed", count);
+  expect(screen.getByText(/^Around you:/)).toHaveTextContent(
+    "Around you: 307 listed in 3 networks, 5 more than a week ago",
+  );
 });
 
 test("an entry says what it has behind it", async () => {

@@ -79,6 +79,23 @@ test("a count of today replaces today's point, an older day falls out", () => {
   expect(container.querySelector(".spark-then")).toBeNull();
 });
 
+test("without a count for now the line ends at the last day counted", () => {
+  const { container } = render(
+    <Spark
+      trend={[...trend, { day: "2026-12-20", listed: 212 }]}
+      listed={null}
+      back={7}
+      now={now}
+    />,
+  );
+  const points = container
+    .querySelector(".spark-line")!
+    .getAttribute("points")!
+    .split(" ");
+  expect(points).toHaveLength(4);
+  expect(container).toHaveTextContent("100–212");
+});
+
 test("one count is no line", () => {
   const { container } = render(
     <Spark trend={[]} listed={6} back={7} now={now} />,

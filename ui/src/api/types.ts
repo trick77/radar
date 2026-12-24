@@ -328,8 +328,15 @@ export type NetworkRow = {
   cells: number[];
   marks: NetworkMark[];
   // trend is listed day by day over the last 30 days, oldest first; a day
-  // without a full count is left out.
+  // without a full count is left out. The last count before those days comes
+  // first when there is one.
   trend: NetworkDay[];
+  // partial says listed comes from a check that could not read every block
+  // list: too low to compare with the trend.
+  partial: boolean;
+  // inside are the prefixes of the other networks around it: their counts
+  // include its own.
+  inside: string[];
 };
 
 export type NetworkList = { entries: EntryRow[]; networks: NetworkRow[] };

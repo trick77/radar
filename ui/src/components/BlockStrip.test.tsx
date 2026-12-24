@@ -20,6 +20,8 @@ function network(over: Partial<NetworkRow> = {}): NetworkRow {
     cells: [0, 1, 8, 0],
     marks: [],
     trend: [],
+    partial: false,
+    inside: [],
     ...over,
   };
 }
