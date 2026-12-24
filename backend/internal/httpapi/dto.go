@@ -292,7 +292,6 @@ type Overview struct {
 	Version     string        `json:"version"`
 	Counts      Counts        `json:"counts"`
 	Products    []ProductRow  `json:"products"`
-	Trend       []TrendPoint  `json:"trend"`
 	Activity    []ActivityRow `json:"activity"`
 	Sources     []SourceRow   `json:"sources"`
 	// Exposure is each product's open and recently closed findings over time, by product id.
@@ -300,12 +299,16 @@ type Overview struct {
 	Network  NetworkCounts            `json:"network"`
 }
 
-// NetworkCounts is how many entries there are, how many addresses and subnets they lead to, each once, and how many
-// listings are open.
+// NetworkCounts is how the watched entries stand.
 type NetworkCounts struct {
 	Entries int `json:"entries"`
-	Watched int `json:"watched"`
-	Listed  int `json:"listed"`
+	// Unchecked is how many entries without an open listing can not be called clean: never matched against a feed,
+	// or a domain that leads nowhere.
+	Unchecked int `json:"unchecked"`
+	// LastChecked is the oldest last check of the entries that had one, nil when none had.
+	LastChecked *string `json:"lastChecked"`
+	// Listings are the open ones, muted ones included, newest first.
+	Listings []ListingRow `json:"listings"`
 }
 
 // FindingList is the findings route's answer.
@@ -1054,14 +1057,8 @@ func (r *reader) packages(p store.Product) (*productFacts, error) {
 	if err != nil || pf.pkgs != nil {
 		return pf, err
 	}
-	pkgs := make(map[string][]store.ComponentPackage, len(pf.comps))
-	for _, c := range pf.comps {
-		if pkgs[c.Name], err = r.st.Packages(r.ctx, c.ID); err != nil {
-			return nil, err
-		}
-	}
-	pf.pkgs = pkgs
-	return pf, nil
+	pf.pkgs, err = r.st.ProductPackages(r.ctx, p.ID)
+	return pf, err
 }
 
 // firstPackage is the first package of a product's component; ok is false when the product or the component is

@@ -52,9 +52,6 @@ func (a *api) buildOverview(r *http.Request) (Overview, error) {
 	if ov.Exposure, err = rd.exposure(all); err != nil {
 		return Overview{}, err
 	}
-	if ov.Trend, err = rd.trend(""); err != nil {
-		return Overview{}, err
-	}
 	acts, err := a.d.Store.RecentActivity(ctx, activityLimit)
 	if err != nil {
 		return Overview{}, err

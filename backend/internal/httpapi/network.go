@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/trick77/ship/kit/httpx"
 
@@ -524,14 +525,23 @@ func openOrNewest(ls []store.NetListing) store.NetListing {
 
 // networkCounts is the overview's network part.
 func (a *api) networkCounts(ctx context.Context) (NetworkCounts, error) {
-	entries, err := a.d.Store.NetEntries(ctx)
+	n, err := a.netReader(ctx)
 	if err != nil {
 		return NetworkCounts{}, err
 	}
-	watched, err := a.d.Store.NetWatched(ctx)
-	if err != nil {
-		return NetworkCounts{}, err
+	out := NetworkCounts{Entries: len(n.entries), Listings: []ListingRow{}}
+	out.Listings = append(out.Listings, n.open...)
+	var oldest *time.Time
+	for _, e := range n.entries {
+		if c := e.LastChecked; c != nil && (oldest == nil || c.Before(*oldest)) {
+			oldest = c
+		}
+		listed := slices.ContainsFunc(n.open, func(l ListingRow) bool { return slices.Contains(l.EntryIDs, e.ID) })
+		// A domain that leads nowhere has nothing that could be clean.
+		if !listed && (e.LastChecked == nil || e.Error != "" && len(e.Addresses) == 0) {
+			out.Unchecked++
+		}
 	}
-	open, err := a.d.Store.NetListings(ctx, store.NetListingQuery{})
-	return NetworkCounts{Entries: len(entries), Watched: len(watched), Listed: len(open)}, err
+	out.LastChecked = tsPtr(oldest)
+	return out, nil
 }

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -259,6 +260,10 @@ func componentView(t *testing.T, s *Store, productID string) ([]pkgView, []int64
 	if err != nil {
 		t.Fatal(err)
 	}
+	byName, err := s.ProductPackages(t.Context(), productID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var out []pkgView
 	var idList []int64
 	for _, c := range cs {
@@ -268,6 +273,9 @@ func componentView(t *testing.T, s *Store, productID string) ([]pkgView, []int64
 		ps, err := s.Packages(t.Context(), c.ID)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if !slices.Equal(byName[c.Name], ps) {
+			t.Errorf("packages of %s = %v by product, %v by component", c.Name, byName[c.Name], ps)
 		}
 		out = append(out, pkgView{c.Name, c.Role, ids(ps, func(p ComponentPackage) string { return p.Ecosystem + ":" + p.Name })})
 		idList = append(idList, c.ID)
