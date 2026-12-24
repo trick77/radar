@@ -49,6 +49,9 @@ type Deps struct {
 	// Kick asks the poller for an early pass after a running version was set by hand, a full one for a product's
 	// first version; nil when there is no poller (offline).
 	Kick func(full bool)
+	// TrustedProxies is the number of proxies in front, for the logged client address: with 0 X-Forwarded-For is
+	// ignored, a caller can write anything into it.
+	TrustedProxies int
 }
 
 // api holds the handlers' dependencies.
@@ -116,7 +119,7 @@ func New(d Deps) http.Handler {
 
 	// Sign-in, outside the gate: this is where an unauthenticated browser is sent. /login-cover.webp is registered
 	// here rather than left to the UI below, which would answer a signed-out browser's image request with a redirect.
-	login := NewLoginHandler(d.AdminToken, d.OIDC)
+	login := NewLoginHandler(d.AdminToken, d.OIDC, d.TrustedProxies)
 	for _, route := range []string{"GET /login", "POST /login", "POST /logout", "GET /auth/login", "GET /auth/callback",
 		"GET /login-cover.webp"} {
 		mux.Handle(route, login)
@@ -139,7 +142,8 @@ func New(d Deps) http.Handler {
 	// cross-origin browser mutation is refused everywhere, /login and /logout included. An agent sends neither
 	// Sec-Fetch-Site nor Origin and passes. MaxBody bounds body reads at the largest body a route takes.
 	return httpx.Chain(mux,
-		httpx.AccessLog(d.Log, httpx.AccessLogOptions{RoutineLevel: slog.LevelInfo}),
+		httpx.AccessLog(d.Log, httpx.AccessLogOptions{RoutineLevel: slog.LevelInfo,
+			ClientIP: func(r *http.Request) string { return httpx.ClientIP(r, d.TrustedProxies) }}),
 		httpx.SecurityHeaders(httpx.DefaultCSP),
 		httpx.Recover(d.Log),
 		httpx.CrossOrigin,

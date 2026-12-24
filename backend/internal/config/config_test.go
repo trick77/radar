@@ -47,6 +47,7 @@ func TestLoad_fromEnv(t *testing.T) {
 		"BACKEND_MCP_TOKEN":       mcpToken,
 		"BACKEND_HOOK_URL":        "https://flow.example.org/hooks/radar?x=1",
 		"BACKEND_HOOK_TOKEN":      "hook-token",
+		"BACKEND_TRUSTED_PROXIES": "1",
 	}))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -58,7 +59,8 @@ func TestLoad_fromEnv(t *testing.T) {
 		PublicURL:  "https://radar.example.org", MuteSecret: "s3cret",
 		RegistryAuth: registry.Creds{"ghcr.io": {User: "bot", Token: "ghp_secret"},
 			"docker.io": {User: "me", Token: "dckr_pat"}},
-		MCPToken: mcpToken, HookURL: "https://flow.example.org/hooks/radar?x=1", HookToken: "hook-token"}
+		MCPToken: mcpToken, HookURL: "https://flow.example.org/hooks/radar?x=1", HookToken: "hook-token",
+		TrustedProxies: 1}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Errorf("Load = %+v, want %+v", cfg, want)
 	}
@@ -77,6 +79,8 @@ func TestLoad_faults(t *testing.T) {
 			[]string{"BACKEND_POLL_FAST", "BACKEND_POLL_SLOW", "BACKEND_OFFLINE"}, ""},
 		{"drop age below minimum", map[string]string{"BACKEND_HOST_DROP_AFTER": "23h"},
 			[]string{"BACKEND_HOST_DROP_AFTER"}, ""},
+		{"negative trusted proxies", map[string]string{"BACKEND_TRUSTED_PROXIES": "-1"},
+			[]string{"BACKEND_TRUSTED_PROXIES"}, ""},
 		{"public URL with a path", map[string]string{"BACKEND_PUBLIC_URL": "https://radar.example.org/radar"},
 			[]string{"BACKEND_PUBLIC_URL"}, ""},
 		{"public URL with credentials", map[string]string{"BACKEND_PUBLIC_URL": "https://u:p@radar.example.org"},

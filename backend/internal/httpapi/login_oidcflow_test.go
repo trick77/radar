@@ -127,7 +127,7 @@ func signInServer(t *testing.T, p *stubProvider) *httptest.Server {
 	if err != nil {
 		t.Fatalf("NewOIDC: %v", err)
 	}
-	srv := httptest.NewTLSServer(httpapi.NewLoginHandler("admin-token", provided(svc)))
+	srv := httptest.NewTLSServer(httpapi.NewLoginHandler("admin-token", provided(svc), 0))
 	t.Cleanup(srv.Close)
 	return srv
 }
@@ -270,7 +270,7 @@ func getBody(t *testing.T, client *http.Client, u string) (int, string) {
 func TestSignInAppearsOnceTheProviderIsStored(t *testing.T) {
 	p := newStubProvider(t, "radar")
 	ptr := new(atomic.Pointer[kitauth.OIDC])
-	srv := httptest.NewTLSServer(httpapi.NewLoginHandler("admin-token", ptr))
+	srv := httptest.NewTLSServer(httpapi.NewLoginHandler("admin-token", ptr, 0))
 	t.Cleanup(srv.Close)
 	client := jarClient(t, srv)
 

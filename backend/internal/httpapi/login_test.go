@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"bytes"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -125,6 +127,29 @@ func TestLogin_wrongTokenIsNotEchoed(t *testing.T) {
 	}
 }
 
+// The access log and the login line name the same client: the peer without a trusted proxy, whatever the caller wrote
+// into X-Forwarded-For, else the address the proxy appended.
+func TestLogin_logsTheClientAddress(t *testing.T) {
+	prev := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	const forged, client, peer = "198.51.100.9", "203.0.113.7", "192.0.2.1"
+	for proxies, want := range []string{peer, client} {
+		var buf bytes.Buffer
+		log := slog.New(slog.NewTextHandler(&buf, nil))
+		slog.SetDefault(log) // the login handler logs there
+		h := New(Deps{Log: log, AdminToken: adminToken, Dist: built, TrustedProxies: proxies})
+		req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("token=wrong"))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("X-Forwarded-For", forged+", "+client)
+		req.RemoteAddr = peer + ":1234"
+		h.ServeHTTP(httptest.NewRecorder(), req)
+
+		if got := strings.Count(buf.String(), "ip="+want+" ") + strings.Count(buf.String(), "ip="+want+"\n"); got != 2 {
+			t.Errorf("%d proxies: %d lines with ip=%s, want the login and the access line:\n%s", proxies, got, want, buf.String())
+		}
+	}
+}
+
 // The CSP blocks inline scripts: the page must work without one.
 func TestLogin_pageWorksUnderTheCSP(t *testing.T) {
 	fx := newFixture(t)
@@ -177,7 +202,7 @@ func TestLogin_returnPath(t *testing.T) {
 // The longest admin token config.Load accepts still signs in when every byte url-encodes to %XX.
 func TestLogin_longestTokenFullyEncoded(t *testing.T) {
 	token := strings.Repeat("/", config.MaxAdminTokenBytes)
-	if rec := form(NewLoginHandler(token, nil), "/login", url.Values{"token": {token}}); rec.Code != http.StatusSeeOther {
+	if rec := form(NewLoginHandler(token, nil, 0), "/login", url.Values{"token": {token}}); rec.Code != http.StatusSeeOther {
 		t.Fatalf("status = %d, want 303", rec.Code)
 	}
 }
