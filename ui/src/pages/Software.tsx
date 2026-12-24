@@ -443,7 +443,7 @@ function Lane({
   const why = n ? triggerWords[n.triggers[0]] : undefined;
   const note = scanNotes(p.scan)[0];
   return (
-    <section className="lane" aria-label={p.name}>
+    <section className={`lane lane-${level}`} aria-label={p.name}>
       <div className="min-w-0">
         <div className="prod">
           <ProductIcon product={p} />
