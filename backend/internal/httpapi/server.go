@@ -99,7 +99,6 @@ func New(d Deps) http.Handler {
 	apiMux.HandleFunc("GET /api/v1/network", a.network)
 	apiMux.HandleFunc("POST /api/v1/network/entries", a.postEntry)
 	apiMux.HandleFunc("DELETE /api/v1/network/entries/{id}", a.deleteEntry)
-	apiMux.HandleFunc("GET /api/v1/network/addresses/{subject}", a.address)
 	// GET only reads the mute state: chat apps prefetch a link with GET, the mutation is POST.
 	apiMux.HandleFunc("GET /api/v1/mute/{token}", a.getMute)
 	apiMux.HandleFunc("POST /api/v1/mute/{token}", a.postMute)

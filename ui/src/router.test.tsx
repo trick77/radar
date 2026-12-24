@@ -1,7 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 
 import {
-  addressUrl,
   Link,
   navigate,
   parseRoute,
@@ -31,26 +30,11 @@ test("parses every route", () => {
   expect(parseRoute("/h/web%201")).toEqual({ name: "host", id: "web 1" });
   expect(parseRoute("/software/")).toEqual({ name: "software" });
   expect(parseRoute("/network")).toEqual({ name: "network" });
-  // As a push links it: the colons of IPv6 not encoded.
-  expect(parseRoute("/a/2001:db8:40::-56")).toEqual({
-    name: "address",
-    subject: "2001:db8:40::/56",
-  });
+  // An older push links an address of its own.
+  expect(parseRoute("/a/2001:db8:40::-56")).toEqual({ name: "network" });
   for (const bad of ["/h/a/b", "/h/", "/a/", "/p/%E0%A4%A", "/nope"]) {
     expect(parseRoute(bad)).toEqual({ name: "notfound" });
   }
-});
-
-test.each([
-  "198.51.100.80",
-  "203.0.113.128/25",
-  "2001:db8::1",
-  "2001:db8::/32",
-])("the page of %s round trips without a slash", (subject) => {
-  const url = addressUrl(subject);
-  expect(url).toMatch(/^\/a\/[^/]+$/);
-  expect(url).not.toMatch(/%2f/i);
-  expect(parseRoute(url)).toEqual({ name: "address", subject });
 });
 
 function Where() {

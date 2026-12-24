@@ -18,7 +18,6 @@ export type Route =
   | { name: "host"; id: string }
   | { name: "software" }
   | { name: "network" }
-  | { name: "address"; subject: string }
   | { name: "notfound" };
 
 const navEvent = "radar:navigate";
@@ -29,17 +28,6 @@ function decode(s: string): string | null {
   } catch {
     return null;
   }
-}
-
-// subjectPath writes an address or prefix for a path: a "-" stands for the "/"
-// of a prefix, since proxies do not reliably pass an encoded slash on.
-export function subjectPath(subject: string): string {
-  return subject.replace("/", "-");
-}
-
-// subjectFromPath undoes subjectPath.
-export function subjectFromPath(s: string): string {
-  return s.replace("-", "/");
 }
 
 // parseRoute maps a path and query to a route.
@@ -63,7 +51,8 @@ export function parseRoute(pathname: string, search = ""): Route {
     case "h":
       return { name: "host", id: value };
     case "a":
-      return { name: "address", subject: subjectFromPath(value) };
+      // What pushes sent up to 0.2.19 link an address to.
+      return { name: "network" };
     default:
       return { name: "mute", token: value };
   }
@@ -72,11 +61,6 @@ export function parseRoute(pathname: string, search = ""): Route {
 // hostUrl is a host's page.
 export function hostUrl(name: string): string {
   return `/h/${encodeURIComponent(name)}`;
-}
-
-// addressUrl is the page of an address or prefix.
-export function addressUrl(subject: string): string {
-  return `/a/${encodeURIComponent(subjectPath(subject))}`;
 }
 
 // navigate moves to an in-app URL; replace swaps the current history entry.

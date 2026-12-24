@@ -12,7 +12,6 @@ vi.mock("./api/client", () => ({
   getVuln: vi.fn(() => new Promise(() => {})),
   getMute: vi.fn(() => new Promise(() => {})),
   getNetwork: vi.fn(() => new Promise(() => {})),
-  getAddress: vi.fn(() => new Promise(() => {})),
   me: vi.fn(() => Promise.resolve({ name: "admin token" })),
   subscribe: vi.fn(() => () => {}),
 }));
@@ -41,7 +40,6 @@ test("renders the header and routes to each page", async () => {
   const pages: [string, string][] = [
     ["/software", "One upgrade to do now"],
     ["/network", "Network"],
-    ["/a/203.0.113.128-25", "203.0.113.128/25"],
     ["/p/php", "php"],
     ["/v/CVE-2026-1", "CVE-2026-1"],
     ["/m/tok", "Mute a finding"],

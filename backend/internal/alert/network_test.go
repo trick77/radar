@@ -98,7 +98,7 @@ func TestNetwork_newListingPushesOncePerAddress(t *testing.T) {
 		t.Errorf("push = %+v", m)
 	}
 	want := "Listed on: blocklist.de, IPsum (on 3 lists)\n" +
-		"Details: https://radar.example.org/a/198.51.100.80\n" +
+		"Details: https://radar.example.org/network\n" +
 		"Mute: https://radar.example.org/m/" + ListingToken([]byte("k"), l.ID)
 	if m.Body != want {
 		t.Errorf("body = %q, want %q", m.Body, want)

@@ -3,7 +3,6 @@ import { getOverview } from "./api/client";
 import { Header } from "./components/Header";
 import type { Overview } from "./api/types";
 import { useApi, useMe, type ApiState } from "./data";
-import { AddressPage } from "./pages/Address";
 import { FindingsPage } from "./pages/Findings";
 import { HostPage } from "./pages/Host";
 import { HostsPage } from "./pages/Hosts";
@@ -66,8 +65,6 @@ function Page({
       return <SoftwarePage state={overview} />;
     case "network":
       return <NetworkPage />;
-    case "address":
-      return <AddressPage key={route.subject} subject={route.subject} />;
     case "product":
       return <ProductPage key={route.id} id={route.id} />;
     case "vuln":

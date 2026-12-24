@@ -267,66 +267,6 @@ func TestNetworkList_nestedNetworks(t *testing.T) {
 	})
 }
 
-func TestNetworkAddress(t *testing.T) {
-	fx := newFixture(t)
-	subnet := fx.addEntry(t, "203.0.113.0/24", "Office")
-	addr := fx.addEntry(t, "203.0.113.1", "")
-	must(t, fx.st.PutNetNetworks(ctx, []store.NetNetwork{{Prefix: "203.0.112.0/22", ASN: 64500, Listed: 3}}))
-	old := fx.listed(t, "203.0.113.1", now.Add(-3*time.Hour), ipfeed.CINS)
-	must(t, fx.st.ResolveNetListing(ctx, old.ID, now.Add(-2*time.Hour)))
-	for i, a := range []store.Activity{
-		{Kind: "listing-new", Text: "203.0.113.1 listed on cins"},
-		{Kind: "listing-new", Text: "203.0.113.10 listed on cins"},
-		{Kind: "muted", Text: "203.0.113.1 muted"},
-		{Kind: "listing-resolved", Text: "203.0.113.1 no longer listed"},
-	} {
-		a.At = now.Add(time.Duration(i) * time.Minute)
-		must(t, fx.st.AddActivity(ctx, a))
-	}
-
-	var d AddressDetail
-	fx.getJSON(t, "/api/v1/network/addresses/203.0.113.1", &d)
-	wantEqual(t, "names", d.Names, []string{"Office"})
-	if d.Subject != "203.0.113.1" || len(d.Entries) != 2 || d.Entries[0].ID != addr.ID ||
-		d.Entries[1].ID != subnet.ID {
-		t.Errorf("detail = %+v", d)
-	}
-	if d.Listing == nil || d.Listing.ID != old.ID || d.Listing.ResolvedAt == nil {
-		t.Errorf("listing = %+v, want the resolved one", d.Listing)
-	}
-	if d.Network == nil || d.Network.Listed != 3 || !reflect.DeepEqual(d.Network.Entries, []int64{subnet.ID, addr.ID}) {
-		t.Errorf("network = %+v", d.Network)
-	}
-	if len(d.History) != 2 || d.History[0].Kind != "listing-resolved" || d.History[1].Kind != "listing-new" {
-		t.Errorf("history = %+v", d.History)
-	}
-
-	open := fx.listed(t, "203.0.113.1", now, ipfeed.CINS)
-	fx.getJSON(t, "/api/v1/network/addresses/203.0.113.1", &d)
-	if d.Listing == nil || d.Listing.ID != open.ID {
-		t.Errorf("listing = %+v, want the open one", d.Listing)
-	}
-
-	// A segment inside the watched subnet, host bits and all.
-	seg := AddressDetail{}
-	fx.getJSON(t, "/api/v1/network/addresses/203.0.113.129-25", &seg)
-	if seg.Subject != "203.0.113.128/25" || len(seg.Entries) != 1 || seg.Listing != nil || seg.History == nil {
-		t.Errorf("segment = %+v", seg)
-	}
-
-	// Not watched, but once listed.
-	fx.listed(t, "2001:db8::/48", now, ipfeed.CINS)
-	gone := AddressDetail{}
-	fx.getJSON(t, "/api/v1/network/addresses/2001:db8::-48", &gone)
-	if gone.Listing == nil || gone.Network != nil || gone.Names == nil || gone.Entries == nil {
-		t.Errorf("unwatched = %+v", gone)
-	}
-
-	for _, s := range []string{"192.0.2.1", "203.0.0.0-16", "nonsense"} {
-		wantError(t, fx.do(http.MethodGet, "/api/v1/network/addresses/"+s, nil), http.StatusNotFound, "not found")
-	}
-}
-
 func TestNetworkFindings(t *testing.T) {
 	fx := newFixture(t)
 	fx.addEntry(t, "203.0.113.0/24", "Office")
@@ -569,7 +509,6 @@ func TestNetwork_storeFailureIs500(t *testing.T) {
 		{http.MethodGet, "/api/v1/network"},
 		{http.MethodPost, "/api/v1/network/entries"},
 		{http.MethodDelete, "/api/v1/network/entries/1"},
-		{http.MethodGet, "/api/v1/network/addresses/203.0.113.10"},
 		{http.MethodGet, "/api/v1/findings?type=listing"},
 		{http.MethodGet, "/api/v1/mute/" + token},
 	} {

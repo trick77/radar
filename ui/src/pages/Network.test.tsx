@@ -85,7 +85,7 @@ afterEach(() => {
 
 const rowOf = (text: string) => screen.getByText(text).closest("li")!;
 
-test("an entry a line, with who announces its networks, the unchecked first", async () => {
+test("an entry a row, with the blocks around it, the unchecked first", async () => {
   getNetworkMock.mockResolvedValue({
     entries: [
       entry({ id: 3, value: "192.0.2.9", lastChecked: null, label: "backup" }),
@@ -123,36 +123,48 @@ test("an entry a line, with who announces its networks, the unchecked first", as
     rowOf("example.net"),
   ]);
 
-  expect(rowOf("198.51.100.7")).toHaveTextContent("Example Broadband, AS64510");
-  expect(screen.getByRole("link", { name: "198.51.100.7" })).toHaveAttribute(
-    "href",
-    "/a/198.51.100.7",
+  expect(rowOf("198.51.100.7")).toHaveTextContent(
+    /198\.51\.100\.0\/22\s*Example Broadband, AS64510\s*None listed/,
   );
 
   // The domain leads into both networks.
   const domain = rowOf("example.net");
-  expect(domain).toHaveTextContent(
-    "Example Broadband, AS64510, Example Six, AS64510",
-  );
-  expect(
-    within(domain).getByRole("link", { name: "198.51.100.80" }),
-  ).toHaveAttribute("href", "/a/198.51.100.80");
+  for (const text of [
+    "198.51.100.0/22",
+    "2001:db8::/32",
+    "Example Six, AS64510",
+    "198.51.100.80",
+    "2001:db8::1",
+    "on Spamhaus DROP (SBL9)",
+  ])
+    expect(within(domain).getByText(text)).toBeInTheDocument();
   expect(domain).toHaveTextContent("no such host");
   expect(domain).not.toHaveTextContent("198.51.100.81");
 
   expect(rowOf("192.0.2.9")).toHaveTextContent("backup");
   expect(rowOf("192.0.2.9")).toHaveTextContent("Not checked yet");
+  expect(rowOf("192.0.2.9")).toHaveTextContent("No announced network known");
 });
 
 // Other people's addresses in the provider's network are no finding of ours.
 test("listed neighbours and a DROP entry leave an address clean", async () => {
   getNetworkMock.mockResolvedValue({
-    entries: [entry()],
-    networks: [network({ listed: 31, own: 0, drop: "SBL123" })],
+    entries: [
+      entry({
+        addresses: [
+          { address: "198.51.100.7", since: hoursAgo(48), drop: "SBL123" },
+        ],
+      }),
+    ],
+    networks: [network({ listed: 31, own: 2, drop: "SBL123" })],
   });
   const { container } = render(<NetworkPage />);
   expect(await screen.findByText(/^Clean/)).toBeInTheDocument();
-  expect(screen.queryByText(/31|DROP|Act now/)).toBeNull();
+  expect(screen.getByText("31 listed")).toBeInTheDocument();
+  expect(screen.getByText("in this block, 2 yours")).toBeInTheDocument();
+  // Once, although network and address are both on it.
+  expect(screen.getByText("on Spamhaus DROP (SBL123)")).toBeInTheDocument();
+  expect(screen.queryByText("Act now")).toBeNull();
   expect(container.querySelector(".do, .pill, .bad-t")).toBeNull();
 });
 
@@ -203,9 +215,7 @@ test("a listed entry comes first and says where it is listed", async () => {
     ),
   ).toHaveClass("bad-t");
   const [subnet, own, clean, quiet] = screen.getAllByRole("listitem");
-  expect(
-    within(subnet).getByRole("link", { name: "203.0.113.0/24" }),
-  ).toHaveAttribute("href", "/a/203.0.113.0-24");
+  expect(subnet).toHaveTextContent("203.0.113.0/24");
   expect(within(subnet).getAllByText("Act now")[0]).toHaveClass("do-now");
   expect(subnet).toHaveTextContent("203.0.113.24 on 1 feed: blocklist.de");
   expect(subnet).toHaveTextContent("203.0.113.207 on 1 feed: blocklist.de");
@@ -215,6 +225,12 @@ test("a listed entry comes first and says where it is listed", async () => {
   expect(own).toHaveTextContent("on 1 feed: blocklist.de");
   expect(clean).toHaveTextContent("198.51.100.7");
   expect(within(quiet).getByText("Act now")).not.toHaveClass("do-now");
+  expect(
+    within(own).getByRole("link", { name: "Mute 203.0.113.24" }),
+  ).toHaveAttribute("href", "/m/tok");
+  expect(
+    within(quiet).getByRole("link", { name: "Unmute 203.0.113.207" }),
+  ).toHaveAttribute("href", "/m/tok");
 });
 
 test("adds an entry and reloads; the hub's refusal is shown", async () => {
@@ -254,9 +270,7 @@ test("adds an entry and reloads; the hub's refusal is shown", async () => {
   });
   fireEvent.click(add);
   expect(addEntryMock).toHaveBeenLastCalledWith("198.51.100.7", "home");
-  expect(
-    await screen.findByRole("link", { name: "198.51.100.7" }),
-  ).toBeInTheDocument();
+  expect(await screen.findByText("198.51.100.7")).toBeInTheDocument();
   expect(value).toHaveValue("");
   expect(screen.queryByRole("alert")).toBeNull();
 });

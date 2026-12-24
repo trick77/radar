@@ -14,11 +14,11 @@ import type {
 import { Empty } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
 import { actions, LevelBadge } from "../components/LevelBadge";
-import { feedsText, ListingBadge } from "../components/ListingRow";
+import { feedsText, ListingBadge } from "../components/Listing";
 import { NetVerdict } from "../components/NetVerdict";
 import { age, useNow } from "../components/RelTime";
 import type { ApiState } from "../data";
-import { addressUrl, Link, usePageTitle } from "../router";
+import { Link, usePageTitle } from "../router";
 import {
   beingChecked,
   clip,
@@ -160,7 +160,7 @@ function Net({ counts: c }: { counts: NetworkCounts }) {
     <>
       <NetVerdict counts={c} />
       {loud.slice(0, maxListed).map((l) => (
-        <Link key={l.id} to={addressUrl(l.subject)} className="ver underline">
+        <Link key={l.id} to="/network" className="ver underline">
           {l.subject}
         </Link>
       ))}
@@ -343,7 +343,7 @@ function ListingAction({ l }: { l: ListingRow }) {
     <ActionRow
       badge={<ListingBadge listing={l} />}
       who={
-        <Link to={addressUrl(l.subject)} className="ver">
+        <Link to="/network" className="ver">
           {l.subject}
         </Link>
       }

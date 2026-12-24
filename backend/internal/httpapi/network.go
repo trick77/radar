@@ -22,8 +22,6 @@ import (
 const (
 	// entryBodyLimit bounds the body that adds an entry.
 	entryBodyLimit = 4 << 10
-	// historyScan is how many of the newest activity entries an address's history is picked from.
-	historyScan = 5000
 	// maxDomain is the longest domain, maxDomainLabel its longest label, in characters.
 	maxDomain      = 253
 	maxDomainLabel = 63
@@ -461,66 +459,6 @@ func (a *api) resolveUnwatched(ctx context.Context) error {
 		}
 	}
 	return nil
-}
-
-// address answers GET /api/v1/network/addresses/{subject}. A CIDR's "/" is written "-": an encoded slash does not
-// survive every reverse proxy.
-func (a *api) address(w http.ResponseWriter, r *http.Request) {
-	pfx, ok := parseSubject(strings.Replace(r.PathValue("subject"), "-", "/", 1))
-	if !ok {
-		notFound(w)
-		return
-	}
-	ctx, subject := r.Context(), subjectText(pfx)
-	n, err := a.netReader(ctx)
-	if err != nil {
-		failed(w, r, err)
-		return
-	}
-	ls, err := a.d.Store.NetListings(ctx, store.NetListingQuery{Subject: subject, IncludeResolved: true})
-	if err != nil {
-		failed(w, r, err)
-		return
-	}
-	d := AddressDetail{Subject: subject, Entries: []EntryRow{}}
-	names, ids := n.leading(subject)
-	if len(ids) == 0 && len(ls) == 0 {
-		notFound(w)
-		return
-	}
-	d.Names = names
-	for _, id := range ids {
-		for _, e := range n.entries {
-			if e.ID == id {
-				d.Entries = append(d.Entries, n.entryRow(e))
-			}
-		}
-	}
-	if len(ls) > 0 {
-		row := n.listingRow(openOrNewest(ls))
-		d.Listing = &row
-	}
-	if nn := n.network(subject); nn != nil {
-		row := n.networkRow(*nn)
-		d.Network = &row
-	}
-	acts, err := a.d.Store.RecentActivity(ctx, historyScan)
-	if err != nil {
-		failed(w, r, err)
-		return
-	}
-	d.History = activityRows(slices.DeleteFunc(acts, func(act store.Activity) bool {
-		return !strings.HasPrefix(act.Kind, "listing-") || !strings.HasPrefix(act.Text, subject+" ")
-	}))
-	httpx.WriteJSON(w, http.StatusOK, d)
-}
-
-// openOrNewest is the open one of a subject's listings, else the first; ls is newest first and not empty.
-func openOrNewest(ls []store.NetListing) store.NetListing {
-	if i := slices.IndexFunc(ls, func(l store.NetListing) bool { return l.ResolvedAt == nil }); i >= 0 {
-		return ls[i]
-	}
-	return ls[0]
 }
 
 // networkCounts is the overview's network part.

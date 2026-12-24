@@ -1401,29 +1401,6 @@ body {
   .flabel:first-child {
     margin-left: 0;
   }
-  /* A listing on a line of its own: badge, address, feeds, open for. */
-  .listing {
-    display: grid;
-    grid-template-columns: 150px minmax(0, 1fr) minmax(0, 1.4fr) max-content;
-    gap: 4px 18px;
-    align-items: baseline;
-    font-size: 14px;
-    overflow-wrap: anywhere;
-  }
-  .listing.quiet {
-    color: var(--color-muted);
-  }
-  .listing-age {
-    white-space: nowrap;
-  }
-  /* Listings on a panel, a line per row. */
-  .listings > li {
-    padding: 10px 18px;
-    border-bottom: 1px solid var(--color-raised);
-  }
-  .listings > li:last-child {
-    border-bottom: 0;
-  }
   .addform {
     display: flex;
     flex-wrap: wrap;
@@ -1463,11 +1440,10 @@ body {
   }
   .nets > li {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.2fr) 64px;
-    gap: 6px 24px;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) 64px;
+    gap: 10px 24px;
     align-items: baseline;
-    min-height: 50px;
-    padding: 12px 18px;
+    padding: 14px 18px;
     border-bottom: 1px solid var(--color-raised);
     font-size: 14px;
     overflow-wrap: anywhere;
@@ -1480,8 +1456,15 @@ body {
     font-size: 16px;
     white-space: normal;
   }
-  .net-around {
-    color: var(--color-muted);
+  /* The announced network and, beside it, how much of it is listed. */
+  .net-block {
+    display: grid;
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+    gap: 2px 24px;
+    align-items: baseline;
+  }
+  .net-block + .net-block {
+    margin-top: 10px;
   }
   .net-remove {
     text-align: right;
@@ -1636,19 +1619,6 @@ body {
     color: var(--color-muted);
     text-align: right;
     white-space: nowrap;
-  }
-  /* A name and its value, a line each. */
-  .kv > li {
-    grid-template-columns: 170px minmax(0, 1fr);
-    align-items: baseline;
-  }
-  .kv > li > :first-child {
-    color: var(--color-muted);
-    font-size: 13px;
-  }
-  /* What happened to an address: when, what, the words. */
-  .hist > li {
-    grid-template-columns: 150px 126px minmax(0, 1fr);
   }
 
   .mute {
@@ -1814,7 +1784,6 @@ body {
 }
 
 @media (max-width: 720px) {
-  .listing,
   .area {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1838,23 +1807,15 @@ body {
   .actions > li > .act-age {
     grid-column: 2;
   }
-  .net-label,
-  .net-around {
+  .net-blocks {
+    grid-row: 2;
     grid-column: 1 / -1;
   }
-  .net-label:empty,
-  .net-around:empty {
-    display: none;
+  .net-block {
+    grid-template-columns: minmax(0, 1fr) max-content;
   }
-  .net-remove {
-    grid-column: 2;
-    order: -1;
-  }
-  .nets .hit {
-    order: -3;
-  }
-  .net-value {
-    order: -2;
+  .net-block > :last-child {
+    text-align: right;
   }
   .net-head .addform {
     width: 100%;
@@ -1862,10 +1823,6 @@ body {
   .net-head .btn {
     flex: 1;
     justify-content: center;
-  }
-  .kv > li {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0;
   }
   .flabel {
     flex-basis: 100%;

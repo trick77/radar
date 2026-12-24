@@ -5,7 +5,6 @@ import {
   ApiError,
   deleteEntry,
   findingsQuery,
-  getAddress,
   getFindings,
   getMute,
   getNetwork,
@@ -13,8 +12,6 @@ import {
   getProduct,
   postMute,
   setRunning,
-  subjectFromPath,
-  subjectPath,
   subscribe,
 } from "./client";
 
@@ -88,22 +85,14 @@ test("posts a running version as JSON", async () => {
   );
 });
 
-test("reads the network and an address, a prefix without its slash", async () => {
+test("reads the network and its listings", async () => {
   expect(findingsQuery({ type: "listing", q: "cins" })).toBe(
     "?type=listing&q=cins",
   );
-  expect(subjectPath("203.0.113.128/25")).toBe("203.0.113.128-25");
-  expect(subjectFromPath("203.0.113.128-25")).toBe("203.0.113.128/25");
 
   const { calls } = stubFetch(200, "{}");
   await getNetwork();
-  await getAddress("203.0.113.128/25");
-  await getAddress("2001:db8::1");
-  expect(calls.map((c) => c.url)).toEqual([
-    "/api/v1/network",
-    "/api/v1/network/addresses/203.0.113.128-25",
-    "/api/v1/network/addresses/2001%3Adb8%3A%3A1",
-  ]);
+  expect(calls.map((c) => c.url)).toEqual(["/api/v1/network"]);
 });
 
 test("adds an entry as JSON; a refused one says why", async () => {

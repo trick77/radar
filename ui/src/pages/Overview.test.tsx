@@ -97,7 +97,7 @@ test("lists a row per product and listing, now before soon, newest first", () =>
   expect(rows[0]).toHaveTextContent("On 2 feeds: blocklist.de, CINS Army");
   expect(
     within(rows[0]).getByRole("link", { name: "198.51.100.80" }),
-  ).toHaveAttribute("href", "/a/198.51.100.80");
+  ).toHaveAttribute("href", "/network");
 
   expect(rows[1]).toHaveTextContent("Patch now");
   expect(rows[1]).toHaveTextContent("Upgrade to 8.3.37");
