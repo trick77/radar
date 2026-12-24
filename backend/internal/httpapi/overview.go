@@ -65,5 +65,6 @@ func (a *api) buildOverview(r *http.Request) (Overview, error) {
 		return Overview{}, err
 	}
 	ov.Sources = sourceRows(states)
-	return ov, nil
+	ov.Network, err = a.networkCounts(ctx)
+	return ov, err
 }

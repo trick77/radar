@@ -297,11 +297,114 @@ type Overview struct {
 	Sources     []SourceRow   `json:"sources"`
 	// Exposure is each product's open and recently closed findings over time, by product id.
 	Exposure map[string][]ExposureRow `json:"exposure"`
+	Network  NetworkCounts            `json:"network"`
+}
+
+// NetworkCounts is how many entries there are, how many addresses and subnets they lead to, each once, and how many
+// listings are open.
+type NetworkCounts struct {
+	Entries int `json:"entries"`
+	Watched int `json:"watched"`
+	Listed  int `json:"listed"`
 }
 
 // FindingList is the findings route's answer.
 type FindingList struct {
 	Findings []FindingRow `json:"findings"`
+	Listings []ListingRow `json:"listings"`
+}
+
+// ListingFeed is a feed that lists a subject, or did until GoneAt.
+type ListingFeed struct {
+	Feed      string  `json:"feed"`
+	Detail    string  `json:"detail"`
+	FirstSeen string  `json:"firstSeen"`
+	LastSeen  string  `json:"lastSeen"`
+	GoneAt    *string `json:"goneAt"`
+}
+
+// ListingNetwork is the announced network around a listing's subject.
+type ListingNetwork struct {
+	Prefix string `json:"prefix"`
+	ASN    int64  `json:"asn"`
+	ASName string `json:"asName"`
+}
+
+// ListingRow is one stay of a watched address or segment on the threat feeds.
+type ListingRow struct {
+	ID      int64  `json:"id"`
+	Subject string `json:"subject"`
+	// Names and EntryIDs are those of the entries leading to the subject.
+	Names      []string      `json:"names"`
+	EntryIDs   []int64       `json:"entryIds"`
+	Feeds      []ListingFeed `json:"feeds"`
+	FirstSeen  string        `json:"firstSeen"`
+	LastSeen   string        `json:"lastSeen"`
+	ResolvedAt *string       `json:"resolvedAt"`
+	Muted      bool          `json:"muted"`
+	// MuteToken is "" when mute links are off.
+	MuteToken string `json:"muteToken"`
+	// Network is nil when not known.
+	Network *ListingNetwork `json:"network"`
+}
+
+// EntryAddress is an address (or subnet) an entry leads to; Drop is the Spamhaus DROP number over it, "" for none.
+type EntryAddress struct {
+	Address string `json:"address"`
+	Since   string `json:"since"`
+	Drop    string `json:"drop"`
+}
+
+// EarlierAddress is an address an entry no longer leads to.
+type EarlierAddress struct {
+	Address string `json:"address"`
+	From    string `json:"from"`
+	Until   string `json:"until"`
+}
+
+// EntryRow is an entry of the hand-kept list of what to watch.
+type EntryRow struct {
+	ID        int64            `json:"id"`
+	Kind      string           `json:"kind"`
+	Value     string           `json:"value"`
+	Label     string           `json:"label"`
+	Addresses []EntryAddress   `json:"addresses"`
+	Earlier   []EarlierAddress `json:"earlier"`
+	// Error is why the last lookup of a domain failed, "" when it worked.
+	Error       string  `json:"error"`
+	LastChecked *string `json:"lastChecked"`
+	// Listings are the open ones.
+	Listings []ListingRow `json:"listings"`
+}
+
+// NetworkRow is an announced network around watched addresses. Display only: what else is listed in it is not ours.
+type NetworkRow struct {
+	Prefix string `json:"prefix"`
+	ASN    int64  `json:"asn"`
+	ASName string `json:"asName"`
+	// Listed counts the feed entries inside it, Own those of them that are ours.
+	Listed int    `json:"listed"`
+	Own    int    `json:"own"`
+	Drop   string `json:"drop"`
+	// Entries are the ids of the entries with a current address inside it.
+	Entries []int64 `json:"entries"`
+}
+
+// NetworkList is the network route's answer.
+type NetworkList struct {
+	Entries  []EntryRow   `json:"entries"`
+	Networks []NetworkRow `json:"networks"`
+}
+
+// AddressDetail is a watched or once listed address or subnet.
+type AddressDetail struct {
+	Subject string     `json:"subject"`
+	Names   []string   `json:"names"`
+	Entries []EntryRow `json:"entries"`
+	// Listing is the open listing, else the last one, nil when it was never listed.
+	Listing *ListingRow   `json:"listing"`
+	Network *NetworkRow   `json:"network"`
+	History []ActivityRow `json:"history"`
 }
 
 // ComponentVersionRow is the component version a running product version carries.
@@ -433,12 +536,23 @@ type VulnDetail struct {
 	Timeline  []TimelineRow `json:"timeline"`
 }
 
-// MuteState is a finding as its mute link shows it.
+// Kinds of a MuteState.
+const (
+	muteKindFinding = "finding"
+	muteKindListing = "listing"
+)
+
+// MuteState is a finding or a listing as its mute link shows it.
 type MuteState struct {
-	Finding FindingRow `json:"finding"`
-	Muted   bool       `json:"muted"`
-	MutedAt *string    `json:"mutedAt"`
-	Note    string     `json:"note"`
+	Kind string `json:"kind"`
+	// Finding is set only for a finding; Subject, Names and Feeds only for a listing.
+	Finding *FindingRow   `json:"finding,omitempty"`
+	Subject string        `json:"subject,omitempty"`
+	Names   []string      `json:"names,omitzero"`
+	Feeds   []ListingFeed `json:"feeds,omitzero"`
+	Muted   bool          `json:"muted"`
+	MutedAt *string       `json:"mutedAt"`
+	Note    string        `json:"note"`
 }
 
 // ts is t as RFC 3339 in UTC.
