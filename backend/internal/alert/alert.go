@@ -47,6 +47,7 @@ const (
 	coveredByEarlier   = "covered by an earlier alert at this level"
 	coveredBySibling   = "covered by the alert for another running version"
 	resolvedText       = "resolved before sending"
+	mutedText          = "muted before sending"
 	pushedNoFix        = "pushed without a stable fix release"
 	toldNoFix          = "told before, no stable fix release yet"
 	coveredByThisPlan  = "covered by the alert queued with it"
@@ -1129,7 +1130,7 @@ func (p *planner) queue(ctx context.Context, al *store.Alert) (queued bool, err 
 // call. An alert tried before waits retryAfter its last attempt; one older than MaxAge is given up, also without a
 // Sender (a backlog from before a channel was configured never goes out). Without a Sender nothing is sent. An alert
 // whose finding resolved is given up, unless another running version still has the vuln open; so is one whose network
-// listing resolved, or for a subnet's push all of them.
+// listing resolved or is muted, or for a subnet's push all of them.
 func (a *Alerter) Send(ctx context.Context) error {
 	st := a.o.Store
 	pending, err := st.PendingAlerts(ctx)
@@ -1163,12 +1164,12 @@ func (a *Alerter) Send(ctx context.Context) error {
 			}
 			vulnID = f.VulnID
 		}
-		resolved, err := netResolved(ctx, st, al)
+		drop, err := netGiveUp(ctx, st, al)
 		if err != nil {
 			return err
 		}
-		if resolved {
-			if err := st.GiveUpAlert(ctx, al.ID, resolvedText, now); err != nil {
+		if drop != "" {
+			if err := st.GiveUpAlert(ctx, al.ID, drop, now); err != nil {
 				return err
 			}
 			continue

@@ -414,14 +414,17 @@ func TestNetwork_closedDatabase(t *testing.T) {
 		"NetEntry":             func() error { _, _, err := s.NetEntry(ctx, 1); return err },
 		"SetNetEntryAddresses": func() error { _, err := s.SetNetEntryAddresses(ctx, 1, "x", nil, t0); return err },
 		"SetNetEntriesChecked": func() error { return s.SetNetEntriesChecked(ctx, []int64{1}, t0) },
-		"CoversOpenNetListing": func() error { _, err := s.CoversOpenNetListing(ctx, "x", t0); return err },
-		"NetWatched":           func() error { _, err := s.NetWatched(ctx); return err },
-		"PutNetListingFeed":    func() error { _, _, _, err := s.PutNetListingFeed(ctx, "x", "f", "", t0); return err },
-		"DropNetListingFeed":   func() error { _, err := s.DropNetListingFeed(ctx, 1, "f", t0); return err },
-		"NetListings":          func() error { _, err := s.NetListings(ctx, NetListingQuery{}); return err },
-		"OpenNetListing":       func() error { _, _, err := s.OpenNetListing(ctx, "x"); return err },
-		"NetNetworks":          func() error { _, err := s.NetNetworks(ctx); return err },
-		"NetMute":              func() error { _, _, err := s.NetMute(ctx, "x"); return err },
+		"OpenNetListingsCovered": func() error {
+			_, err := s.OpenNetListingsCovered(ctx, "x", t0)
+			return err
+		},
+		"NetWatched":         func() error { _, err := s.NetWatched(ctx); return err },
+		"PutNetListingFeed":  func() error { _, _, _, err := s.PutNetListingFeed(ctx, "x", "f", "", t0); return err },
+		"DropNetListingFeed": func() error { _, err := s.DropNetListingFeed(ctx, 1, "f", t0); return err },
+		"NetListings":        func() error { _, err := s.NetListings(ctx, NetListingQuery{}); return err },
+		"OpenNetListing":     func() error { _, _, err := s.OpenNetListing(ctx, "x"); return err },
+		"NetNetworks":        func() error { _, err := s.NetNetworks(ctx); return err },
+		"NetMute":            func() error { _, _, err := s.NetMute(ctx, "x"); return err },
 	} {
 		if err := call(); err == nil {
 			t.Errorf("%s on a closed database: no error", name)

@@ -335,13 +335,11 @@ func (s *Store) OpenNetListing(ctx context.Context, subject string) (l NetListin
 	return firstNetListing(queryNetListings(ctx, s.db, `WHERE subject = ? AND resolved_at IS NULL`, subject))
 }
 
-// CoversOpenNetListing reports whether a listing covered by a group's push is still open. The covered rows are those
-// stored with the push: with title, at at.
-func (s *Store) CoversOpenNetListing(ctx context.Context, title string, at time.Time) (open bool, err error) {
-	err = s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM alert a JOIN net_listing l ON l.id = a.listing_id
-		WHERE a.covered = 1 AND a.title = ? AND a.created_at = ? AND l.resolved_at IS NULL)`, title,
-		at.Unix()).Scan(&open)
-	return open, err
+// OpenNetListingsCovered lists the still open listings covered by a group's push, with their feeds. The covered rows
+// are those stored with the push: with title, at at.
+func (s *Store) OpenNetListingsCovered(ctx context.Context, title string, at time.Time) ([]NetListing, error) {
+	return queryNetListings(ctx, s.db, `WHERE resolved_at IS NULL AND id IN (SELECT listing_id FROM alert
+		WHERE covered = 1 AND title = ? AND created_at = ?)`, title, at.Unix())
 }
 
 // firstNetListing is the first of ls; ok is false when there is none.

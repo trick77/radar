@@ -305,29 +305,141 @@ func TestNetwork_pendingAlertOfResolvedListingIsGivenUp(t *testing.T) {
 	}
 }
 
-// A feed told before the mute that was away when the subject was muted returns: no push, so the mute has to hold.
-func TestNetwork_mutedReturningFeedJoinsTheMute(t *testing.T) {
+// A feed told before the mute that was away when the subject was muted returns: one push, and the mute ends. A feed of
+// the mute stays silent however often it returns.
+func TestNetwork_mutedReturningUnknownFeedPushesOnce(t *testing.T) {
 	e := newEnv(t)
 	e.watch(store.NetKindAddress, mailAddr, "", mailAddr)
-	l := e.list(mailAddr, "blocklist_de", "ipsum")
+	l := e.list(mailAddr, "blocklist_de", "cins", "ipsum")
 	e.run()
 	e.wantPushes(1)
 	e.delist(l, "ipsum")
-	e.netMute(mailAddr, "blocklist_de")
-	e.list(mailAddr, "ipsum")
-	e.run()
+	e.netMute(mailAddr, "blocklist_de", "cins")
+	for range 2 {
+		e.delist(l, "cins")
+		e.run()
+		e.list(mailAddr, "cins")
+		e.run()
+	}
 	e.wantPushes(1)
-	m, ok, err := e.st.NetMute(t.Context(), mailAddr)
-	if err != nil || !ok || !slices.Equal(m.Feeds, []string{"blocklist_de", "ipsum"}) || !m.MutedAt.Equal(e.now) {
-		t.Errorf("mute = %+v, %v, %v; want it kept, with ipsum", m, ok, err)
+	if !e.netMuted(mailAddr) {
+		t.Fatal("the mute is gone")
 	}
 
-	// A feed never told still pushes and ends it.
-	e.list(mailAddr, "cins")
+	muted := e.now
+	e.now = e.now.Add(time.Hour)
+	e.list(mailAddr, "ipsum", "et_compromised") // two feeds the mute does not know, still one push
 	e.run()
 	e.wantPushes(2)
+	if got := e.snd.sent[1].Title; !strings.HasPrefix(got, "Address also listed on ") {
+		t.Errorf("title = %q", got)
+	}
 	if e.netMuted(mailAddr) {
 		t.Error("still muted")
+	}
+	rows := e.listingRows(l)
+	if want := fmt.Sprintf("net:%d:ipsum:m%d", l.ID, muted.Unix()); !slices.Contains(dedups(rows), want) {
+		t.Errorf("rows = %q, want %q among them", dedups(rows), want)
+	}
+	e.run()
+	e.wantPushes(2)
+	if again := e.listingRows(l); len(again) != len(rows) {
+		t.Errorf("rows = %q, want no more than %q", dedups(again), dedups(rows))
+	}
+}
+
+// Muted while its push waited for the channel. Send alone has to notice: the user can mute between Plan and Send.
+func TestNetwork_pendingAlertOfMutedListingIsGivenUp(t *testing.T) {
+	for name, step := range map[string]func(e *env) error{
+		"send": func(e *env) error { return e.a.Send(e.t.Context()) },
+		"run":  func(e *env) error { return e.a.Run(e.t.Context()) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			e.watch(store.NetKindAddress, mailAddr, "", mailAddr)
+			e.snd.errs = []error{errors.New("down")}
+			l := e.list(mailAddr, "ipsum")
+			e.run()
+			if len(e.pending()) != 1 {
+				t.Fatalf("pending = %+v", e.pending())
+			}
+			e.netMute(mailAddr, "ipsum")
+			e.now = e.now.Add(time.Hour)
+			if err := step(e); err != nil {
+				t.Fatal(err)
+			}
+			e.wantPushes(0)
+			rows := e.listingRows(l)
+			if len(rows) != 1 || rows[0].GaveUpAt == nil || rows[0].LastError != mutedText {
+				t.Errorf("rows = %+v", rows)
+			}
+		})
+	}
+}
+
+func TestNetwork_pendingGroupPushNeedsAnUnmutedListing(t *testing.T) {
+	const a, b, c = "203.0.113.5", "203.0.113.6", "203.0.113.7"
+	for name, tc := range map[string]struct {
+		mute []string
+		want int
+	}{
+		"all open ones muted": {[]string{a, b}, 0},
+		"one not muted":       {[]string{a}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			e.watch(store.NetKindSubnet, office, "", office)
+			e.snd.errs = []error{errors.New("down")}
+			e.list(a, "ipsum")
+			e.list(b, "ipsum")
+			gone := e.list(c, "ipsum")
+			e.run()
+			if p := e.pending(); len(p) != 1 || p[0].ListingID != 0 {
+				t.Fatalf("pending = %+v, want the group push", p)
+			}
+			e.delist(gone, "ipsum")
+			for _, s := range tc.mute {
+				e.netMute(s, "ipsum")
+			}
+			e.now = e.now.Add(time.Hour)
+			if err := e.a.Send(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			e.wantPushes(tc.want)
+			if p := e.pending(); len(p) != 0 {
+				t.Errorf("pending = %+v, want none", p)
+			}
+		})
+	}
+}
+
+// The push from before the mute does not go out next to the one that ends it.
+func TestNetwork_newFeedAfterMuteDropsTheOldPush(t *testing.T) {
+	const a, b = "203.0.113.5", "203.0.113.6"
+	for name, subjects := range map[string][]string{"single": {a}, "group": {a, b}} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			e.watch(store.NetKindSubnet, office, "", office)
+			down := errors.New("down")
+			e.snd.errs = []error{down, down}
+			for _, s := range subjects {
+				e.list(s, "ipsum")
+			}
+			e.run()
+			for _, s := range subjects {
+				e.netMute(s, "ipsum")
+			}
+			e.now = e.now.Add(time.Hour)
+			e.list(a, "cins")
+			e.run() // the channel is still down: the new push waits, the old one is gone
+			if p := e.pending(); len(p) != 1 || !strings.HasPrefix(p[0].Title, "Address also listed on CINS Army: "+a) {
+				t.Fatalf("pending = %+v, want only the new feed's push", p)
+			}
+			e.now = e.now.Add(time.Hour)
+			e.run()
+			e.run()
+			e.wantPushes(1)
+		})
 	}
 }
 
