@@ -1,0 +1,7 @@
+# IPsum Threat Intelligence Feed
+# (https://github.com/stamparm/ipsum)
+#
+198.51.100.7	3
+198.51.100.8	1
+198.51.100.9
+198.51.100.10	many
