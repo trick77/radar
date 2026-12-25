@@ -306,7 +306,10 @@ test("an unknown product shows Not found", async () => {
   expect(
     await screen.findByRole("heading", { name: "Not found" }),
   ).toBeInTheDocument();
-  expect(document.title).toBe(`Radar${ensp}·${ensp}Not found`);
+  // An effect sets the title, after the heading is there.
+  await waitFor(() =>
+    expect(document.title).toBe(`Radar${ensp}·${ensp}Not found`),
+  );
 });
 
 test("a failed load offers a retry", async () => {
