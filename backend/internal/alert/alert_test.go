@@ -3,7 +3,6 @@ package alert
 import (
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
+	"github.com/trick77/radar/internal/store/storetest"
 	"github.com/trick77/radar/internal/watch"
 )
 
@@ -54,11 +54,7 @@ var t0 = time.Date(2026, 12, 7, 5, 0, 0, 0, time.UTC)
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "radar.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
+	st := storetest.Open(t)
 	wl := watch.Watchlist{Products: []watch.Product{
 		{ID: "litellm", Name: "LiteLLM", Kind: watch.KindPyPI, Package: "litellm", Running: []string{"1.82.0"}},
 		{ID: "php", Name: "PHP", Kind: watch.KindPHP, Running: []string{"8.3.1"}},

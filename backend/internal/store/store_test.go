@@ -1,7 +1,9 @@
 package store
 
 import (
+	"context"
 	"database/sql"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/trick77/radar/internal/testdb"
 	"github.com/trick77/radar/internal/watch"
 	"github.com/trick77/ship/kit/migrate"
 	"github.com/trick77/ship/kit/sqlitex"
@@ -19,7 +22,9 @@ import (
 
 func open(t *testing.T) *Store {
 	t.Helper()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "data", "radar.db"))
+	path := filepath.Join(t.TempDir(), "data", "radar.db")
+	testdb.Seed(t, path, func(p string) (io.Closer, error) { return Open(context.Background(), p) })
+	s, err := Open(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}

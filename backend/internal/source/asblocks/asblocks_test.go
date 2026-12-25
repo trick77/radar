@@ -35,7 +35,12 @@ const (
 func archive(t *testing.T, docs ...string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
+	// Stored, not deflated: compressing the oversized file and the 1000 AS under -race took 25 s, the code under test
+	// milliseconds.
+	gz, err := gzip.NewWriterLevel(&buf, gzip.NoCompression)
+	if err != nil {
+		t.Fatal(err)
+	}
 	tw := tar.NewWriter(gz)
 	add := func(h tar.Header, body string) {
 		h.Size, h.Mode = int64(len(body)), 0o644
@@ -126,6 +131,7 @@ func TestMatch_damaged(t *testing.T) {
 	for name, data := range map[string][]byte{
 		"no gzip":   []byte("<html>"),
 		"truncated": good[:len(good)/2],
+		"in a file": good[:1600], // the headers of two directories and the file take 1536 bytes
 		"checksum":  badSum,
 		"no AS":     archive(t),
 	} {

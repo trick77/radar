@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +15,7 @@ import (
 	"github.com/trick77/radar/internal/agentwire"
 	"github.com/trick77/radar/internal/enroll"
 	"github.com/trick77/radar/internal/store"
+	"github.com/trick77/radar/internal/store/storetest"
 	"github.com/trick77/radar/internal/watch"
 )
 
@@ -34,11 +34,7 @@ type svcEnv struct {
 
 func newSvcEnv(t *testing.T, wl watch.Watchlist) *svcEnv {
 	t.Helper()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "app.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
+	st := storetest.Open(t)
 	e := &svcEnv{st: st, now: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)}
 	if _, err := st.SyncWatchlist(ctx, wl, e.now); err != nil {
 		t.Fatal(err)

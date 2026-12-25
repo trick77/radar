@@ -1,13 +1,13 @@
 package patch
 
 import (
-	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
+	"github.com/trick77/radar/internal/store/storetest"
 	"github.com/trick77/radar/internal/vercmp"
 	"github.com/trick77/radar/internal/watch"
 )
@@ -158,11 +158,7 @@ func TestReason(t *testing.T) {
 
 func TestLoad(t *testing.T) {
 	ctx := t.Context()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "radar.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
+	st := storetest.Open(t)
 	now := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
 	wl := watch.Watchlist{Products: []watch.Product{
 		{ID: "bazarr", Name: "Bazarr", Kind: watch.KindGitHub, Repo: "morpheus65535/bazarr",
@@ -193,11 +189,7 @@ func TestLoad(t *testing.T) {
 // action is nofix with reason unknown. Its versions order as semver.
 func TestBundled(t *testing.T) {
 	ctx := t.Context()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "radar.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
+	st := storetest.Open(t)
 	if _, err := st.UpsertImageProduct(ctx, store.ImageProduct{ID: "trick77-radar", Name: "radar",
 		Image: "ghcr.io/trick77/radar"}, time.Now()); err != nil {
 		t.Fatal(err)
