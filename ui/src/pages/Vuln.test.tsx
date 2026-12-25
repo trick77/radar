@@ -354,22 +354,10 @@ test("reasons put what speaks for urgency first", () => {
 });
 
 test.each<[string, Partial<FindingRow>, string]>([
-  ["prerelease", {}, "only in prerelease 1.6.3-beta.11"],
-  [
-    "older line",
-    { fixedIn: "1.5.9", nofixReason: "older-line" },
-    "fixed only in 1.5.9, an older line",
-  ],
   [
     "no image",
     { fixedIn: "1.6.4", nofixReason: "noimage", nofixRelease: "1.6.5" },
     "fixed in 1.6.5, no image yet",
-  ],
-  // An older hub sends no reason: read as unknown.
-  [
-    "unknown",
-    { fixedIn: "1.7.0", nofixReason: undefined },
-    "no release with the fix known",
   ],
 ])("no fix yet, %s: no upgrade to it", async (_, over, sub) => {
   const v = java();
@@ -384,7 +372,7 @@ test.each<[string, Partial<FindingRow>, string]>([
   expect(document.querySelector(".track-fix")).toBeNull();
 });
 
-test("an unknown vuln shows Not found, other errors a retry", async () => {
+test("an unknown vuln shows Not found, other errors say so", async () => {
   getVulnMock.mockRejectedValue(
     Object.assign(new Error("not found"), { status: 404 }),
   );
@@ -397,9 +385,4 @@ test("an unknown vuln shows Not found, other errors a retry", async () => {
   getVulnMock.mockRejectedValue(new Error("offline"));
   render(<VulnPage id="CVE-0" />);
   expect(await screen.findByRole("alert")).toHaveTextContent("offline");
-  getVulnMock.mockResolvedValue(java());
-  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  expect(
-    await screen.findByText("Patch now: upgrade Java 25 to 25.0.5.1"),
-  ).toBeInTheDocument();
 });

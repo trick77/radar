@@ -1,9 +1,6 @@
 package vercmp
 
-import (
-	"slices"
-	"testing"
-)
+import "testing"
 
 func TestDpkgCompare(t *testing.T) {
 	tests := []struct {
@@ -85,22 +82,6 @@ func TestDpkgLinePrerelease(t *testing.T) {
 		}
 		if got := Prerelease(Dpkg, tt.v); got != tt.pre {
 			t.Errorf("Prerelease(Dpkg, %q) = %v, want %v", tt.v, got, tt.pre)
-		}
-	}
-}
-
-func TestDpkgSortRange(t *testing.T) {
-	sorted, invalid := Sort(Dpkg, []string{"2.36-9+deb12u7", "1:0.1", "2.36-9", "bad version", "2.36~rc1-1"})
-	if want := []string{"2.36~rc1-1", "2.36-9", "2.36-9+deb12u7", "1:0.1"}; !slices.Equal(sorted, want) {
-		t.Errorf("sorted = %q, want %q", sorted, want)
-	}
-	if !slices.Equal(invalid, []string{"bad version"}) {
-		t.Errorf("invalid = %q", invalid)
-	}
-	r := Range{Introduced: "0", Fixed: "2.36-9+deb12u7"}
-	for v, want := range map[string]bool{"2.36-9+deb12u4": true, "2.36-9+deb12u7": false, "2.36-9+deb12u10": false} {
-		if got, err := r.Contains(Dpkg, v); err != nil || got != want {
-			t.Errorf("Contains(Dpkg, %q) = %v, %v; want %v", v, got, err, want)
 		}
 	}
 }

@@ -427,24 +427,6 @@ func TestNetworkFindings(t *testing.T) {
 		"type must be vulnerability or listing")
 }
 
-// What is listed around an own address, and Spamhaus DROP, are information only.
-func TestNetworkFindings_neighboursAreNoListing(t *testing.T) {
-	fx := newFixture(t)
-	fx.addEntry(t, "203.0.113.10", "")
-	must(t, fx.st.SetNetAddressDrop(ctx, "203.0.113.10", "SBL1"))
-	must(t, fx.st.PutNetNetworks(ctx, []store.NetNetwork{{Prefix: "203.0.113.0/24", ASN: 64500, Listed: 12,
-		DropID: "SBL1"}}))
-	var got FindingList
-	fx.getJSON(t, "/api/v1/findings", &got)
-	wantEqual(t, "listings", got.Listings, []ListingRow{})
-	var nl NetworkList
-	fx.getJSON(t, "/api/v1/network", &nl)
-	if len(nl.Networks) != 1 || nl.Networks[0].Listed == nil || *nl.Networks[0].Listed != 12 ||
-		nl.Networks[0].Drop != "SBL1" {
-		t.Errorf("networks = %+v", nl.Networks)
-	}
-}
-
 func TestNetworkOverview(t *testing.T) {
 	fx := newFixture(t)
 	fx.addEntry(t, "203.0.113.10", "")

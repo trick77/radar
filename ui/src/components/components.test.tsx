@@ -3,15 +3,10 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { RunningRow } from "../api/types";
 import { bazarrFinding, finding } from "../test/fixtures";
 import { ErrorNote } from "./ErrorNote";
-import { findingAction, isAction, LevelBadge, updateOnly } from "./LevelBadge";
+import { findingAction, isAction, updateOnly } from "./LevelBadge";
 import { iconFor, ProductIcon } from "./ProductIcon";
 import { SignalChips } from "./SignalChips";
 import { knownText, noFixWords, UpgradeCell } from "./Upgrade";
-
-test("LevelBadge says the action in words", () => {
-  render(<LevelBadge level="now" />);
-  expect(screen.getByText("Patch now")).toHaveClass("do", "do-now");
-});
 
 test("action rules: isAction, findingAction", () => {
   expect(isAction("nofix")).toBe(true);

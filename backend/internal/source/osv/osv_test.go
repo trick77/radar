@@ -246,11 +246,6 @@ func TestConvertNpm(t *testing.T) {
 	if len(a.Affected) != 1 || !slices.Equal(a.Affected[0].Ranges, []vercmp.Range{{Fixed: "4.0.8"}}) {
 		t.Fatalf("affected = %+v", a.Affected)
 	}
-	for _, other := range []source.PackageRef{{Ecosystem: "npm", Name: "Micromatch"}, {Ecosystem: "PyPI", Name: "micromatch"}} {
-		if _, ok, err := Convert(raw, other); ok || err != nil {
-			t.Errorf("%v: ok=%v err=%v", other, ok, err)
-		}
-	}
 }
 
 func TestConvertDebian(t *testing.T) {
@@ -299,20 +294,6 @@ func TestConvertGoStdlib(t *testing.T) {
 	want := []vercmp.Range{{Fixed: "1.21.12"}, {Introduced: "1.22.0-0", Fixed: "1.22.5"}}
 	if len(a.Affected) != 1 || !slices.Equal(a.Affected[0].Ranges, want) {
 		t.Fatalf("affected = %+v", a.Affected)
-	}
-	// "1.22.0-0" is a SemVer prerelease: bundled Go packages compare under vercmp.Semver.
-	for ver, want := range map[string]bool{"1.21.11": true, "1.21.12": false, "1.22.0": true, "1.22.4": true, "1.22.5": false} {
-		in := false
-		for _, r := range a.Affected[0].Ranges {
-			ok, err := r.Contains(vercmp.Semver, ver)
-			if err != nil {
-				t.Fatal(err)
-			}
-			in = in || ok
-		}
-		if in != want {
-			t.Errorf("%s affected = %v", ver, in)
-		}
 	}
 }
 

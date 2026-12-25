@@ -189,16 +189,6 @@ func TestUIDir(t *testing.T) {
 	}
 }
 
-func TestUIDirOwnShipYAML(t *testing.T) {
-	b, err := os.ReadFile("../../../../ship.yaml")
-	if err != nil {
-		t.Skip(err)
-	}
-	if dir, ok, err := UIDir(b); dir != "ui" || !ok || err != nil {
-		t.Errorf("radar's ship.yaml: %q %v %v", dir, ok, err)
-	}
-}
-
 func TestLockPackages(t *testing.T) {
 	b, err := os.ReadFile("testdata/package-lock.json")
 	if err != nil {

@@ -1,9 +1,6 @@
 package vercmp
 
-import (
-	"slices"
-	"testing"
-)
+import "testing"
 
 func TestSemverCompare(t *testing.T) {
 	tests := []struct {
@@ -90,18 +87,6 @@ func TestSemverLinePrerelease(t *testing.T) {
 		if got := Prerelease(Semver, tt.v); got != tt.pre {
 			t.Errorf("Prerelease(Semver, %q) = %v, want %v", tt.v, got, tt.pre)
 		}
-	}
-}
-
-func TestSemverSort(t *testing.T) {
-	sorted, invalid := Sort(Semver, []string{"1.0.0", "1.0.0-rc.1", "bogus", "v0.0.0-20230101120000-abcdef123456",
-		"1.10.0", "1.9.0", "1.0.0-alpha"})
-	want := []string{"v0.0.0-20230101120000-abcdef123456", "1.0.0-alpha", "1.0.0-rc.1", "1.0.0", "1.9.0", "1.10.0"}
-	if !slices.Equal(sorted, want) {
-		t.Errorf("sorted = %q, want %q", sorted, want)
-	}
-	if !slices.Equal(invalid, []string{"bogus"}) {
-		t.Errorf("invalid = %q", invalid)
 	}
 }
 

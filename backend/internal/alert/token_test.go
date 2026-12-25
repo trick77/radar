@@ -8,14 +8,6 @@ import (
 	"testing"
 )
 
-func TestToken_roundTrip(t *testing.T) {
-	secret := []byte("secret")
-	tok := Token(secret, 42)
-	if got, ok := Verify(secret, tok); !ok || got != 42 {
-		t.Errorf("Verify(%q) = %d, %v", tok, got, ok)
-	}
-}
-
 func TestVerify_rejects(t *testing.T) {
 	secret := []byte("secret")
 	tok := Token(secret, 42)

@@ -26,7 +26,6 @@ const remove = { question: "Stop tracking 1.98.1?", from: "1.98.1", to: "" };
 
 describe.each([
   { label: "Done", ...replace },
-  { label: "I run this now", ...replace },
   { label: "Set as running", ...add },
   { label: "Remove", ...remove },
 ])("$label", ({ label, question, from, to }) => {

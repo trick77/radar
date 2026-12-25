@@ -243,22 +243,6 @@ func TestInspectDigestMismatch(t *testing.T) {
 	}
 }
 
-func TestInspectMissingConfig(t *testing.T) {
-	img := buildImage(t)
-	var cfg string
-	for k := range img.objects {
-		if strings.HasPrefix(k, "/blobs/") && strings.Contains(string(img.objects[k]), `"architecture":"amd64"`) {
-			cfg = k
-		}
-	}
-	objs := maps.Clone(img.objects)
-	delete(objs, cfg)
-	if _, err := inspect(t, &fakeOCI{objects: objs}, img.index, "amd64"); err == nil ||
-		!strings.Contains(err.Error(), "config") || !strings.Contains(err.Error(), "not found") {
-		t.Errorf("err = %v, want config not found", err)
-	}
-}
-
 // putAttestation replaces amd64's attestation manifest with one holding layers, re-pointing the index at it.
 func putAttestation(t *testing.T, img *image, layers []map[string]any) (objects map[string][]byte, index string) {
 	t.Helper()

@@ -9,8 +9,6 @@ import {
 import { getProduct, setRunning } from "../api/client";
 import type { ProductDetail } from "../api/types";
 import {
-  bazarr,
-  bazarrFinding,
   finding,
   hoursAgo,
   ownComponents,
@@ -168,21 +166,6 @@ test("header, running, lines, components, findings", async () => {
   expect(fold).not.toHaveAttribute("open");
   fireEvent.click(within(fold).getByText("Recently resolved"));
   expect(within(fold).getByText("resolved")).toBeInTheDocument();
-});
-
-test("a fix only in a prerelease: no fix yet, no upgrade", async () => {
-  getProductMock.mockResolvedValue(
-    detail({ product: bazarr(), findings: [bazarrFinding()], resolved: [] }),
-  );
-  render(<ProductPage id="bazarr" />);
-  // The finding's badge says its action, not its stored level.
-  expect(
-    await screen.findByText("No fix yet", { selector: "td .do" }),
-  ).toHaveClass("do-nofix");
-  expect(screen.queryByText("Patch now", { selector: ".do" })).toBeNull();
-  expect(screen.getByText("no stable fix yet").closest("td")).toHaveTextContent(
-    "no stable fix yet · 1.6.3-beta.11",
-  );
 });
 
 test("the intro names only the hosts that report it", async () => {

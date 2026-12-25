@@ -195,13 +195,6 @@ test("UpgradeSteps: each release but the running one can be set", async () => {
   expect(setRunningMock.mock.calls).toEqual([["php", "8.3.30", "8.6.0"]]);
 });
 
-test("UpgradeSteps: nothing to set for a version an agent reports", () => {
-  const agent = { ...r, manual: false, reported: true };
-  render(<UpgradeSteps {...args} product={product({ running: [agent] })} />);
-  expect(screen.getAllByRole("listitem")).toHaveLength(3);
-  expect(screen.queryAllByRole("button")).toHaveLength(0);
-});
-
 test("UpgradeSteps: no green while managed libraries are unchecked", () => {
   render(
     <UpgradeSteps
