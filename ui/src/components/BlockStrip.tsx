@@ -36,6 +36,9 @@ export function BlockStrip({ n, e }: { n: NetworkRow; e: EntryRow }) {
       </div>
     ) : null;
   const max = Math.max(1, ...n.cells);
+  // The key to the colour stands on its own: a subnet too wide for a
+  // neighbourhood has no sentence to carry it.
+  const ours = n.marks.some((m) => !m.listed);
   const marked = (i: number, listed: boolean) =>
     n.marks.some((m) => m.listed === listed && m.from <= i && i <= m.to);
   return (
@@ -73,7 +76,12 @@ export function BlockStrip({ n, e }: { n: NetworkRow; e: EntryRow }) {
       </div>
       <div className="blk-cap">
         <span className="ver">{n.first}</span>
-        {near && <span className="blk-near keyed">{near}</span>}
+        {(ours || near) && (
+          <span className="blk-near">
+            {ours && <span className="blk-key">you</span>}
+            {near}
+          </span>
+        )}
         <span className="ver">{n.last}</span>
       </div>
     </div>
