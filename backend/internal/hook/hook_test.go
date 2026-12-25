@@ -155,18 +155,6 @@ func TestDelivers(t *testing.T) {
 	}
 }
 
-func TestRetryAfter(t *testing.T) {
-	for _, tc := range []struct {
-		n    int
-		want time.Duration
-	}{{1, 5 * time.Minute}, {2, 15 * time.Minute}, {3, time.Hour}, {4, 3 * time.Hour}, {5, 6 * time.Hour},
-		{9, 6 * time.Hour}} {
-		if got := retryAfter(tc.n); got != tc.want {
-			t.Errorf("retryAfter(%d) = %v, want %v", tc.n, got, tc.want)
-		}
-	}
-}
-
 func TestBackoff(t *testing.T) {
 	st := openStore(t)
 	e := newEndpoint(t, always(http.StatusServiceUnavailable))

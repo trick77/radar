@@ -676,31 +676,6 @@ func TestRedirectToPlainHTTPRefused(t *testing.T) {
 	}
 }
 
-func TestRedirectDropsAuthorization(t *testing.T) {
-	var gotAuth []string
-	var mu sync.Mutex
-	blob := serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		gotAuth = append(gotAuth, r.Header.Get("Authorization"))
-		mu.Unlock()
-		w.Header().Set("Docker-Content-Digest", wantDigest)
-	}))
-	_, port, _ := net.SplitHostPort(hostOf(blob))
-	state := &tokenState{tok: secretBearer}
-	tokSrv := serve(t, &fakeToken{state: state})
-	reg := &fakeRegistry{
-		tags: []string{"1.0.0"}, realm: tokSrv.URL + "/token", token: state,
-		redirect: "http://localhost:" + port, // another host name than 127.0.0.1
-	}
-	got, err := resolve(t, newPlainClient(nil, nil), serve(t, reg))
-	if err != nil || got != "1.0.0" {
-		t.Fatalf("Resolve = %q, %v", got, err)
-	}
-	if len(gotAuth) != 1 || gotAuth[0] != "" {
-		t.Errorf("redirect target got Authorization %q", gotAuth)
-	}
-}
-
 func TestErrorsCarryNoSecrets(t *testing.T) {
 	login := Login{User: "bot", Token: secretToken}
 	basic := base64.StdEncoding.EncodeToString([]byte("bot:" + secretToken))

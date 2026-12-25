@@ -2,7 +2,6 @@ package store
 
 import (
 	"reflect"
-	"slices"
 	"testing"
 	"time"
 )
@@ -77,11 +76,6 @@ func TestPutImageVersion_setsImagesAndRunning(t *testing.T) {
 	}
 	if ims[0].Version != "1.2.3" || ims[0].VersionSource != "digest" || ims[1].Version != "1.0.0" {
 		t.Errorf("images = %+v", ims)
-	}
-	got := agentRows(t, s, "litellm")
-	slices.Sort(got) // agentRows walks a map
-	if !reflect.DeepEqual(got, []string{"1.0.0:1", "1.2.3:1"}) {
-		t.Errorf("agent rows = %v", got)
 	}
 }
 

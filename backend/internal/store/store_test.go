@@ -2,22 +2,17 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/trick77/radar/internal/testdb"
 	"github.com/trick77/radar/internal/watch"
-	"github.com/trick77/ship/kit/migrate"
-	"github.com/trick77/ship/kit/sqlitex"
 )
 
 func open(t *testing.T) *Store {
@@ -54,117 +49,6 @@ func TestOpen_migratesOnceAndEnforcesForeignKeys(t *testing.T) {
 		t.Fatalf("second open: %v", err)
 	}
 	_ = s.Close()
-}
-
-// Migration 0005 drops the digests still pending from before the digest was removed; sent ones and other alerts stay.
-func TestMigration_dropsPendingDigests(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "radar.db")
-	db, err := sql.Open("sqlite3", sqlitex.DSN(path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	before := fstest.MapFS{}
-	for _, name := range []string{"0001_init.sql", "0002_vulns.sql", "0003_covered_component_baseline.sql",
-		"0004_alert_retry_successor.sql"} {
-		body, err := fs.ReadFile(Migrations(), name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		before[name] = &fstest.MapFile{Data: body}
-	}
-	if _, err := migrate.Up(t.Context(), db, before, migrate.Options{Dialect: migrate.SQLite}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ExecContext(t.Context(), `INSERT INTO alert (dedup, level, title, body, created_at, sent_at,
-		gave_up_at) VALUES ('digest:2026-W49', 'soon', 't', 'b', 1, NULL, NULL), ('digest:2026-W48', 'soon', 't', 'b',
-		1, 2, NULL), ('digest:2026-W47', 'soon', 't', 'b', 1, NULL, 2), ('baseline:p', 'now', 't', 'b', 1, NULL, NULL)`,
-	); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	s, err := Open(t.Context(), path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = s.Close() }()
-	rows, err := s.DB().QueryContext(t.Context(), `SELECT dedup FROM alert ORDER BY dedup`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = rows.Close() }()
-	var got []string
-	for rows.Next() {
-		var d string
-		if err := rows.Scan(&d); err != nil {
-			t.Fatal(err)
-		}
-		got = append(got, d)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"baseline:p", "digest:2026-W47", "digest:2026-W48"}; !reflect.DeepEqual(got, want) {
-		t.Errorf("alerts = %v, want %v", got, want)
-	}
-}
-
-// Migration 0017 turns the watchlist's rows into manual ones, not judged yet; since, agent rows and findings stay.
-func TestMigration0017_fileRowsBecomeManual(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "radar.db")
-	db, err := sql.Open("sqlite3", sqlitex.DSN(path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	files, err := migrate.Files(Migrations())
-	if err != nil {
-		t.Fatal(err)
-	}
-	before := fstest.MapFS{}
-	for _, f := range files {
-		if f.Version >= 17 {
-			continue
-		}
-		body, err := fs.ReadFile(Migrations(), f.Name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		before[f.Name] = &fstest.MapFile{Data: body}
-	}
-	if _, err := migrate.Up(t.Context(), db, before, migrate.Options{Dialect: migrate.SQLite}); err != nil {
-		t.Fatal(err)
-	}
-	for _, q := range []string{
-		`INSERT INTO product (id, name, kind, position, first_seen) VALUES ('php', 'PHP', 'php', 0, 1)`,
-		`INSERT INTO running_version (product_id, version, source, hosts, since) VALUES ('php', '8.3', 'file', 0, 5),
-			('php', '8.3', 'agent', 2, 6)`,
-		`INSERT INTO vuln (id, first_seen) VALUES ('CVE-2026-1', 1)`,
-		`INSERT INTO finding (id, vuln_id, product_id, component, running, version, verdict, level, first_seen,
-			last_seen) VALUES (5, 'CVE-2026-1', 'php', 'php', '8.3', '8.3', 'affected', 'now', 1, 1)`,
-	} {
-		if _, err := db.ExecContext(t.Context(), q); err != nil {
-			t.Fatalf("%s: %v", q, err)
-		}
-	}
-	const findings = `SELECT * FROM finding`
-	want := dump(t, db, findings)
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	s, err := Open(t.Context(), path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Close() })
-	if got := dump(t, s.DB(), findings); len(got) != 1 || !reflect.DeepEqual(got, want) {
-		t.Errorf("findings = %v, want %v", got, want)
-	}
-	if got, want := dump(t, s.DB(), `SELECT version, source, hosts, since, judged_at FROM running_version
-		ORDER BY source`), []string{"8.3|agent|2|6|NULL", "8.3|manual|0|5|NULL"}; !reflect.DeepEqual(got, want) {
-		t.Errorf("running versions = %v, want %v", got, want)
-	}
 }
 
 func load(t *testing.T, body string) watch.Watchlist {

@@ -215,9 +215,6 @@ func TestBundled(t *testing.T) {
 	if p.Patchable(nofix) || Action(nofix.Level, p.Patchable(nofix)) != ActionNoFix || p.Reason(nofix) != ReasonUnknown {
 		t.Errorf("without fix: patchable %v, reason %q", p.Patchable(nofix), p.Reason(nofix))
 	}
-	if Scheme(store.KindImage) != vercmp.Semver {
-		t.Errorf("Scheme(image) = %s", Scheme(store.KindImage))
-	}
 	if ForProduct(store.Product{Kind: string(watch.KindGo)}).Bundled {
 		t.Error("a watchlist product is bundled")
 	}

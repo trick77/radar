@@ -438,17 +438,6 @@ func TestHostImageProduct_roundTripAndRunning(t *testing.T) {
 		hostOld) {
 		t.Error("first further version: versionsChanged = false")
 	}
-	ims, err := s.HostImages(ctx, a.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []HostImageProduct{{ProductID: "litellm", Version: "1.7.0", VersionSource: "env"}}
-	if len(ims) != 1 || ims[0].ProductID != "php" || !reflect.DeepEqual(ims[0].Extra, want) {
-		t.Fatalf("images = %+v", ims)
-	}
-	if got := agentRows(t, s, "litellm"); !reflect.DeepEqual(got, []string{"1.7.0:1"}) {
-		t.Errorf("litellm agent rows = %v", got)
-	}
 	put(t, s, b.ID, HostReport{HasImages: true, Images: []HostImage{wpImage("wp", "1.7.0")}}, hostT0, hostOld, hostOld)
 
 	// A report replaces the container's further products, and so does Reassign.

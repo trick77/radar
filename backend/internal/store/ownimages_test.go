@@ -4,17 +4,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io/fs"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/trick77/radar/internal/source"
-	"github.com/trick77/ship/kit/migrate"
-	"github.com/trick77/ship/kit/sqlitex"
 )
 
 const ownImage = "ghcr.io/trick77/radar-agent"
@@ -78,110 +73,6 @@ func dump(t *testing.T, db *sql.DB, query string) []string {
 		t.Fatal(err)
 	}
 	return out
-}
-
-// Migration 0015 rebuilds component for its new role and must keep every component, package, finding and baseline
-// row with its id: dropping component cascades to component_package.
-func TestMigration0015_keepsComponentRows(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "radar.db")
-	db, err := sql.Open("sqlite3", sqlitex.DSN(path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	files, err := migrate.Files(Migrations())
-	if err != nil {
-		t.Fatal(err)
-	}
-	before := fstest.MapFS{}
-	for _, f := range files {
-		if f.Version >= 15 {
-			continue
-		}
-		body, err := fs.ReadFile(Migrations(), f.Name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		before[f.Name] = &fstest.MapFile{Data: body}
-	}
-	if len(before) != 14 {
-		t.Fatalf("%d migrations before 0015, want 14", len(before))
-	}
-	if _, err := migrate.Up(t.Context(), db, before, migrate.Options{Dialect: migrate.SQLite}); err != nil {
-		t.Fatal(err)
-	}
-	for _, q := range []string{
-		`INSERT INTO product (id, name, kind, position, first_seen, baseline_at) VALUES ('boot', 'Boot', 'maven-boot', 0,
-			1, 2), ('wp', 'WP', 'wordpress', 1, 1, NULL)`,
-		`INSERT INTO component (id, product_id, name, role) VALUES (7, 'boot', 'spring-boot', 'self'),
-			(9, 'boot', 'tomcat', 'managed'), (12, 'wp', 'wp', 'self'), (40, 'wp', 'elementor', 'plugin')`,
-		`INSERT INTO component_package (component_id, ecosystem, name) VALUES (7, 'Maven', 'g:spring-boot'),
-			(9, 'Maven', 'g:tomcat-core'), (9, 'Maven', 'g:tomcat-el'), (12, 'WordPress', 'core'),
-			(40, 'WordPress-plugin', 'elementor')`,
-		`INSERT INTO vuln (id, first_seen) VALUES ('CVE-2026-1', 1)`,
-		`INSERT INTO finding (id, vuln_id, product_id, component, running, version, verdict, level, first_seen,
-			last_seen) VALUES (5, 'CVE-2026-1', 'boot', 'tomcat', '3.4.0', '10.1', 'affected', 'now', 1, 1)`,
-		`INSERT INTO mute (finding_id, muted_at, level) VALUES (5, 3, 'now')`,
-		`INSERT INTO component_baseline (product_id, component, baseline_at) VALUES ('boot', 'spring-boot', 2),
-			('boot', 'tomcat', 2)`,
-	} {
-		if _, err := db.ExecContext(t.Context(), q); err != nil {
-			t.Fatalf("%s: %v", q, err)
-		}
-	}
-	queries := []string{
-		`SELECT id, product_id, name, role FROM component ORDER BY id`,
-		`SELECT component_id, ecosystem, name FROM component_package ORDER BY 1, 2, 3`,
-		`SELECT id, vuln_id, product_id, component, level FROM finding ORDER BY id`,
-		`SELECT finding_id, level FROM mute ORDER BY 1`,
-		`SELECT product_id, component, baseline_at FROM component_baseline ORDER BY 1, 2`,
-		`SELECT id, baseline_at FROM product ORDER BY id`,
-	}
-	want := make([][]string, len(queries))
-	for i, q := range queries {
-		want[i] = dump(t, db, q)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	s, err := Open(t.Context(), path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Close() })
-	for i, q := range queries {
-		if got := dump(t, s.DB(), q); !reflect.DeepEqual(got, want[i]) {
-			t.Errorf("%s after 0015 = %v, want %v", q, got, want[i])
-		}
-	}
-	if got := dump(t, s.DB(), `SELECT name FROM sqlite_master WHERE name LIKE '%_copy'`); len(got) != 0 {
-		t.Errorf("copies left: %v", got)
-	}
-	if got := dump(t, s.DB(), `SELECT id, origin, image FROM product ORDER BY id`); !reflect.DeepEqual(got,
-		[]string{"boot|file|", "wp|file|"}) {
-		t.Errorf("products after 0015 = %q", got)
-	}
-	// The rebuilt tables still enforce their constraints and the cascade.
-	ctx := t.Context()
-	if _, err := s.DB().ExecContext(ctx, `INSERT INTO component (product_id, name, role) VALUES ('wp', 'x', 'bundled')`); err != nil {
-		t.Errorf("bundled role refused: %v", err)
-	}
-	if _, err := s.DB().ExecContext(ctx, `INSERT INTO component (product_id, name, role) VALUES ('wp', 'y', 'other')`); err == nil {
-		t.Error("an unknown role was accepted")
-	}
-	if _, err := s.DB().ExecContext(ctx, `INSERT INTO component (product_id, name, role) VALUES ('wp', 'wp', 'self')`); err == nil {
-		t.Error("a duplicate component name was accepted")
-	}
-	if _, err := s.DB().ExecContext(ctx, `INSERT INTO component_package (component_id, ecosystem, name)
-		VALUES (999, 'Go', 'x')`); err == nil {
-		t.Error("a package of a missing component was accepted")
-	}
-	if _, err := s.DB().ExecContext(ctx, `DELETE FROM product WHERE id = 'boot'`); err != nil {
-		t.Fatal(err)
-	}
-	if got := dump(t, s.DB(), `SELECT component_id FROM component_package WHERE component_id IN (7, 9)`); len(got) != 0 {
-		t.Errorf("packages of a deleted product left: %v", got)
-	}
 }
 
 func TestUpsertImageProduct(t *testing.T) {

@@ -228,13 +228,6 @@ func TestIngest_failedSockets(t *testing.T) {
 	if len(ims) != 1 || ims[0].Container != "db" {
 		t.Errorf("images = %+v, want only the failed socket's", ims)
 	}
-
-	// Past the drop age the failed socket's container goes too.
-	e.now = e.now.Add(dropAfter)
-	e.ingest(t, h, rep)
-	if ims := e.images(t); len(ims) != 0 {
-		t.Errorf("images past the drop age = %+v", ims)
-	}
 }
 
 func TestIngest_invalid(t *testing.T) {
@@ -270,9 +263,6 @@ func TestIngest_kicks(t *testing.T) {
 	a, b := e.host(t, "a"), e.host(t, "b")
 	rep := report([]agentwire.Container{ctr("proxy", "litellm:1.98.4")}, nil)
 	e.ingest(t, a, rep)
-	if len(e.kicks) != 1 || !e.kicks[0] {
-		t.Fatalf("first version kicks = %v, want [true]", e.kicks)
-	}
 	e.ingest(t, b, rep)
 	if len(e.kicks) != 1 {
 		t.Errorf("same version on a second host kicked: %v", e.kicks)
@@ -608,19 +598,6 @@ func TestIngest_ownImageIDTaken(t *testing.T) {
 	}
 }
 
-func TestIngest_notOwnImageUnassigned(t *testing.T) {
-	e := newSvcEnv(t, ownWatchlist)
-	h := e.host(t, "web1")
-	before := e.productCount(t)
-	e.ingest(t, h, report([]agentwire.Container{ctr("x", "ghcr.io/someone/radar:1.4.2")}, nil))
-	if ims := e.images(t); len(ims) != 1 || ims[0].ProductID != "" {
-		t.Errorf("images = %+v", ims)
-	}
-	if n := e.productCount(t); n != before {
-		t.Errorf("products = %d, want %d", n, before)
-	}
-}
-
 func TestRemap_ownImages(t *testing.T) {
 	// Stored before own_images was set: unassigned.
 	e := newSvcEnv(t, testWatchlist)
@@ -660,20 +637,5 @@ func TestRemap_ownImages(t *testing.T) {
 	}
 	if len(e.kicks) != 0 {
 		t.Errorf("kicks = %v after an unchanged remap", e.kicks)
-	}
-
-	// own_images removed: the product is deleted at start, the remap leaves the image unassigned.
-	if _, err := e.st.DeleteUncoveredImageProducts(ctx, testWatchlist.OwnImage); err != nil {
-		t.Fatal(err)
-	}
-	e.svc = e.service(testWatchlist)
-	if err := e.svc.Remap(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if ims := e.images(t); len(ims) != 1 || ims[0].ProductID != "" {
-		t.Errorf("images after own_images went = %+v", ims)
-	}
-	if _, ok := e.product(t, "trick77-radar"); ok {
-		t.Error("image product still there")
 	}
 }

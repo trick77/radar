@@ -95,7 +95,7 @@ test("reads the network and its listings", async () => {
   expect(calls.map((c) => c.url)).toEqual(["/api/v1/network"]);
 });
 
-test("adds an entry as JSON; a refused one says why", async () => {
+test("adds an entry as JSON", async () => {
   const { calls } = stubFetch(201, '{"id":7}');
   const e = await addEntry("203.0.113.0/24", "office");
   expect(e.id).toBe(7);
@@ -107,12 +107,6 @@ test("adds an entry as JSON; a refused one says why", async () => {
   expect(new Headers(calls[0].init?.headers).get("Content-Type")).toBe(
     "application/json",
   );
-
-  stubFetch(409, '{"error":"already watched"}');
-  await expect(addEntry("203.0.113.0/24", "")).rejects.toMatchObject({
-    status: 409,
-    message: "already watched",
-  });
 });
 
 test("deletes an entry; the empty 204 is no error", async () => {

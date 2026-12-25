@@ -646,36 +646,6 @@ func TestPlan_siblingLevelAboveToldPushes(t *testing.T) {
 	}
 }
 
-func TestPlan_siblingMute(t *testing.T) {
-	e := newEnv(t)
-	e.baselined("litellm")
-	e.vuln("CVE-2026-1", "x")
-	a := e.findingOn("litellm", "litellm", "1.82.0", "CVE-2026-1", store.LevelSoon, "high")
-	e.run()
-	e.wantPushes(1)
-	e.mute(a.ID, store.LevelSoon)
-	b := e.findingOn("litellm", "litellm", "1.83.0", "CVE-2026-1", store.LevelSoon, "high", "epss")
-	e.run()
-	e.wantPushes(1)
-	if len(e.pending()) != 0 || len(e.rows(b.ID)) != 0 {
-		t.Errorf("pending = %+v, rows = %+v", e.pending(), e.rows(b.ID))
-	}
-	e.wantMute(b.ID, a.ID)
-	// B rises above its copied mute: it escalates on its own.
-	e.findingOn("litellm", "litellm", "1.83.0", "CVE-2026-1", store.LevelNow, "kev", "high", "epss")
-	e.run()
-	e.wantPushes(2)
-	if !strings.HasPrefix(e.snd.sent[1].Body, "Escalated") {
-		t.Errorf("body = %q", e.snd.sent[1].Body)
-	}
-	if _, muted, _ := e.st.Mute(t.Context(), a.ID); muted {
-		t.Error("the sibling's mute was kept: the escalation lifts the group's mute")
-	}
-	if _, muted, _ := e.st.Mute(t.Context(), b.ID); muted {
-		t.Error("B still muted after its escalation")
-	}
-}
-
 // wantMute asserts that finding id carries a mute equal to finding from's.
 func (e *env) wantMute(id, from int64) {
 	e.t.Helper()

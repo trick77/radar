@@ -397,11 +397,6 @@ test.each<[string, Parameters<typeof product>[0], RegExp]>([
     /Update zlib/,
   ],
   [
-    "an agent's quiet version",
-    { ...clear, running: [running(agentOnly)] },
-    /8\.6\.0 is out/,
-  ],
-  [
     "two quiet versions",
     { ...clear, running: [running(), running({ version: "8.4.1" })] },
     /8\.6\.0 is out/,

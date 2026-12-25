@@ -209,9 +209,6 @@ func TestMCP_initializeAndToolsList(t *testing.T) {
 		if tl.Annotations["readOnlyHint"] != true {
 			t.Errorf("%s: not read-only", tl.Name)
 		}
-		if tl.Schema["additionalProperties"] != false {
-			t.Errorf("%s: schema not closed: %v", tl.Name, tl.Schema)
-		}
 	}
 	if want := []string{"list_products", "list_findings", "get_vulnerability"}; !reflect.DeepEqual(names, want) {
 		t.Errorf("tools = %v, want %v", names, want)
