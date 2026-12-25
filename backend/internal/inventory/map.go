@@ -480,15 +480,6 @@ var (
 	releaseFields = regexp.MustCompile(`^(?:\d+!)?(\d+(?:\.\d+)*)`)
 )
 
-// Version picks the running version from an image tag, falling back to the OCI version label; "" when
-// neither gives one.
-func Version(sc vercmp.Scheme, tag, label string) string {
-	if v := versionFrom(sc, tag); v != "" {
-		return v
-	}
-	return versionFrom(sc, label)
-}
-
 // leadingDigits is the number a tag or label starts with, after versionFrom's prefix stripping.
 var leadingDigits = regexp.MustCompile(`^\d+`)
 

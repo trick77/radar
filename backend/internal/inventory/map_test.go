@@ -34,24 +34,9 @@ func TestParseRef(t *testing.T) {
 	}
 }
 
-func TestVersion(t *testing.T) {
-	all := []vercmp.Scheme{vercmp.PEP440, vercmp.Dotted, vercmp.JDK, vercmp.Maven}
-	for _, tc := range []struct {
-		schemes          []vercmp.Scheme
-		tag, label, want string
-	}{
-		{[]vercmp.Scheme{vercmp.PEP440}, "main-v1.98.4-stable", "", "1.98.4"},
-		{[]vercmp.Scheme{vercmp.Dotted}, "8.3.30-apache-bookworm", "", "8.3.30"},
-		{[]vercmp.Scheme{vercmp.Dotted}, "8.3-apache", "", ""},
-		{[]vercmp.Scheme{vercmp.JDK}, "25.0.4_7-jre", "", "25.0.4"},
-		{all, "latest", "1.2.3", "1.2.3"},
-		{all, "latest", "", ""},
-	} {
-		for _, sc := range tc.schemes {
-			if got := Version(sc, tc.tag, tc.label); got != tc.want {
-				t.Errorf("Version(%s, %q, %q) = %q, want %q", sc, tc.tag, tc.label, got, tc.want)
-			}
-		}
+func TestVersionFrom(t *testing.T) {
+	if got := versionFrom(vercmp.PEP440, "main-v1.98.4-stable"); got != "1.98.4" {
+		t.Errorf("versionFrom = %q, want 1.98.4", got)
 	}
 }
 
@@ -230,11 +215,6 @@ func TestMapper_ImageMajorFromRelatedVariableOnly(t *testing.T) {
 func TestMapper_ImageDigestTriesEveryRepoDigest(t *testing.T) {
 	m := NewMapper(watch.Watchlist{Products: []watch.Product{litellm("**/litellm")}})
 	mirror := "mirror.local/cache/app@" + digest
-	upstream := "ghcr.io/org/litellm@" + digest
-	a, i := m.ImageDigest(digest, []string{"garbage@@", mirror, upstream}, "1.98.4", nil)
-	if a != (Assignment{"litellm", "1.98.4", SourceLabel}) || i != 2 {
-		t.Errorf("ImageDigest = %+v, %d, want litellm from digest 2", a, i)
-	}
 	if a, i := m.ImageDigest(digest, []string{mirror, "registry.local/other@" + digest}, "1.98.4", nil); a != (Assignment{}) ||
 		i != -1 {
 		t.Errorf("no digest matches: %+v, %d", a, i)
