@@ -64,6 +64,24 @@ type entryRequest struct {
 
 // parseSubject reads an address or CIDR as a prefix without host bits, an address as one of its full length.
 // IPv4 in IPv6 becomes IPv4; a zone is refused.
+// v4First orders two addresses or networks for the page: IPv4 before IPv6 (the owner's rule; as text 2001:… sorts
+// before 203.…), then by address, the wider first. What does not parse comes last.
+func v4First(x, y string) int {
+	xp, xok := parseSubject(x)
+	yp, yok := parseSubject(y)
+	if !xok || !yok {
+		return cmp.Or(cmp.Compare(btoi(!xok), btoi(!yok)), cmp.Compare(x, y))
+	}
+	return cmp.Or(xp.Addr().Compare(yp.Addr()), cmp.Compare(xp.Bits(), yp.Bits()))
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
 func parseSubject(text string) (netip.Prefix, bool) {
 	if !strings.Contains(text, "/") {
 		ip, err := netip.ParseAddr(text)
@@ -388,6 +406,7 @@ func (n *netReader) entryRow(e store.NetEntry) EntryRow {
 		}
 		row.Addresses = append(row.Addresses, addr)
 	}
+	slices.SortStableFunc(row.Addresses, func(x, y EntryAddress) int { return v4First(x.Address, y.Address) })
 	n.past(e, &row)
 	for _, a := range e.Earlier {
 		row.Earlier = append(row.Earlier, EarlierAddress{Address: a.Address, From: ts(a.FirstSeen), Until: ts(*a.Until)})
@@ -499,7 +518,7 @@ func (a *api) network(w http.ResponseWriter, r *http.Request) {
 	for _, nn := range n.networks {
 		out.Networks = append(out.Networks, n.networkRow(nn))
 	}
-	slices.SortFunc(out.Networks, func(x, y NetworkRow) int { return cmp.Compare(x.Prefix, y.Prefix) })
+	slices.SortFunc(out.Networks, func(x, y NetworkRow) int { return v4First(x.Prefix, y.Prefix) })
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
 

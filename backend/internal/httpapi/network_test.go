@@ -332,6 +332,31 @@ func TestNetworkList_pastOfAnEarlierAddress(t *testing.T) {
 	}
 }
 
+// IPv4 comes before IPv6, in a domain's addresses and in the networks: as text it is the other way round.
+func TestNetworkList_v4First(t *testing.T) {
+	fx := newFixture(t)
+	domain := fx.addEntry(t, "www.example.org", "")
+	fx.leadsTo(t, domain, now, "2001:db8::1", "203.0.113.10", "198.51.100.7", "2001:db8::")
+	must(t, fx.st.PutNetNetworks(ctx, []store.NetNetwork{{Prefix: "2001:db8::/32", ASN: 64500, Listed: -1},
+		{Prefix: "203.0.113.0/24", ASN: 64500, Listed: -1}, {Prefix: "198.51.100.0/24", ASN: 64500, Listed: -1},
+		{Prefix: "198.51.100.0/22", ASN: 64500, Listed: -1}}))
+
+	var got NetworkList
+	fx.getJSON(t, "/api/v1/network", &got)
+	var addrs, nets []string
+	for _, a := range got.Entries[0].Addresses {
+		addrs = append(addrs, a.Address)
+	}
+	for _, n := range got.Networks {
+		nets = append(nets, n.Prefix)
+	}
+	wantEqual(t, "addresses", addrs, []string{"198.51.100.7", "203.0.113.10", "2001:db8::", "2001:db8::1"})
+	wantEqual(t, "networks", nets, []string{"198.51.100.0/22", "198.51.100.0/24", "203.0.113.0/24", "2001:db8::/32"})
+	if v4First("203.0.113.1", "nonsense") >= 0 || v4First("nonsense", "2001:db8::1") <= 0 || v4First("b", "a") <= 0 {
+		t.Error("what does not parse comes last, by its text")
+	}
+}
+
 // With nested announced networks each address counts for its narrowest one; a domain can still lead into several.
 func TestNetworkList_nestedNetworks(t *testing.T) {
 	fx := newFixture(t)
