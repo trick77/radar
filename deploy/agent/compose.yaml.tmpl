@@ -8,6 +8,9 @@ services:
   radar-agent:
     image: ghcr.io/trick77/radar-agent:latest
     restart: unless-stopped
+    labels:
+      # Lets the host's ship-agent pull and restart this service.
+      ship.deploy: "true"
     # distroless nonroot; the socket is root:docker 0660, so it needs the host's docker gid (group_add below).
     user: "65532:65532"
     read_only: true
