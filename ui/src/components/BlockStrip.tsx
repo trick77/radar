@@ -78,7 +78,7 @@ export function BlockStrip({ n, e }: { n: NetworkRow; e: EntryRow }) {
         <span className="ver">{n.first}</span>
         {(ours || near) && (
           <span className="blk-near">
-            {ours && <span className="blk-key">you</span>}
+            {ours && <span className="blk-key" title="You" />}
             {near}
           </span>
         )}
