@@ -46,7 +46,7 @@ function entry(over: Partial<EntryRow> = {}): EntryRow {
     addresses: [addr(value)],
     earlier: [],
     error: "",
-    lastChecked: hoursAgo(2),
+    lastChecked: hoursAgo(2.5),
     listings: [],
     past: [],
     cleanSince: null,
@@ -518,8 +518,8 @@ test("an entry says what it has behind it", async () => {
       entry({
         id: 3,
         value: "192.0.2.9",
-        cleanSince: hoursAgo(24 * 9),
-        past: [{ from: hoursAgo(24 * 12), until: hoursAgo(24 * 9) }],
+        cleanSince: hoursAgo(24 * 9.5),
+        past: [{ from: hoursAgo(24 * 12), until: hoursAgo(24 * 9.5) }],
       }),
       entry({
         id: 4,
