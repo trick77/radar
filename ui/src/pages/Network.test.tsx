@@ -363,7 +363,11 @@ test("fewer, nothing to compare with, IPv6 and an empty block", async () => {
             near: 0,
             hood: "198.51.100.0/24",
           }),
-          addr("2001:db8::1", { network: "2001:db8::/32" }),
+          addr("2001:db8::1", {
+            network: "2001:db8::/32",
+            near: 2,
+            hood: "2001:db8::/48",
+          }),
           addr("192.0.2.9", { network: "192.0.2.0/24" }),
         ],
       }),
@@ -411,7 +415,9 @@ test("fewer, nothing to compare with, IPv6 and an empty block", async () => {
   expect(six).toHaveTextContent("in this block");
   expect(six).not.toHaveTextContent("%");
   expect(six.querySelector("svg")).toBeNull();
-  expect(within(six).getByRole("img")).toBeInTheDocument();
+  // Too large for a strip of its parts; who is next door still says something.
+  expect(within(six).queryByRole("img")).toBeNull();
+  expect(six).toHaveTextContent("2 of them next to you, in 2001:db8::/48");
 
   const empty = block("192.0.2.0/24");
   expect(empty).toHaveTextContent("None listed");

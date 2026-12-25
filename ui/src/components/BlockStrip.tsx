@@ -1,7 +1,7 @@
 // An announced network from its first address to its last, cut into equal
 // parts: the brighter a part, the more of it is on threat feeds. The parts
-// with something of ours in them are framed. Other people's listings are
-// information: grey, never red. Red is a listing of our own.
+// with something of ours in them have a colour of their own. Other people's
+// listings are information: grey, never red. Red is a listing of our own.
 import type { CSSProperties } from "react";
 
 import type { EntryRow, NetworkRow } from "../api/types";
@@ -24,10 +24,20 @@ function nearText(n: NetworkRow, e: EntryRow): string {
 
 export function BlockStrip({ n, e }: { n: NetworkRow; e: EntryRow }) {
   if (n.cells.length === 0) return null;
+  const near = nearText(n, e);
+  // An IPv6 network is too large for its parts to say anything: a part of a
+  // /32 is a /38. What is left is how many are next to the entry.
+  if (n.size === null)
+    return near ? (
+      <div className="blk">
+        <div className="blk-cap">
+          <span className="blk-near">{near}</span>
+        </div>
+      </div>
+    ) : null;
   const max = Math.max(1, ...n.cells);
   const marked = (i: number, listed: boolean) =>
     n.marks.some((m) => m.listed === listed && m.from <= i && i <= m.to);
-  const near = nearText(n, e);
   return (
     <div className="blk">
       <div
@@ -47,19 +57,23 @@ export function BlockStrip({ n, e }: { n: NetworkRow; e: EntryRow }) {
                   .join(" ") || undefined
               }
               style={
-                c > 0 && !hit
+                c > 0 && !hit && !marked(i, false)
                   ? ({ "--lit": 0.18 + 0.72 * (c / max) } as CSSProperties)
                   : undefined
               }
               data-n={c}
-              title={c > 0 ? `${c} listed` : undefined}
+              title={
+                [marked(i, false) && "Yours", c > 0 && `${c} listed`]
+                  .filter(Boolean)
+                  .join(", ") || undefined
+              }
             />
           );
         })}
       </div>
       <div className="blk-cap">
         <span className="ver">{n.first}</span>
-        {near && <span className="blk-near">{near}</span>}
+        {near && <span className="blk-near keyed">{near}</span>}
         <span className="ver">{n.last}</span>
       </div>
     </div>
