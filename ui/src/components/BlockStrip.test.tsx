@@ -87,12 +87,12 @@ test("ours is framed over its whole run, a listing of ours is red", () => {
   expect(parts[2].style.getPropertyValue("--lit")).toBe("");
   expect(parts[1]).toHaveAttribute("title", "Yours, 1 listed");
   // The colour has its key, also without a sentence about the neighbours.
-  expect(screen.getByText("you")).toHaveClass("blk-key");
+  expect(screen.getByTitle("You")).toHaveClass("blk-key");
 });
 
 test("a strip with nothing of ours in it has no key", () => {
   render(<BlockStrip n={network()} e={entry([])} />);
-  expect(screen.queryByText("you")).toBeNull();
+  expect(screen.queryByTitle("You")).toBeNull();
 });
 
 test("says how many are next to the entry's addresses in this network", () => {

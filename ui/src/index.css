@@ -1594,18 +1594,12 @@ body {
     outline-offset: 1px;
     z-index: 1;
   }
-  /* The key to it: the colour with its word, apart from the sentence about
-     the listed, whose colour it is not. */
+  /* The key to it: the colour alone, the owner wanted no word with it. */
   .blk-key {
-    margin-right: 12px;
-    color: var(--color-own);
-  }
-  .blk-key::before {
-    content: "";
     display: inline-block;
     width: 8px;
     height: 8px;
-    margin-right: 6px;
+    margin-right: 8px;
     background: var(--color-own);
   }
   /* Not .hit: that is the line of a listing under an entry. */
