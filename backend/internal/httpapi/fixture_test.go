@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -14,6 +13,7 @@ import (
 	"github.com/trick77/radar/internal/inventory"
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
+	"github.com/trick77/radar/internal/store/storetest"
 	"github.com/trick77/radar/internal/vercmp"
 	"github.com/trick77/radar/internal/watch"
 )
@@ -68,9 +68,7 @@ func day(s string) time.Time {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "app.db"))
-	must(t, err)
-	t.Cleanup(func() { _ = st.Close() })
+	st := storetest.Open(t)
 	wl := watch.Watchlist{Products: []watch.Product{
 		{ID: "litellm", Name: "LiteLLM", Kind: watch.KindPyPI, Package: "litellm", Running: []string{"1.98.4"},
 			Icon: "llm", Note: "proxy"},
@@ -82,7 +80,7 @@ func newFixture(t *testing.T) *fixture {
 		{ID: "php", Name: "PHP", Kind: watch.KindPHP, Running: []string{"8.1.2", "8.3.30"}},
 		{ID: "quiet", Name: "Quiet", Kind: watch.KindPackagist, Package: "acme/quiet"},
 	}}
-	_, err = st.SyncWatchlist(ctx, wl, day("2026-10-01"))
+	_, err := st.SyncWatchlist(ctx, wl, day("2026-10-01"))
 	must(t, err)
 	must(t, st.SetBaseline(ctx, "litellm", day("2026-10-02")))
 

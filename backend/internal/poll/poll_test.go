@@ -6,7 +6,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -21,6 +20,7 @@ import (
 	"github.com/trick77/radar/internal/source/repofile"
 	"github.com/trick77/radar/internal/source/signal"
 	"github.com/trick77/radar/internal/store"
+	"github.com/trick77/radar/internal/store/storetest"
 	"github.com/trick77/radar/internal/vercmp"
 	"github.com/trick77/radar/internal/watch"
 )
@@ -312,11 +312,7 @@ type env struct {
 
 func newEnv(t *testing.T, products ...watch.Product) *env {
 	t.Helper()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "app.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
+	st := storetest.Open(t)
 	e := &env{st: st, src: newFake(), clk: &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)}}
 	e.sync(t, products...)
 	e.p = New(Options{Store: st, Sources: e.src, Now: e.clk.Now, OnChange: func() { e.changes.Add(1) }})
@@ -657,11 +653,7 @@ func TestSourceFailure(t *testing.T) {
 func TestRun(t *testing.T) {
 	p := litellmProduct
 	p.Repo = ""
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "app.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = st.Close() }()
+	st := storetest.Open(t)
 	if _, err := st.SyncWatchlist(ctx, watch.Watchlist{Products: []watch.Product{p}}, time.Unix(1_700_000_000, 0)); err != nil {
 		t.Fatal(err)
 	}

@@ -4,23 +4,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/trick77/radar/internal/store"
+	"github.com/trick77/radar/internal/store/storetest"
 )
 
 var now = time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
 
 func openStore(t *testing.T) *store.Store {
 	t.Helper()
-	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "app.db"))
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
+	st := storetest.Open(t)
 	return st
 }
 
