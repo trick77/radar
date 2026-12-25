@@ -82,8 +82,10 @@ test("ours is framed over its whole run, a listing of ours is red", () => {
     "ours struck",
     "",
   ]);
-  // Red is the colour of the part, not a shade of grey.
+  // Ours and red are the colour of the part, not a shade of grey.
+  expect(parts[1].style.getPropertyValue("--lit")).toBe("");
   expect(parts[2].style.getPropertyValue("--lit")).toBe("");
+  expect(parts[1]).toHaveAttribute("title", "Yours, 1 listed");
 });
 
 test("says how many are next to the entry's addresses in this network", () => {
@@ -106,6 +108,22 @@ test("says how many are next to the entry's addresses in this network", () => {
       "1,234 of them next to you, in 198.51.100.0/24; None of them in 198.51.120.0/24",
     ),
   ).toBeInTheDocument();
+});
+
+test("an IPv6 network has no strip, only who is next door", () => {
+  const six = network({ prefix: "2001:db8::/32", size: null });
+  const { container, rerender } = render(
+    <BlockStrip
+      n={six}
+      e={entry([{ network: six.prefix, near: 2, hood: "2001:db8::/48" }])}
+    />,
+  );
+  expect(screen.queryByRole("img")).toBeNull();
+  expect(container).toHaveTextContent(
+    /^2 of them next to you, in 2001:db8::\/48$/,
+  );
+  rerender(<BlockStrip n={six} e={entry([])} />);
+  expect(container).toBeEmptyDOMElement();
 });
 
 test("a network whose parts were not counted has no strip", () => {

@@ -57,6 +57,9 @@
   /* The red of now as text: its own is too dark to read on charcoal. */
   --color-danger: #f0a09c;
   --color-success: var(--color-safe);
+  /* What is the owner's own, where it stands among other people's: a colour
+     that is no state. Never red or amber, those read as a threat. */
+  --color-own: #6aa3d8;
   --font-sans:
     "Radar Sans", system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --font-serif: "Radar Serif", Georgia, "Times New Roman", Times, serif;
@@ -1586,9 +1589,19 @@ body {
     background: rgb(250 249 245 / var(--lit));
   }
   .blk-strip i.ours {
-    outline: 1px solid var(--color-ink);
+    background: var(--color-own);
+    outline: 1px solid var(--color-own);
     outline-offset: 1px;
     z-index: 1;
+  }
+  /* The key to it, in front of the sentence that says "you". */
+  .blk-near.keyed::before {
+    content: "";
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin-right: 6px;
+    background: var(--color-own);
   }
   /* Not .hit: that is the line of a listing under an entry. */
   .blk-strip i.struck {
