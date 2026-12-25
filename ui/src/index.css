@@ -1594,8 +1594,13 @@ body {
     outline-offset: 1px;
     z-index: 1;
   }
-  /* The key to it, in front of the sentence that says "you". */
-  .blk-near.keyed::before {
+  /* The key to it: the colour with its word, apart from the sentence about
+     the listed, whose colour it is not. */
+  .blk-key {
+    margin-right: 12px;
+    color: var(--color-own);
+  }
+  .blk-key::before {
     content: "";
     display: inline-block;
     width: 8px;
