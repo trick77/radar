@@ -52,7 +52,7 @@ test("nav, source health and a sign-out form that posts", () => {
   // The last answer of a source, not when the response was built.
   expect(screen.getByText(/^Checked/)).toHaveTextContent("Checked 1 h ago");
   expect(screen.getByText("Jan")).toBeInTheDocument();
-  const form = screen.getByRole("button", { name: "Sign out" }).closest("form");
+  const form = screen.getByRole("button", { name: "Log out" }).closest("form");
   expect(form).toHaveAttribute("method", "post");
   expect(form).toHaveAttribute("action", "/logout");
 });
