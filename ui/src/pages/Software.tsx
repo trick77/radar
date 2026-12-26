@@ -861,7 +861,16 @@ export function SoftwarePage({ state }: { state: ApiState<OverviewData> }) {
         <Loaded data={data} reload={reload} />
       ) : (
         <>
-          <h1 className="title">Software</h1>
+          <h1 className={error ? "sr-only" : "title"}>
+            <span className="sr-only">Software</span>
+            {!error && (
+              <span
+                className="bone skeleton"
+                style={{ width: 230 }}
+                aria-hidden="true"
+              />
+            )}
+          </h1>
           {!error &&
             [1, 2, 3].map((i) => (
               <span key={i} className="skeleton skeleton-block" />

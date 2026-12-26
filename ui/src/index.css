@@ -225,9 +225,14 @@ body {
   .pad {
     padding: 16px 0;
   }
-  .title + .panel,
-  .title + .error-note + .panel {
+  .sr-only + .error-note + .panel {
     margin-top: 32px;
+  }
+  .sr-only + .error-note {
+    margin-top: 0;
+  }
+  .error-note + .lead.say {
+    margin-top: 24px;
   }
   .empty {
     padding: 16px 0;
@@ -261,13 +266,6 @@ body {
     font-size: 30px;
     line-height: 1.2;
   }
-  /* A page whose first sentence says how things stand: its name stands small
-     above it. */
-  .title.kick {
-    max-width: none;
-    color: var(--color-muted);
-    font: 400 14px/1.5 var(--font-sans);
-  }
   .lead {
     margin: 12px 0 0;
     max-width: 90ch;
@@ -280,7 +278,7 @@ body {
   }
   .lead.say {
     max-width: 24ch;
-    margin-top: 4px;
+    margin-top: 0;
     color: var(--color-ink);
     font: 400 44px/1.1 var(--font-serif);
     text-wrap: balance;
@@ -947,7 +945,7 @@ body {
     flex-wrap: wrap;
     gap: 8px;
     align-items: center;
-    margin: 32px 0 24px;
+    margin: 0 0 24px;
   }
   .chip,
   .select {
@@ -1461,6 +1459,9 @@ body {
   .net-head > :first-child {
     flex: 1 1 280px;
     min-width: 0;
+  }
+  .net-head .sr-only + .lead {
+    margin-top: 0;
   }
   .net-head .addform {
     margin: 0;
@@ -2077,9 +2078,6 @@ body {
   .title,
   .lead.say {
     font-size: 30px;
-  }
-  .title.kick {
-    font-size: 14px;
   }
   .title-long {
     font-size: 23px;

@@ -112,7 +112,7 @@ export function FindingsPage({
 
   return (
     <>
-      <h1 className="title">Findings</h1>
+      <h1 className="sr-only">Findings</h1>
       <div className="filters" role="group" aria-label="Filters">
         <span className="flabel">Type</span>
         <div className="contents" role="group" aria-label="Type">
