@@ -443,7 +443,7 @@ export function NetworkPage() {
     <>
       <div className="net-head">
         <div>
-          <h1 className="title">Network</h1>
+          <h1 className="sr-only">Network</h1>
           <p className="lead lead-line">
             {data
               ? data.entries.length > 0 && (

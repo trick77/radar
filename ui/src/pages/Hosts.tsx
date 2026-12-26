@@ -85,7 +85,7 @@ export function HostsPage() {
   const hosts = data?.hosts;
   return (
     <>
-      <h1 className="title">Hosts</h1>
+      <h1 className="sr-only">Hosts</h1>
       {error && <ErrorNote error={error} onRetry={reload} stale={!!data} />}
       <div className="panel">
         <table className="t t-cards">
