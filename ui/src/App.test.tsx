@@ -56,6 +56,6 @@ test("keeps sign-out in the header when me fails", async () => {
   render(<App />);
   await screen.findByText(/^Checked/);
   await waitFor(() => expect(me).toHaveBeenCalled());
-  expect(screen.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Log out" })).toBeInTheDocument();
   expect(screen.queryByText("admin token")).toBeNull();
 });

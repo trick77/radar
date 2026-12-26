@@ -91,8 +91,8 @@ export function Header({
               be fired by a prefetch. A real post also signs out when the
               bundle is broken; the login page it lands on is server-rendered. */}
           <form method="post" action="/logout">
-            <button type="submit" className="signout" aria-label="Sign out">
-              Sign out
+            <button type="submit" className="signout" aria-label="Log out">
+              Log out
             </button>
           </form>
         </div>
