@@ -62,7 +62,7 @@
   --color-own: #6aa3d8;
   /* Only the line under the active nav entry: no state, so neither the red
      nor the ochre above. */
-  --color-accent: #e8833a;
+  --color-accent: #c6613f;
   --font-sans:
     "Radar Sans", system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --font-serif: "Radar Serif", Georgia, "Times New Roman", Times, serif;
