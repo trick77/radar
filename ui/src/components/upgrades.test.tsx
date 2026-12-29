@@ -23,7 +23,7 @@ import {
   upgrade,
 } from "../test/fixtures";
 import { ExposureBars, maxOpenBars, months, position } from "./Exposure";
-import { FixTrack } from "./FixTrack";
+import { FixFacts } from "./FixFacts";
 import { nofixReason, UpgradeCell } from "./Upgrade";
 import { openText, stepsFor, UpgradeSteps } from "./UpgradeSteps";
 
@@ -231,52 +231,63 @@ test("nofixReason leaves versions with letters to the hub", () => {
   expect(f("2.5.1", "2.4.9")).toBe("older-line");
 });
 
-test.each<[string, Partial<FindingRow>, string]>([
+test.each<[string, Partial<FindingRow>, string, string]>([
   // The advisory names a beta; the release that carries the fix is 8.3.36.
   [
     "the release over the advisory's version",
     { fixedIn: "8.3.36-beta.1", fixRelease: "8.3.36" },
-    "8.3.36: first fixed",
+    "and every release between it and the fix",
+    "8.3.36first fixed",
   ],
-  ["no known fix", { fixedIn: "" }, "no release with the fix known"],
+  [
+    "no known fix",
+    { fixedIn: "" },
+    "and every release after it so far",
+    "no fix yetno release with the fix known",
+  ],
   // Never a downgrade, also where the hub names no reason.
   [
     "a version below the running one",
     { action: "watch", fixedIn: "8.2.9" },
-    "fixed only in 8.2.9, an older line",
+    "and every release of this line",
+    "no fix for this linefixed only in 8.2.9, an older line",
   ],
   [
     "a watch finding fixed in a prerelease",
     { action: "watch", fixedIn: "8.4.0-rc1", nofixReason: "prerelease" },
-    "8.4.0-rc1: no stable fix yet",
+    "and every stable release after it",
+    "no stable fix yetonly in prerelease 8.4.0-rc1",
   ],
-])("FixTrack: %s", (name, over, want) => {
-  const { container } = render(<FixTrack f={finding(over)} named={false} />);
-  expect(screen.getByRole("img")).toHaveAccessibleName(
-    `php 8.3.30, which you run, is affected; ${want}`,
+])("FixFacts: %s", (name, over, also, fixed) => {
+  const { container } = render(<FixFacts f={finding(over)} named={false} />);
+  expect(container.querySelector("dl")).toHaveTextContent(
+    `You run8.3.30PHPAffectedyour version${also}Fixed in${fixed}`,
   );
-  // What the label says is on the page too.
-  expect(container).toHaveTextContent(want.replace(/^.*: /, ""));
-  expect(container.querySelectorAll(".track-fix")).toHaveLength(
+  // Only a stable fix ahead is drawn.
+  expect(container.querySelectorAll(".ray")).toHaveLength(
     name.startsWith("the release") ? 1 : 0,
   );
 });
 
-test("FixTrack marks a fix ahead, never one on an older line", () => {
-  const { container, rerender } = render(<FixTrack f={finding()} named />);
-  expect(container.querySelector(".track-fix")).not.toBeNull();
-  expect(screen.getByText("PHP")).toBeInTheDocument();
-  rerender(<FixTrack f={bazarrFinding()} named={false} />);
-  expect(container.querySelector(".track-fix")).toBeNull();
-  expect(container.querySelector(".track-pre")).not.toBeNull();
+test("FixFacts draws a fix ahead, never one to wait for", () => {
+  const { container, rerender } = render(<FixFacts f={finding()} named />);
+  expect(container.querySelector(".ray")).not.toBeNull();
+  expect(container.querySelector(".fixfacts-name")).toHaveTextContent("PHP");
+  rerender(<FixFacts f={finding({ verdict: "unknown" })} named={false} />);
+  expect(container.querySelector(".fixfacts-name")).toBeNull();
+  expect(container.querySelector(".fixfacts-hit")).toHaveTextContent(
+    "possibly your version",
+  );
+  rerender(<FixFacts f={bazarrFinding()} named={false} />);
+  expect(container.querySelector(".ray")).toBeNull();
   rerender(
-    <FixTrack
+    <FixFacts
       f={bazarrFinding({ fixedIn: "1.5.9", nofixReason: "older-line" })}
       named={false}
     />,
   );
-  expect(container.querySelector(".track-pre")).toBeNull();
-  expect(screen.getByRole("img")).toHaveAccessibleName(
-    "bazarr 1.6.2, which you run, is affected; fixed only in 1.5.9, an older line",
+  expect(container.querySelector(".ray")).toBeNull();
+  expect(container.querySelector("dl")).toHaveTextContent(
+    "Fixed inno fix for this linefixed only in 1.5.9, an older line",
   );
 });

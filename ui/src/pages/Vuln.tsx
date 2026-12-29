@@ -1,6 +1,6 @@
-// A vulnerability: what to do about it, where your version stands on the way to
-// the fix, why it matters, and where it was reported.
-import { Fragment } from "react";
+// A vulnerability: what it is in plain words, what to do about it, where your
+// version stands, why it matters, and where it was reported.
+import { Fragment, useState } from "react";
 
 import { getVuln } from "../api/client";
 import type {
@@ -11,11 +11,10 @@ import type {
   VulnDetail,
 } from "../api/types";
 import { Cell } from "../components/Cell";
-import { Dot } from "../components/Dot";
 import { Empty } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
 import { epssText, epssUrgent } from "../components/FindingsTable";
-import { FixTrack } from "../components/FixTrack";
+import { FixFacts } from "../components/FixFacts";
 import {
   findingAction,
   LevelBadge,
@@ -43,9 +42,6 @@ import {
 import { useApi } from "../data";
 import { Link, usePageTitle } from "../router";
 import { rowClick } from "./Overview";
-
-// A summary this long reads as a paragraph, not as a heading.
-const titleMax = 160;
 
 // verdictText says the level and why in words: "Patch now: exploited in the
 // wild, critical severity".
@@ -174,14 +170,11 @@ function Why({ v }: { v: VulnDetail }) {
       <h2 className="h2">
         {urgent ? "Why it is urgent" : "How serious it is"}
       </h2>
-      <ul className="why panel rows plainlist">
+      <ul className="why plainlist">
         {reasons(v).map((r) => (
-          <li key={r.what} className={r.hit ? "hit" : undefined}>
-            <Dot tone={r.hit ? "bad" : undefined} />
-            <div>
-              <div className="why-what">{r.what}</div>
-              <div className="why-more">{r.more}</div>
-            </div>
+          <li key={r.what} className={r.hit ? "why-hit" : undefined}>
+            <div className="why-what">{r.what}</div>
+            <div className="why-more">{r.more}</div>
           </li>
         ))}
       </ul>
@@ -239,7 +232,7 @@ function Verdict({ v }: { v: VulnDetail }) {
   const open = v.findings.filter(isOpen);
   if (open.length === 0) {
     return (
-      <section className="panel slate">
+      <section className="slate slate-clear">
         <h2 className="verdict text-safe">{verdictTitle(v)}</h2>
       </section>
     );
@@ -250,68 +243,47 @@ function Verdict({ v }: { v: VulnDetail }) {
   const oldest = open.reduce((a, b) =>
     Date.parse(b.firstSeen) < Date.parse(a.firstSeen) ? b : a,
   );
-  const advisory = v.records.find((r) => !r.withdrawn && safeUrl(r.url));
   const tracks = uniqBy(open, (f) =>
     [f.productId, f.component, f.version, f.fixedIn].join("\n"),
   );
   return (
-    <section className="panel slate">
-      <div className="slate-head">
-        <div>
-          <h2 className="verdict">{verdictTitle(v)}</h2>
-          <p className="verdict-sub">
-            You run{" "}
-            {uniqBy(open, (f) => `${f.productId}\n${f.running}`).map((f, i) => (
-              <Fragment key={f.id}>
-                {i > 0 && ", "}
-                <Link
-                  className="pname"
-                  to={`/p/${encodeURIComponent(f.productId)}`}
-                >
-                  {f.productName}
-                </Link>{" "}
-                <span className="ver">{f.running}</span>
-              </Fragment>
-            ))}
-            , open for {span(oldest.firstSeen, now)}.
-            {fix.perVersion > 0 &&
-              !open.every(isWaiting) &&
-              " The versions need different upgrades."}
-          </p>
-          {up.note && !waiting && (
-            <p className="verdict-sub warn-t">
-              {up.target === fix.version
-                ? `${fix.version} ${up.note}`
-                : up.note}
-            </p>
-          )}
-        </div>
-        {advisory && (
-          <a
-            className="btn btn-pri"
-            href={safeUrl(advisory.url)}
-            target="_blank"
-            rel="noreferrer noopener"
-          >
-            Open advisory
-          </a>
-        )}
-      </div>
+    <section className={`slate slate-${v.level}`}>
+      <h2 className="verdict">{verdictTitle(v)}</h2>
+      <p className="verdict-sub">
+        You run{" "}
+        {uniqBy(open, (f) => `${f.productId}\n${f.running}`).map((f, i) => (
+          <Fragment key={f.id}>
+            {i > 0 && ", "}
+            <Link
+              className="pname"
+              to={`/p/${encodeURIComponent(f.productId)}`}
+            >
+              {f.productName}
+            </Link>{" "}
+            <span className="ver">{f.running}</span>
+          </Fragment>
+        ))}
+        , open for {span(oldest.firstSeen, now)}.
+        {fix.perVersion > 0 &&
+          !open.every(isWaiting) &&
+          " The versions need different upgrades."}
+      </p>
+      {up.note && !waiting && (
+        <p className="verdict-sub warn-t">
+          {up.target === fix.version ? `${fix.version} ${up.note}` : up.note}
+        </p>
+      )}
       {tracks.slice(0, maxTracks).map((f) => (
-        <FixTrack
-          key={f.id}
-          f={f}
-          named={tracks.length > 1 || partOf(f) !== f.productName}
-        />
+        <FixFacts key={f.id} f={f} named={tracks.length > 1} />
       ))}
     </section>
   );
 }
 
 // Prose is a generated text, always with who wrote it.
-function Prose({ row }: { row: TextRow }) {
+function Prose({ row, lead }: { row: TextRow; lead?: boolean }) {
   return (
-    <div className="panel pad">
+    <div className={lead ? "vlead" : "panel pad"}>
       <p className="prose">{row.text}</p>
       <span className="l2 mt-3">
         Written by {row.model} from the sources below, {formatDate(row.at)}.
@@ -320,12 +292,20 @@ function Prose({ row }: { row: TextRow }) {
   );
 }
 
+// AffectsYou lists the findings: the open ones, and under a row that opens
+// them the resolved ones, which are history. The action is a column only
+// where open rows can differ in it.
 function AffectsYou({ findings }: { findings: FindingRow[] }) {
+  const [more, setMore] = useState(false);
+  const open = findings.filter(isOpen);
+  const done = findings.filter((f) => !isOpen(f));
+  const folded = open.length > 0 && done.length > 0;
+  const action = open.length > 1;
   return (
     <table className="t t-cards">
       <thead>
         <tr>
-          <th>Action</th>
+          {action && <th>Action</th>}
           <th>Product</th>
           <th>Component</th>
           <th>Running</th>
@@ -334,45 +314,66 @@ function AffectsYou({ findings }: { findings: FindingRow[] }) {
         </tr>
       </thead>
       <tbody>
-        {findings.map((f) => {
-          const to = `/p/${encodeURIComponent(f.productId)}`;
-          return (
-            <tr
-              key={f.id}
-              className={`go${f.resolvedAt || f.muted ? " quiet" : ""}`}
-              onClick={rowClick(to)}
-            >
-              <Cell label="Action">
-                <LevelBadge level={findingAction(f)} />
-              </Cell>
-              <Cell className="cell-head">
-                <Link className="pname" to={to}>
-                  {f.productName}
-                </Link>
-              </Cell>
-              <Cell label="Component">
-                {f.component} <span className="code">{f.version}</span>
-              </Cell>
-              <Cell label="Running" className="ver">
-                {f.running}
-              </Cell>
-              <Cell label="Verdict">
-                {f.resolvedAt
-                  ? `resolved ${formatDate(f.resolvedAt)}`
-                  : f.verdict === "affected"
-                    ? "affected"
-                    : "unverified"}
-                {f.muted && <span className="text-muted">, muted</span>}
-              </Cell>
-              <Cell label="Upgrade to" className="ver">
-                <UpgradeCell f={f} />
-              </Cell>
-            </tr>
-          );
-        })}
+        {open.map(row)}
+        {folded && (
+          <tr className="more-rows">
+            <td colSpan={action ? 6 : 5}>
+              <button
+                type="button"
+                aria-expanded={more}
+                onClick={() => setMore(!more)}
+              >
+                {done.length} resolved earlier
+              </button>
+            </td>
+          </tr>
+        )}
+        {(more || !folded) && done.map(row)}
       </tbody>
     </table>
   );
+
+  function row(f: FindingRow) {
+    const to = `/p/${encodeURIComponent(f.productId)}`;
+    return (
+      <tr
+        key={f.id}
+        className={`go${f.resolvedAt || f.muted ? " quiet" : ""}`}
+        onClick={rowClick(to)}
+      >
+        {action &&
+          (isOpen(f) ? (
+            <Cell label="Action">
+              <LevelBadge level={findingAction(f)} />
+            </Cell>
+          ) : (
+            <td />
+          ))}
+        <Cell className="cell-head">
+          <Link className="pname" to={to}>
+            {f.productName}
+          </Link>
+        </Cell>
+        <Cell label="Component">
+          {f.component} <span className="code">{f.version}</span>
+        </Cell>
+        <Cell label="Running" className="ver">
+          {f.running}
+        </Cell>
+        <Cell label="Verdict">
+          {f.resolvedAt
+            ? `resolved ${formatDate(f.resolvedAt)}`
+            : f.verdict === "affected"
+              ? "affected"
+              : "unverified"}
+          {f.muted && <span className="text-muted">, muted</span>}
+        </Cell>
+        <Cell label="Upgrade to" className="ver">
+          <UpgradeCell f={f} />
+        </Cell>
+      </tr>
+    );
+  }
 }
 
 function uniq(xs: string[]): string[] {
@@ -503,21 +504,48 @@ function Sources({ records }: { records: RecordRow[] }) {
   );
 }
 
-function Head({ v }: { v: VulnDetail }) {
-  const long = !v.summary || v.summary.length > titleMax;
-  const ids = [...(long ? [] : [v.id]), ...v.aliases, ...v.cwes];
+// otherIds are the names the page's own id does not already say: an alias
+// that only wraps it (DEBIAN-CVE-… around CVE-…) is the same name again.
+export function otherIds(v: Pick<VulnDetail, "id" | "aliases" | "cwes">) {
+  return [...v.aliases.filter((a) => !a.includes(v.id)), ...v.cwes];
+}
+
+// Head is the one line that names the page: where it hangs, its id once, and
+// the way to the advisory.
+function Head({ id, v }: { id: string; v?: VulnDetail }) {
+  const ids = v ? otherIds(v) : [];
+  const advisory = v?.records.find((r) => !r.withdrawn && safeUrl(r.url));
   return (
-    <>
-      <h1 className="title title-long">{long ? v.id : v.summary}</h1>
-      {ids.length > 0 && <p className="srcline code">{ids.join(", ")}</p>}
-      {long && v.summary && <p className="lead">{v.summary}</p>}
-    </>
+    <div className="vhead">
+      <div className="crumb">
+        <Link to="/">Overview</Link> /
+      </div>
+      <h1 className="code">{v?.id ?? id}</h1>
+      {ids.length > 0 && (
+        <span className="vhead-ids code">{ids.join(", ")}</span>
+      )}
+      {advisory && (
+        <a
+          className="btn btn-pri"
+          href={safeUrl(advisory.url)}
+          target="_blank"
+          rel="noreferrer noopener"
+        >
+          Open advisory
+        </a>
+      )}
+    </div>
   );
 }
 
 function Body({ v }: { v: VulnDetail }) {
-  const showDetails =
-    v.details.trim() !== "" && v.details.trim() !== v.summary.trim();
+  const summary = v.summary.trim();
+  const details = v.details.trim();
+  // The generated text leads the page; without one the advisory's own summary
+  // does, and otherwise that summary stands with the advisory text below.
+  const source = [v.plain ? summary : "", details === summary ? "" : details]
+    .filter(Boolean)
+    .join("\n\n");
   // The verdict says a single, plain, open finding in full; the table is for
   // everything else.
   const table =
@@ -525,7 +553,15 @@ function Body({ v }: { v: VulnDetail }) {
     v.findings.some((f) => !isOpen(f) || f.muted || f.verdict !== "affected");
   return (
     <>
-      <Head v={v} />
+      {v.plain ? (
+        <Prose row={v.plain} lead />
+      ) : (
+        summary && (
+          <div className="vlead">
+            <p className="prose">{summary}</p>
+          </div>
+        )
+      )}
       <Verdict v={v} />
       {table && (
         <>
@@ -535,23 +571,21 @@ function Body({ v }: { v: VulnDetail }) {
           </div>
         </>
       )}
+      <Why v={v} />
       <div className="cols">
         <div className="min-w-0">
-          <Why v={v} />
           <section>
             <h2 className="h2">Affected versions</h2>
             <div className="panel pad">
               <Affected v={v} />
             </div>
           </section>
+          <section>
+            <h2 className="h2">Sources</h2>
+            <Sources records={v.records} />
+          </section>
         </div>
         <div className="min-w-0">
-          {v.plain && (
-            <section>
-              <h2 className="h2">In plain words</h2>
-              <Prose row={v.plain} />
-            </section>
-          )}
           {v.needs && (
             <section>
               <h2 className="h2">What an attacker needs</h2>
@@ -562,18 +596,14 @@ function Body({ v }: { v: VulnDetail }) {
             <h2 className="h2">What happened</h2>
             <Timeline rows={v.timeline} />
           </section>
-          <section>
-            <h2 className="h2">Sources</h2>
-            <Sources records={v.records} />
-          </section>
         </div>
       </div>
-      {showDetails && (
+      {source && (
         <>
           <h2 className="h2">
             Advisory text <small>as the source wrote it</small>
           </h2>
-          <div className="panel pad details">{v.details}</div>
+          <div className="panel pad details">{source}</div>
         </>
       )}
     </>
@@ -587,17 +617,12 @@ export function VulnPage({ id }: { id: string }) {
   if (missing) return <NotFound what="vulnerability" />;
   return (
     <>
-      <div className="crumb">
-        <Link to="/">Overview</Link> / {data?.id ?? id}
-      </div>
+      <Head id={id} v={data ?? undefined} />
       {error && <ErrorNote error={error} onRetry={reload} stale={!!data} />}
       {data ? (
         <Body v={data} />
       ) : (
-        <>
-          <h1 className="title title-long">{id}</h1>
-          {!error && <span className="skeleton skeleton-block" />}
-        </>
+        !error && <span className="skeleton skeleton-block" />
       )}
     </>
   );

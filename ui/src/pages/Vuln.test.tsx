@@ -193,23 +193,34 @@ test("byPackage merges and runningFor ties versions to packages", () => {
 test("renders the vulnerability page", async () => {
   getVulnMock.mockResolvedValue(java());
   render(<VulnPage id="CVE-2026-114938" />);
-  expect(
-    await screen.findByRole("heading", {
-      name: "Java4Shell: remote code execution in Base64 decoding",
-    }),
-  ).toBeInTheDocument();
-  expect(document.title).toBe(`Radar${ensp}·${ensp}CVE-2026-114938`);
-  const verdict = screen.getByRole("heading", {
+  const verdict = await screen.findByRole("heading", {
     name: "Patch now: upgrade Java 25 to 25.0.5.1",
   });
-  expect(verdict.closest(".slate")).toHaveTextContent(
-    "You run Java 25 25.0.4, open for 43 days.",
+  expect(document.title).toBe(`Radar${ensp}·${ensp}CVE-2026-114938`);
+  // The id names the page once, with the names that say something else.
+  const head = screen.getByRole("heading", { level: 1 });
+  expect(head).toHaveTextContent(/^CVE-2026-114938$/);
+  expect(head.closest(".vhead")).toHaveTextContent(
+    "Overview /CVE-2026-114938GHSA-6g7j-4xh3-xq2q, CWE-122Open advisory",
   );
+  // The plain words lead, before the verdict and without a heading.
+  const lead = document.querySelector(".vlead")!;
+  expect(lead).toHaveTextContent("A memory bug in the decoder.");
   expect(
-    screen.getByRole("img", {
-      name: "java 25.0.4, which you run, is affected; 25.0.5.1: first fixed",
-    }),
-  ).toBeInTheDocument();
+    lead.compareDocumentPosition(verdict) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "In plain words" })).toBeNull();
+  const slate = verdict.closest<HTMLElement>(".slate")!;
+  expect(slate).toHaveClass("slate-now");
+  expect(slate).toHaveTextContent("You run Java 25 25.0.4, open for 43 days.");
+  expect(slate.querySelector("dl")).toHaveTextContent(
+    "You run25.0.4Java 25" +
+      "Affectedyour versionand every release between it and the fix" +
+      "Fixed in25.0.5.1first fixed",
+  );
+  expect(slate.querySelector(".ray")).toHaveTextContent(
+    "affected versionsfixed versionsyou run this25.0.4first fixed25.0.5.1",
+  );
   // One plain finding is said in full above: no table repeats it.
   expect(screen.queryByRole("heading", { name: "What you run" })).toBeNull();
   expect(
@@ -228,6 +239,10 @@ test("renders the vulnerability page", async () => {
   ).toHaveLength(2);
   expect(screen.getByText(/<b>not html<\/b>/)).toBeInTheDocument();
   expect(document.querySelector(".details b")).toBeNull();
+  // The advisory's own summary stands with its text once the plain words lead.
+  expect(document.querySelector(".details")).toHaveTextContent(
+    /^Java4Shell: remote code execution in Base64 decoding\s+Line one\./,
+  );
 
   expect(screen.getByText("your 25.0.4 is affected")).toBeInTheDocument();
 
@@ -256,12 +271,28 @@ test("a fixed release with known vulnerabilities points to the clean one", async
   expect(verdict.closest(".slate")).toHaveTextContent(
     "25.0.5.1 fixes this but has 2 known vulnerabilities",
   );
-  expect(
-    screen.getByRole("img", { name: /which you run/ }),
-  ).toHaveAccessibleName(/25\.0\.6: fixed, nothing else known$/);
+  expect(verdict.closest(".slate")?.querySelector("dl")).toHaveTextContent(
+    /Fixed in25\.0\.6fixed, nothing else known$/,
+  );
 });
 
-test("several findings: a track each, and a table", async () => {
+test("without plain words the advisory's summary leads", async () => {
+  const v = java();
+  v.plain = null;
+  v.aliases = ["DEBIAN-CVE-2026-114938"];
+  v.cwes = [];
+  getVulnMock.mockResolvedValue(v);
+  render(<VulnPage id="CVE-2026-114938" />);
+  await screen.findByRole("heading", { name: /^Patch now/ });
+  expect(document.querySelector(".vlead")).toHaveTextContent(
+    /^Java4Shell: remote code execution in Base64 decoding$/,
+  );
+  expect(document.querySelector(".details")).toHaveTextContent(/^Line one\./);
+  // An alias that only wraps the id is the same name again.
+  expect(document.querySelector(".vhead-ids")).toBeNull();
+});
+
+test("several findings: facts for each, and a table", async () => {
   const v = java();
   const spring = finding({
     id: 2,
@@ -281,10 +312,25 @@ test("several findings: a track each, and a table", async () => {
   });
   const slate = verdict.closest<HTMLElement>(".slate")!;
   expect(slate).toHaveTextContent("The versions need different upgrades.");
-  expect(within(slate).getAllByRole("img")).toHaveLength(2);
+  expect(slate.querySelectorAll(".fixfacts")).toHaveLength(2);
+  expect(slate.querySelectorAll(".fixfacts-name")[1]).toHaveTextContent(
+    "Spring Boot, tomcat",
+  );
   expect(slate).not.toHaveTextContent("Old");
+  // What is open stands in the table, what is resolved folded under it.
   const table = screen.getByRole("table");
   expect(within(table).getAllByRole("row")).toHaveLength(4);
+  expect(within(table).getByText("Action")).toBeInTheDocument();
+  expect(within(table).queryByText("Old")).toBeNull();
+  const more = within(table).getByRole("button", {
+    name: "1 resolved earlier",
+  });
+  expect(more).toHaveAttribute("aria-expanded", "false");
+  fireEvent.click(more);
+  expect(more).toHaveAttribute("aria-expanded", "true");
+  expect(within(table).getAllByRole("row")).toHaveLength(5);
+  expect(within(table).getByText("Old")).toBeInTheDocument();
+  expect(window.location.pathname).toBe("/");
   fireEvent.click(within(table).getByText("3.4.0"));
   expect(window.location.pathname).toBe("/p/spring-boot");
 });
@@ -303,10 +349,11 @@ test("a single finding in a library names the library", async () => {
   ];
   getVulnMock.mockResolvedValue(v);
   render(<VulnPage id="CVE-2026-114938" />);
-  await screen.findByRole("img", { name: /which you run/ });
-  expect(document.querySelector(".track-name")).toHaveTextContent(
-    "myapp, golang.org/x/net",
+  await screen.findByRole("heading", { name: /^Watch/ });
+  expect(document.querySelector(".fixfacts dl")).toHaveTextContent(
+    "You runv0.22.0golang.org/x/net in myapp 1.2.0",
   );
+  expect(document.querySelector(".slate")).toHaveClass("slate-watch");
 });
 
 test("verdictTitle names the library whose version the fix is", () => {
@@ -386,7 +433,10 @@ test.each<[string, Partial<FindingRow>, string]>([
     await screen.findByRole("heading", { name: `No fix yet: ${sub}` }),
   ).toBeInTheDocument();
   expect(screen.queryByText(/upgrade/i)).toBeNull();
-  expect(document.querySelector(".track-fix")).toBeNull();
+  expect(document.querySelector(".ray")).toBeNull();
+  expect(document.querySelector(".fixfacts dl")).toHaveTextContent(
+    `Fixed inno image yet${sub}`,
+  );
 });
 
 test("an unknown vuln shows Not found, other errors say so", async () => {
