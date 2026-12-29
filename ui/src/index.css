@@ -236,7 +236,7 @@ body {
   .sr-only + .error-note {
     margin-top: 0;
   }
-  .error-note + .lead.say {
+  .error-note + div > .lead.say {
     margin-top: 24px;
   }
   .empty {
@@ -1657,9 +1657,7 @@ body {
     min-height: 24px;
     line-height: 24px;
   }
-  /* The sentence runs over two lines in all but the shortest case. */
   .lead.say.lead-line {
-    min-height: 2.08em;
     line-height: 1.04;
   }
   /* In a line of text, so the line keeps its height. */
