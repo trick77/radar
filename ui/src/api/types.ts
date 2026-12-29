@@ -146,6 +146,9 @@ export type NewestFinding = {
   fixedIn: string;
   nofixReason?: NofixReason;
   nofixRelease?: string;
+  // component is the package the finding is in when the product is an own
+  // image: Radar does not know whether the image uses it.
+  component?: string;
 };
 
 export type ProductRow = {
@@ -165,8 +168,9 @@ export type ProductRow = {
   due: NewestFinding | null;
   // shield is the newest unmuted finding of level now that is exploited or has
   // a public exploit, without a stable fix or any known fixed version: nothing
-  // to install, so the product goes offline or is shielded. One of verdict
-  // unknown is in due instead.
+  // to install, so the product goes offline or is shielded; with a component,
+  // whether the product uses it is to be checked first. One of verdict unknown
+  // is in due instead.
   shield: NewestFinding | null;
   baselined: boolean;
   // latestCheck is the check of latest; null when not checked.
