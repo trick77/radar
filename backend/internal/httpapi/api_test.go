@@ -373,6 +373,29 @@ func TestOverview_dueSkipsMuted(t *testing.T) {
 	}
 }
 
+func TestOverview_exposureMuted(t *testing.T) {
+	fx := newFixture(t)
+	must(t, fx.st.SetMute(ctx, store.Mute{FindingID: fx.f1.ID, MutedAt: now, Level: fx.f1.Level}))
+	want := map[string]bool{fx.f1.VulnID: true, fx.f2.VulnID: false}
+	muted := func(rows []ExposureRow) map[string]bool {
+		out := map[string]bool{}
+		for _, r := range rows {
+			out[r.VulnID] = r.Muted
+		}
+		return out
+	}
+	var ov Overview
+	fx.getJSON(t, "/api/v1/overview", &ov)
+	if got := muted(ov.Exposure["litellm"]); !reflect.DeepEqual(got, want) {
+		t.Errorf("overview muted = %v, want %v", got, want)
+	}
+	var d ProductDetail
+	fx.getJSON(t, "/api/v1/products/litellm", &d)
+	if got := muted(d.Exposure); !reflect.DeepEqual(got, want) {
+		t.Errorf("product muted = %v, want %v", got, want)
+	}
+}
+
 func TestOverview_watchlistVersionReportedByAgent(t *testing.T) {
 	fx := newFixture(t)
 	other, err := fx.st.AddHost(ctx, "web2", []byte("other-hash"), now)
