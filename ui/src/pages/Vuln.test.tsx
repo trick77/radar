@@ -326,6 +326,23 @@ test("verdictTitle names the library whose version the fix is", () => {
   expect(verdictTitle(v)).toBe("Nothing running is affected");
 });
 
+test("verdictTitle of a library nobody knows a fix for names no upgrade", () => {
+  const v = java();
+  v.level = "nofix";
+  v.triggers = ["critical"];
+  v.findings = [
+    finding({
+      component: "glibc",
+      version: "2.41",
+      running: "0.1.27",
+      fixedIn: "",
+      action: "nofix",
+      nofixReason: "unknown",
+    }),
+  ];
+  expect(verdictTitle(v)).toBe("No fix yet: critical severity");
+});
+
 test("reasons put what speaks for urgency first", () => {
   const { signals } = java();
   const rs = reasons({

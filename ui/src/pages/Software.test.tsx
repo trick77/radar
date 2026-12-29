@@ -52,6 +52,13 @@ function state(over: Partial<ApiState<Overview>> = {}): ApiState<Overview> {
   };
 }
 
+function soonUpgrade() {
+  return product({
+    level: "soon",
+    running: [running({ upgrade: upgrade({ level: "soon" }) })],
+  });
+}
+
 const lane = (name: string) => screen.getByRole("region", { name });
 const now = Date.now();
 
@@ -109,6 +116,16 @@ test.each<[string, Partial<Overview>, string]>([
       ],
     },
     "No upgrade known for Stuck",
+  ],
+  [
+    "exploited without a fix, another soon",
+    { products: [bazarr({ shield: bazarr().newest }), soonUpgrade()] },
+    "No upgrade known for Bazarr",
+  ],
+  [
+    "waiting for a fix, another soon",
+    { products: [bazarr(), soonUpgrade()] },
+    "One upgrade to do soon",
   ],
   ["no fix", { products: [bazarr()] }, "Nothing to install yet"],
   [
@@ -244,13 +261,19 @@ test("a more urgent library goes before the product's own release", () => {
 });
 
 test("an urgent finding without a known fix claims no upgrade", () => {
-  const p = product({ running: [running()] });
-  p.newest = { ...p.newest!, fixedIn: "" };
+  const p = product({ level: "nofix", running: [running()] });
+  p.newest = {
+    ...p.newest!,
+    level: "nofix",
+    fixedIn: "",
+    nofixReason: "unknown",
+  };
   const o = overview({ products: [p] });
   expect(headline(o, now).title).toBe("Nothing to install yet");
   render(<SoftwarePage state={state({ data: o })} />);
+  expect(lane("PHP")).toHaveClass("lane-nofix");
   expect(lane("PHP")).toHaveTextContent(
-    "No upgrade knownNo release with the fix known",
+    "no fix yetno release with the fix known",
   );
 });
 
