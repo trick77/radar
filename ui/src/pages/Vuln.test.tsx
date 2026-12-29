@@ -338,20 +338,23 @@ test("several findings: facts for each, and a table", async () => {
 test("a single finding in a library names the library", async () => {
   const v = java();
   v.level = "watch";
-  v.findings = [
+  const lib = (id: number, running: string) =>
     finding({
+      id,
       productName: "myapp",
       component: "golang.org/x/net",
       version: "v0.22.0",
-      running: "1.2.0",
+      running,
       action: "watch",
-    }),
-  ];
+    });
+  // Two product versions with the same library share the facts, both named.
+  v.findings = [lib(1, "1.2.0"), lib(2, "1.3.0")];
   getVulnMock.mockResolvedValue(v);
   render(<VulnPage id="CVE-2026-114938" />);
   await screen.findByRole("heading", { name: /^Watch/ });
+  expect(document.querySelectorAll(".fixfacts")).toHaveLength(1);
   expect(document.querySelector(".fixfacts dl")).toHaveTextContent(
-    "You runv0.22.0golang.org/x/net in myapp 1.2.0",
+    "You runv0.22.0golang.org/x/net in myapp 1.2.0, 1.3.0",
   );
   expect(document.querySelector(".slate")).toHaveClass("slate-watch");
 });

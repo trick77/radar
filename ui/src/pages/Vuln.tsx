@@ -243,9 +243,12 @@ function Verdict({ v }: { v: VulnDetail }) {
   const oldest = open.reduce((a, b) =>
     Date.parse(b.firstSeen) < Date.parse(a.firstSeen) ? b : a,
   );
-  const tracks = uniqBy(open, (f) =>
-    [f.productId, f.component, f.version, f.fixedIn].join("\n"),
-  );
+  // Findings that differ only in the product version share their facts.
+  const trackKey = (f: FindingRow) =>
+    [f.productId, f.component, f.version, f.fixedIn].join("\n");
+  const tracks = uniqBy(open, trackKey);
+  const runningOf = (t: FindingRow) =>
+    uniq(open.filter((f) => trackKey(f) === trackKey(t)).map((f) => f.running));
   return (
     <section className={`slate slate-${v.level}`}>
       <h2 className="verdict">{verdictTitle(v)}</h2>
@@ -274,7 +277,12 @@ function Verdict({ v }: { v: VulnDetail }) {
         </p>
       )}
       {tracks.slice(0, maxTracks).map((f) => (
-        <FixFacts key={f.id} f={f} named={tracks.length > 1} />
+        <FixFacts
+          key={f.id}
+          f={f}
+          named={tracks.length > 1}
+          running={runningOf(f)}
+        />
       ))}
     </section>
   );

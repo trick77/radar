@@ -17,7 +17,17 @@ function alsoHit(stable: boolean, reason: NofixReason | undefined): string {
   return "and every release after it so far";
 }
 
-export function FixFacts({ f, named }: { f: FindingRow; named: boolean }) {
+// running are the product versions the fact stands for, when findings that
+// differ only in that were merged into f; f's own otherwise.
+export function FixFacts({
+  f,
+  named,
+  running = [f.running],
+}: {
+  f: FindingRow;
+  named: boolean;
+  running?: string[];
+}) {
   const reason = nofixReason(f);
   // A fix that is no upgrade target (a prerelease, an older line, no image)
   // is said in words, never drawn ahead of the version.
@@ -29,6 +39,11 @@ export function FixFacts({ f, named }: { f: FindingRow; named: boolean }) {
       ? "fixed, nothing else known"
       : "first fixed";
   const part = f.component !== f.productId && f.version !== f.running;
+  // A fix the advisory names but no release is known to carry is still named.
+  const waitNote =
+    f.fixedIn && (reason ?? "unknown") === "unknown"
+      ? `the advisory names ${f.fixedIn}, no release with it known`
+      : words.sub;
   return (
     <div className="fixfacts">
       {named && (
@@ -47,7 +62,7 @@ export function FixFacts({ f, named }: { f: FindingRow; named: boolean }) {
             {part ? (
               <>
                 {f.component} in {f.productName}{" "}
-                <span className="ver">{f.running}</span>
+                <span className="ver">{running.join(", ")}</span>
               </>
             ) : (
               f.productName
@@ -70,7 +85,7 @@ export function FixFacts({ f, named }: { f: FindingRow; named: boolean }) {
           ) : (
             <dd>{words.text}</dd>
           )}
-          <dd className="l2">{stable ? fixNote : words.sub}</dd>
+          <dd className="l2">{stable ? fixNote : waitNote}</dd>
         </div>
       </dl>
       {stable && (

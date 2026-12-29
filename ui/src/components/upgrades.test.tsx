@@ -245,6 +245,13 @@ test.each<[string, Partial<FindingRow>, string, string]>([
     "and every release after it so far",
     "no fix yetno release with the fix known",
   ],
+  // The advisory's version is named also where no release carries it yet.
+  [
+    "a fix no release is known for",
+    { action: "nofix", fixedIn: "8.3.40", nofixReason: "unknown" },
+    "and every release after it so far",
+    "no fix yetthe advisory names 8.3.40, no release with it known",
+  ],
   // Never a downgrade, also where the hub names no reason.
   [
     "a version below the running one",
