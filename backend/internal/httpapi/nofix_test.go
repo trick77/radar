@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/trick77/radar/internal/level"
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
 )
@@ -200,6 +201,7 @@ func TestNoFix_shieldWithoutFixedVersion(t *testing.T) {
 	// spring-framework is a library of boot, whose releases are stored.
 	f3 := fx.f3
 	f3.Level, f3.FixedIn, f3.CleanIn, f3.FixKnown = store.LevelNow, "", "", nil
+	f3.Triggers = []string{level.TriggerKEV}
 	save(f3)
 	check("boot", fx.f3.VulnID, "")
 	other := fx.f3
@@ -208,6 +210,60 @@ func TestNoFix_shieldWithoutFixedVersion(t *testing.T) {
 	check("boot", fx.f3.VulnID, fx.f1.VulnID)
 	if row := fx.overviewRow(t, "boot"); row.Due.Level != store.LevelSoon || row.Running[0].Upgrade == nil {
 		t.Errorf("due = %+v, upgrade = %+v, want the soon upgrade", row.Due, row.Running[0].Upgrade)
+	}
+}
+
+// TestNoFix_shieldNeedsEvidence: without a fix only what is exploited or has a public exploit takes a product offline;
+// any other now finding waits for its fix, whether the product's own or a library's (boot, whose patchability cannot
+// be told), and hides no upgrade.
+func TestNoFix_shieldNeedsEvidence(t *testing.T) {
+	for _, tt := range []struct {
+		triggers []string
+		shield   bool
+	}{
+		{[]string{level.TriggerCritical}, false},
+		{[]string{level.TriggerEPSS}, false},
+		{[]string{level.TriggerCritical, level.TriggerEPSS}, false},
+		{[]string{level.TriggerKEV}, true},
+		{[]string{level.TriggerExploit}, true},
+		{[]string{level.TriggerCompromised}, true},
+		{[]string{level.TriggerKEV, level.TriggerCritical}, true},
+	} {
+		fx := newFixture(t)
+		_, err := fx.st.PutReleases(ctx, "litellm", "litellm", []source.Release{{Version: "1.98.4"},
+			{Version: "1.99.1rc1", Prerelease: true}}, now)
+		must(t, err)
+		for _, f := range []store.Finding{fx.f1, fx.f3} {
+			f.Level, f.Triggers = store.LevelNow, tt.triggers
+			if f.ProductID == "boot" {
+				f.FixedIn, f.CleanIn, f.FixKnown = "", "", nil
+			}
+			_, _, err := fx.st.SaveFinding(ctx, &f)
+			must(t, err)
+			row := fx.overviewRow(t, f.ProductID)
+			if tt.shield {
+				if row.Shield == nil || row.Shield.VulnID != f.VulnID ||
+					!slices.Equal(row.Shield.Triggers, tt.triggers) || row.Due != nil && row.Due.VulnID == f.VulnID {
+					t.Errorf("%s %v: shield = %+v, due = %+v", f.ProductID, tt.triggers, row.Shield, row.Due)
+				}
+				continue
+			}
+			if row.Shield != nil || row.Due == nil || row.Due.VulnID != f.VulnID || row.Due.Level != "nofix" {
+				t.Errorf("%s %v: shield = %+v, due = %+v, want it to wait", f.ProductID, tt.triggers, row.Shield,
+					row.Due)
+			}
+		}
+		if tt.shield {
+			continue
+		}
+		other := fx.f3
+		other.ID, other.VulnID = 0, fx.f1.VulnID
+		_, _, err = fx.st.SaveFinding(ctx, &other)
+		must(t, err)
+		if row := fx.overviewRow(t, "boot"); row.Due == nil || row.Due.VulnID != other.VulnID ||
+			row.Due.Level != store.LevelSoon {
+			t.Errorf("%v: due = %+v, want the soon upgrade", tt.triggers, row.Due)
+		}
 	}
 }
 

@@ -8,6 +8,15 @@ import (
 	"github.com/trick77/radar/internal/store"
 )
 
+func TestExploited(t *testing.T) {
+	_, all := Decide(Input{Severity: source.SeverityCritical, KEV: true, EPSS: 0.9, ExploitPublic: true,
+		Compromised: true})
+	got := slices.DeleteFunc(append(all, TriggerHigh, ""), func(s string) bool { return !Exploited(s) })
+	if want := []string{"compromised", "kev", "exploit"}; !slices.Equal(got, want) {
+		t.Errorf("evidence = %v, want %v", got, want)
+	}
+}
+
 func TestDecide(t *testing.T) {
 	tests := []struct {
 		name  string

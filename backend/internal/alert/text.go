@@ -33,10 +33,6 @@ const titleSep = " · "
 var strength = []string{level.TriggerCompromised, level.TriggerKEV, level.TriggerExploit, level.TriggerCritical,
 	level.TriggerEPSS, level.TriggerHigh}
 
-// strongTriggers push even on a finding already pushed at its level.
-var strongTriggers = map[string]bool{level.TriggerKEV: true, level.TriggerExploit: true,
-	level.TriggerCompromised: true}
-
 // triggerRank is a trigger's place in strength; an unknown trigger sorts last.
 func triggerRank(t string) int {
 	for i, s := range strength {

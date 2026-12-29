@@ -19,6 +19,7 @@ import (
 	"github.com/trick77/ship/kit/version"
 	"github.com/trick77/toolkit/notify"
 
+	"github.com/trick77/radar/internal/level"
 	"github.com/trick77/radar/internal/patch"
 	"github.com/trick77/radar/internal/store"
 )
@@ -906,9 +907,8 @@ func (p *planner) finding(ctx context.Context, prod store.Product, f store.Findi
 		return nil
 	}
 	push := (len(rows) == 0 && !sibRows) || store.LevelRank(f.Level) > topRank
-	for _, t := range fresh {
-		push = push || strongTriggers[t]
-	}
+	// Evidence of exploitation pushes even a finding already pushed at its level.
+	push = push || slices.ContainsFunc(fresh, level.Exploited)
 	if !push {
 		for _, t := range fresh {
 			if err := p.covered(ctx, f, t, coveredByEarlier); err != nil {
@@ -986,7 +986,7 @@ func (p *planner) mutedFinding(ctx context.Context, prod store.Product, f store.
 	fresh []string, told map[string]bool, sibTop int) (bool, error) {
 	var strong []string
 	for _, t := range fresh {
-		if strongTriggers[t] && !told[t] {
+		if level.Exploited(t) && !told[t] {
 			strong = append(strong, t)
 		}
 	}
