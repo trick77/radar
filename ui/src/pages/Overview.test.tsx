@@ -256,6 +256,18 @@ test.each<[string, Partial<Overview>, string, string]>([
   window.history.replaceState(null, "", "/");
 });
 
+test("names a vulnerability nobody described once", () => {
+  const p = exposed();
+  show({ products: [{ ...p, shield: { ...p.shield!, summary: "" } }] });
+  const [li] = rowsOf("Needs action");
+  expect(li.querySelector(".act-why")!.textContent).toBe(
+    "CVE-2026-7critical severity",
+  );
+  expect(within(li).getByRole("link")).toHaveAccessibleName(
+    "Take Bazarr offline or shield it CVE-2026-7",
+  );
+});
+
 test("says when nothing is due now", () => {
   const { unmount } = show({ products: [soonProduct("Java")] });
   expectHead("1 thing needs action", "It can wait a little");
