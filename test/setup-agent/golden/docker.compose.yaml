@@ -16,7 +16,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
       # SELinux-enforcing hosts: `- label=disable`, else the container may not connect to the socket.
     env_file:
       - .env
