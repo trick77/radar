@@ -10,6 +10,7 @@ import type {
   TextRow,
   VulnDetail,
 } from "../api/types";
+import { AffectedTable } from "../components/AffectedTable";
 import { Cell } from "../components/Cell";
 import { Empty } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
@@ -33,12 +34,11 @@ import {
   upgradeFor,
 } from "../components/Upgrade";
 import {
-  drawable,
+  comparable,
   inRange,
   isVersion,
   lowestVersion,
-  VersionBar,
-} from "../components/VersionBar";
+} from "../components/versions";
 import { useApi } from "../data";
 import { Link, usePageTitle } from "../router";
 import { rowClick } from "./Overview";
@@ -391,7 +391,7 @@ function uniq(xs: string[]): string[] {
 type Pkg = RecordRow["affected"][number];
 
 // byPackage merges the entries of one package: OSV lists a package once per
-// range, and its ranges belong on one axis.
+// range, and its ranges belong together.
 export function byPackage(affected: Pkg[]): Pkg[] {
   const out: Pkg[] = [];
   for (const a of affected) {
@@ -409,6 +409,7 @@ export function byPackage(affected: Pkg[]): Pkg[] {
 }
 
 // runningFor is, per package, the versions in use that a finding ties to it:
+// by the package the finding names (openssh for the component deb:openssh),
 // by the component's name in the package name (tomcat in
 // org.apache.tomcat.embed:tomcat-embed-core), else, when no package carries a
 // component's name (temurin-25 for java), by the version falling into the
@@ -418,8 +419,10 @@ export function runningFor(pkgs: Pkg[], findings: FindingRow[]): string[][] {
   const byName = pkgs.map((a) =>
     uniq(
       open
-        .filter((f) =>
-          a.package.toLowerCase().includes(f.component.toLowerCase()),
+        .filter(
+          (f) =>
+            (f.package !== "" && f.package === a.package) ||
+            a.package.toLowerCase().includes(f.component.toLowerCase()),
         )
         .map((f) => f.version),
     ),
@@ -431,7 +434,7 @@ export function runningFor(pkgs: Pkg[], findings: FindingRow[]): string[][] {
         .filter(
           (f) =>
             isVersion(f.version) &&
-            drawable(a.ranges, [f.version]) &&
+            comparable(a.ranges, [f.version]) &&
             a.ranges.some((r) => inRange(f.version, r)),
         )
         .map((f) => f.version),
@@ -442,11 +445,14 @@ export function runningFor(pkgs: Pkg[], findings: FindingRow[]): string[][] {
 function Affected({ v }: { v: VulnDetail }) {
   const recs = v.records.filter((r) => r.affected.length > 0);
   if (recs.length === 0) {
-    return <Empty>No source lists affected versions.</Empty>;
+    return (
+      <div className="panel pad">
+        <Empty>No source lists affected versions.</Empty>
+      </div>
+    );
   }
   return recs.map((rec) => {
     const pkgs = byPackage(rec.affected);
-    const running = runningFor(pkgs, v.findings);
     return (
       <div key={`${rec.source}-${rec.sourceId}`} className="range-rec">
         <div className="range-src">
@@ -454,16 +460,9 @@ function Affected({ v }: { v: VulnDetail }) {
           <span className="code">{rec.sourceId}</span>
           {rec.withdrawn && <span>withdrawn</span>}
         </div>
-        {pkgs.map((a, i) => (
-          <VersionBar
-            key={`${a.package}-${i}`}
-            pkg={a.package}
-            ecosystem={a.ecosystem}
-            ranges={a.ranges}
-            versions={a.versions}
-            running={running[i]}
-          />
-        ))}
+        <div className="panel">
+          <AffectedTable pkgs={pkgs} running={runningFor(pkgs, v.findings)} />
+        </div>
       </div>
     );
   });
@@ -580,14 +579,14 @@ function Body({ v }: { v: VulnDetail }) {
         </>
       )}
       <Why v={v} />
+      <section>
+        <h2 className="h2">
+          Affected versions <small>as the sources state them</small>
+        </h2>
+        <Affected v={v} />
+      </section>
       <div className="cols">
         <div className="min-w-0">
-          <section>
-            <h2 className="h2">Affected versions</h2>
-            <div className="panel pad">
-              <Affected v={v} />
-            </div>
-          </section>
           <section>
             <h2 className="h2">Sources</h2>
             <Sources records={v.records} />

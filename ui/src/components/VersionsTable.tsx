@@ -21,7 +21,7 @@ import {
 } from "./SetRunning";
 import { SeverityWord } from "./SignalChips";
 import { knownCount } from "./Upgrade";
-import { compareVersions } from "./VersionBar";
+import { compareVersions } from "./versions";
 
 // hostsOn is the hosts reported running a version, without the dropped ones:
 // silent past the drop age, they no longer count, as in the hub's own count.

@@ -270,15 +270,15 @@ test.each<[string, Partial<FindingRow>, string, string]>([
   expect(container.querySelector("dl")).toHaveTextContent(
     `You run8.3.30PHPAffectedyour version${also}Fixed in${fixed}`,
   );
-  // Only a stable fix ahead is drawn.
-  expect(container.querySelectorAll(".ray")).toHaveLength(
+  // Only a stable fix is named as the version to go to.
+  expect(container.querySelectorAll(".fix")).toHaveLength(
     name.startsWith("the release") ? 1 : 0,
   );
 });
 
-test("FixFacts draws a fix ahead, never one to wait for", () => {
+test("FixFacts names a fix ahead, never one to wait for", () => {
   const { container, rerender } = render(<FixFacts f={finding()} named />);
-  expect(container.querySelector(".ray")).not.toBeNull();
+  expect(container.querySelector(".fix")).not.toBeNull();
   expect(container.querySelector(".fixfacts-name")).toHaveTextContent("PHP");
   rerender(<FixFacts f={finding({ verdict: "unknown" })} named={false} />);
   expect(container.querySelector(".fixfacts-name")).toBeNull();
@@ -286,14 +286,14 @@ test("FixFacts draws a fix ahead, never one to wait for", () => {
     "possibly your version",
   );
   rerender(<FixFacts f={bazarrFinding()} named={false} />);
-  expect(container.querySelector(".ray")).toBeNull();
+  expect(container.querySelector(".fix")).toBeNull();
   rerender(
     <FixFacts
       f={bazarrFinding({ fixedIn: "1.5.9", nofixReason: "older-line" })}
       named={false}
     />,
   );
-  expect(container.querySelector(".ray")).toBeNull();
+  expect(container.querySelector(".fix")).toBeNull();
   expect(container.querySelector("dl")).toHaveTextContent(
     "Fixed inno fix for this linefixed only in 1.5.9, an older line",
   );

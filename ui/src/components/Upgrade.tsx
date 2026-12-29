@@ -7,7 +7,7 @@ import type {
 } from "../api/types";
 import { sep } from "../router";
 import { findingAction } from "./LevelBadge";
-import { compareVersions } from "./VersionBar";
+import { compareVersions } from "./versions";
 
 // knownCount says "1 known vulnerability" or "3 known vulnerabilities".
 export function knownCount(n: number): string {
