@@ -160,7 +160,7 @@ export function headline(
     const title = `${inWords(n)} ${n === 1 ? "upgrade" : "upgrades"} to do ${level}`;
     // What is most urgent goes first, also when nothing can be installed.
     const stuck = o.products.filter(
-      (p) => p.level === "now" && !findingsStale(p),
+      (p) => (p.level === "now" || p.shield) && !findingsStale(p),
     );
     if (level === "soon" && stuck.length > 0) {
       const who =
@@ -184,9 +184,8 @@ export function headline(
     const who = n === 1 ? "It closes" : "Together they close";
     return { title, sub: `${who} ${of}.${longest}` };
   }
-  // A now or soon product without an upgrade: a library whose advisory names
-  // no fixed version. Or its version was just replaced: the open findings are
-  // the old one's until the new one is judged.
+  // Something urgent without an upgrade: no fix is out. Or the version was just
+  // replaced: the open findings are the old one's until the new one is judged.
   const urgent = o.products.filter((p) =>
     ["now", "soon", "nofix"].includes(p.level),
   );

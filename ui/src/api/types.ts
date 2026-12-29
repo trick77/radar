@@ -161,8 +161,7 @@ export type ProductRow = {
   // level is the highest action of the open findings, clear when none is open.
   level: Action | "clear";
   newest: NewestFinding | null;
-  // due is newest without the muted findings and those shield is for; one of
-  // level now with nothing to install is nofix here.
+  // due is newest without the muted findings and those shield is for.
   due: NewestFinding | null;
   // shield is the newest unmuted finding of level now that is exploited or has
   // a public exploit, without a stable fix or any known fixed version: nothing
