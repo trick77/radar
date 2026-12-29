@@ -7,7 +7,7 @@ import {
 } from "@testing-library/react";
 
 import { setRunning } from "../api/client";
-import type { Overview, ProductDetail } from "../api/types";
+import type { Overview, ProductDetail, ProductRow } from "../api/types";
 import type { ApiState } from "../data";
 import { sep } from "../router";
 import {
@@ -118,11 +118,6 @@ test.each<[string, Partial<Overview>, string]>([
     "No upgrade known for Stuck",
   ],
   [
-    "exploited without a fix, another soon",
-    { products: [bazarr({ shield: bazarr().newest }), soonUpgrade()] },
-    "No upgrade known for Bazarr",
-  ],
-  [
     "waiting for a fix, another soon",
     { products: [bazarr(), soonUpgrade()] },
     "One upgrade to do soon",
@@ -149,6 +144,54 @@ test.each<[string, Partial<Overview>, string]>([
   const products = over.products ?? [];
   const counts = products[0]?.counts ?? clear.counts;
   expect(headline(overview({ ...over, counts }), now).title).toBe(title);
+});
+
+const exposed = (name = "Bazarr", over: Partial<ProductRow> = {}) =>
+  bazarr({ id: name, name, shield: bazarr().newest, ...over });
+const openFor = "3 findings are open. It has been open for 43 days.";
+
+test.each<[string, ProductRow[], string, string]>([
+  ["alone", [exposed()], "Take Bazarr offline or shield it", openFor],
+  [
+    "beside an upgrade to do now",
+    [product(), exposed()],
+    "Take Bazarr offline or shield it",
+    `One upgrade to do now. ${openFor}`,
+  ],
+  [
+    "beside one to do soon",
+    [soonUpgrade(), exposed()],
+    "Take Bazarr offline or shield it",
+    `One upgrade to do soon. ${openFor}`,
+  ],
+  [
+    "several",
+    [exposed(), product(), exposed("Radarr")],
+    "Take two products offline or shield them",
+    `One upgrade to do now. ${openFor}`,
+  ],
+  [
+    "of a version just replaced",
+    [exposed("Bazarr", { running: [running({ pending: true })] })],
+    "Being checked",
+    openFor,
+  ],
+])("the headline leads with a product to shield: %s", (_, products, t, sub) => {
+  expect(headline(overview({ products }), now)).toEqual({ title: t, sub });
+});
+
+test("a lane without a fix still names a less urgent upgrade", () => {
+  const p = exposed("Bazarr", {
+    running: [
+      running({
+        version: "1.6.2",
+        upgrade: upgrade({ version: "1.6.4", level: "soon" }),
+      }),
+    ],
+  });
+  render(<SoftwarePage state={state({ data: overview({ products: [p] }) })} />);
+  expect(lane("Bazarr")).toHaveClass("lane-nofix");
+  expect(lane("Bazarr")).toHaveTextContent("Less urgent: 1.6.2 to 1.6.4");
 });
 
 test("closesText", () => {
