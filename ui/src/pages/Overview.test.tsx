@@ -100,7 +100,7 @@ const soonProduct = (name: string) =>
 // has to be shielded.
 const exposed = (over = {}) => {
   const p = bazarr(over);
-  return { ...p, shield: p.newest };
+  return { ...p, due: null, shield: p.newest };
 };
 
 function show(
@@ -236,6 +236,24 @@ test.each<[string, Partial<NewestFinding>, string]>([
   expect(container.querySelector(".act-do .l2")!.textContent).toBe(
     `Runs 1.6.2 on 1 host. ${want}`,
   );
+});
+
+test("says when nobody verified that a finding affects the version", () => {
+  const p = exposed();
+  show({
+    products: [
+      { ...p, shield: { ...p.shield!, verdict: "unknown" } },
+      product({ due: found({ verdict: "unknown", triggers: [] }) }),
+      soonProduct("Java"),
+    ],
+  });
+  const row = (name: string) =>
+    region("Needs action").getByRole("link", { name }).closest("li")!;
+  expect(row("Bazarr")).toHaveTextContent(
+    "CVE-2026-7, critical severity, unverified",
+  );
+  expect(row("PHP")).toHaveTextContent("CVE-2026-1, unverified");
+  expect(row("Java")).not.toHaveTextContent("unverified");
 });
 
 test("a shield row for a version just replaced says it is being checked", () => {

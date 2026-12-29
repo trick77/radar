@@ -32,7 +32,7 @@ import {
   span,
   useNow,
 } from "../components/RelTime";
-import { triggerText } from "../components/SignalChips";
+import { triggerText, Unverified } from "../components/SignalChips";
 import { noFixWords } from "../components/Upgrade";
 import type { ApiState } from "../data";
 import { Link, usePageTitle } from "../router";
@@ -236,6 +236,11 @@ function FindingWhy({ f }: { f: NewestFinding }) {
           {f.vulnId}
         </Link>
         {triggers && `, ${triggers}`}
+        {f.verdict === "unknown" && (
+          <>
+            , <Unverified />
+          </>
+        )}
       </span>
     </>
   );

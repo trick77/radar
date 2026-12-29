@@ -25,6 +25,15 @@ export function SeverityWord({ severity }: { severity: Severity }) {
   );
 }
 
+// Unverified is said of a finding whose verdict is unknown.
+export function Unverified() {
+  return (
+    <span title="The advisory does not say which versions are affected">
+      unverified
+    </span>
+  );
+}
+
 export function SignalChips({ finding }: { finding: FindingRow }) {
   const { signals } = finding;
   return (
@@ -33,11 +42,8 @@ export function SignalChips({ finding }: { finding: FindingRow }) {
       {signals.exploit && <span className="pill pill-hot">exploit public</span>}
       <SeverityWord severity={signals.severity} />
       {finding.verdict === "unknown" && (
-        <span
-          className="pill"
-          title="The advisory does not say which versions are affected"
-        >
-          unverified
+        <span className="pill">
+          <Unverified />
         </span>
       )}
       {finding.muted && <span className="pill">muted</span>}

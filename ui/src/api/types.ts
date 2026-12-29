@@ -140,6 +140,7 @@ export type NewestFinding = {
   vulnId: string;
   summary: string;
   level: Action;
+  verdict: FindingRow["verdict"];
   firstSeen: string;
   triggers: string[];
   fixedIn: string;
