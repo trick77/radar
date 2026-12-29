@@ -222,11 +222,23 @@ export type Overview = {
 // without an open listing that can not be called clean: never matched against
 // a feed, or a domain that leads nowhere. lastChecked is the oldest last check,
 // null when there was none. listings are the open ones, muted ones included.
+// watched are the entries, listed first, then muted, unchecked, clean, each by
+// value.
 export type NetworkCounts = {
   entries: number;
   unchecked: number;
   lastChecked: string | null;
   listings: ListingRow[];
+  watched: WatchedRow[];
+};
+
+// WatchedRow is how one entry stands. feeds is the number of distinct feeds
+// still listing it, 0 unless listed; counted by the hub.
+export type WatchedRow = {
+  id: number;
+  value: string;
+  standing: "listed" | "muted" | "unchecked" | "clean";
+  feeds: number;
 };
 
 // FindingList: listings is unset from a hub that does not watch addresses yet.

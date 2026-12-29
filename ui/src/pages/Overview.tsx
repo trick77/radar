@@ -1,7 +1,7 @@
 // The overview: how software and network stand, then what needs action. All of
 // it comes with one answer, and the list of open length stands last, so nothing
 // moves once the page is there.
-import { useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 
 import type {
   Action,
@@ -10,13 +10,13 @@ import type {
   NewestFinding,
   Overview,
   ProductRow,
+  WatchedRow,
 } from "../api/types";
 import { Empty } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
 import { actions, LevelBadge } from "../components/LevelBadge";
 import { feedsText, ListingBadge } from "../components/Listing";
-import { NetVerdict } from "../components/NetVerdict";
-import { age, useNow } from "../components/RelTime";
+import { age, RelTime, useNow } from "../components/RelTime";
 import type { ApiState } from "../data";
 import { Link, usePageTitle } from "../router";
 import {
@@ -39,9 +39,9 @@ export {
 
 const productUrl = (id: string) => `/p/${encodeURIComponent(id)}`;
 
-// Standing is what a product's cell shows; muted are products whose open
-// findings are all muted, open those with nothing open whose contents were not
-// all looked at.
+// Standing is how a product stands in the roster; muted are products whose
+// open findings are all muted, open those with nothing open whose contents
+// were not all looked at.
 type Standing = Action | "muted" | "open" | "clear";
 
 const standings: Standing[] = [...actions, "muted", "open", "clear"];
@@ -66,86 +66,99 @@ function standing(p: ProductRow): Standing {
   return halfChecked(p) ? "open" : "clear";
 }
 
-// The number of products of the last visit, so the placeholder has as many
-// cells, and lines of them, as what replaces it.
-const cellsKey = "radar.products";
+// The numbers of products and entries of the last visit, so the placeholder has
+// as many names, and lines of them, as what replaces it.
+const productsKey = "radar.products";
+const entriesKey = "radar.entries";
 
-function lastCells(): number {
+function lastCount(key: string, fallback: number): number {
   try {
-    const n = Number(localStorage.getItem(cellsKey));
-    return n > 0 && n < 1000 ? n : 40;
+    const n = Number(localStorage.getItem(key));
+    return n > 0 && n < 1000 ? n : fallback;
   } catch {
-    return 40;
+    return fallback;
   }
 }
 
-function Cells({ products }: { products: ProductRow[] }) {
-  // One tab stop for all cells, the arrow keys go along them.
-  const [at, setAt] = useState(0);
-  const [hint, setHint] = useState("");
+// RosterItem is one name. With a word it needs something and gets its mark,
+// without one it stays quiet. The wbr lets the word wrap as a whole before the
+// name breaks at a space or hyphen.
+function RosterItem({
+  mark,
+  word,
+  children,
+}: {
+  mark: string;
+  word: string;
+  children: ReactNode;
+}) {
+  if (!word) return <li>{children}</li>;
+  return (
+    <li className={`need is-${mark}`}>
+      {children}
+      <wbr />
+      <span className="word">{word}</span>
+    </li>
+  );
+}
+
+function SoftwareRoster({ products }: { products: ProductRow[] }) {
   const rows = products
     .map((p) => ({ p, s: standing(p) }))
-    .sort((a, b) => standings.indexOf(a.s) - standings.indexOf(b.s));
-  const stop = Math.min(at, rows.length - 1);
-  const move = (e: KeyboardEvent<HTMLElement>) => {
-    // With a modifier the arrows are the browser's Back and Forward.
-    if (e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
-    const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
-    const next = step && e.currentTarget.children[stop + step];
-    if (!next) return;
-    e.preventDefault();
-    next.querySelector("a")?.focus();
-  };
+    .sort(
+      (a, b) =>
+        standings.indexOf(a.s) - standings.indexOf(b.s) ||
+        a.p.name.localeCompare(b.p.name),
+    );
+  const sums = standings
+    .map((s) => ({ s, n: rows.filter((r) => r.s === s).length }))
+    .filter(({ n }) => n > 0);
   return (
     <>
-      <ul
-        className="cells plainlist"
-        onKeyDown={move}
-        onMouseLeave={() => setHint("")}
-        onBlur={() => setHint("")}
-      >
-        {rows.map(({ p, s }, i) => {
-          const text = `${p.name}, ${standingWord[s]}`;
-          return (
-            <li key={p.id}>
-              <Link
-                to={productUrl(p.id)}
-                className={`cell cell-${s}`}
-                aria-label={text}
-                tabIndex={i === stop ? 0 : -1}
-                onFocus={() => {
-                  setAt(i);
-                  setHint(text);
-                }}
-                onMouseEnter={() => setHint(text)}
-              />
-            </li>
-          );
-        })}
-      </ul>
-      <p className="cells-key">
-        {standings.map((s) => {
-          const n = rows.filter((r) => r.s === s).length;
-          return (
-            n > 0 && (
-              <span key={s}>
-                <i className={`cell-${s}`} aria-hidden="true" />
-                <b>{n}</b> {standingWord[s]}
-              </span>
-            )
-          );
-        })}
-        <span className="cells-hint" aria-hidden="true">
-          {hint}
-        </span>
+      <p className="roster-sum">
+        {sums.map(({ s, n }, i) => (
+          <Fragment key={s}>
+            {i > 0 && ", "}
+            <b>{n}</b> {standingWord[s]}
+          </Fragment>
+        ))}
       </p>
+      <ol className="roster plainlist">
+        {rows.map(({ p, s }) => (
+          <RosterItem
+            key={p.id}
+            mark={s}
+            word={s === "clear" ? "" : standingWord[s]}
+          >
+            <Link to={productUrl(p.id)}>{p.name}</Link>
+          </RosterItem>
+        ))}
+      </ol>
     </>
   );
 }
 
-const maxListed = 3;
+const watchedMark: Record<WatchedRow["standing"], string> = {
+  listed: "now",
+  muted: "muted",
+  unchecked: "open",
+  clean: "",
+};
 
-function Net({ counts: c }: { counts: NetworkCounts }) {
+function watchedWord(w: WatchedRow): string {
+  switch (w.standing) {
+    case "listed":
+      return `on ${count(w.feeds, "threat feed", "threat feeds")}`;
+    case "muted":
+      return "listed, muted";
+    case "unchecked":
+      return "not checked yet";
+    case "clean":
+      return "";
+  }
+}
+
+function NetworkRoster({ counts: c }: { counts: NetworkCounts }) {
   if (c.entries === 0)
     return (
       <span className="text-muted">
@@ -155,15 +168,26 @@ function Net({ counts: c }: { counts: NetworkCounts }) {
         </Link>
       </span>
     );
-  const loud = c.listings.filter((l) => !l.muted);
   return (
     <>
-      <NetVerdict counts={c} />
-      {loud.slice(0, maxListed).map((l) => (
-        <Link key={l.id} to="/network" className="ver underline">
-          {l.subject}
-        </Link>
-      ))}
+      <ol className="roster plainlist">
+        {c.watched.map((w) => (
+          <RosterItem
+            key={w.id}
+            mark={watchedMark[w.standing]}
+            word={watchedWord(w)}
+          >
+            <Link to="/network" className="ver">
+              {w.value}
+            </Link>
+          </RosterItem>
+        ))}
+      </ol>
+      {c.lastChecked && (
+        <p className="roster-sum roster-after">
+          Checked <RelTime at={c.lastChecked} />
+        </p>
+      )}
     </>
   );
 }
@@ -187,7 +211,7 @@ function Area({
         </h2>
         <span className="l2">{sub}</span>
       </div>
-      <div className="area-body">{children}</div>
+      <div className="area-body roster-body">{children}</div>
     </section>
   );
 }
@@ -360,9 +384,22 @@ function Bone({ w }: { w: number }) {
   return <span className="bone skeleton" style={{ width: w }} />;
 }
 
+function RosterBones({ n }: { n: number }) {
+  return (
+    <ol className="roster plainlist">
+      {Array.from({ length: n }, (_, i) => (
+        <li key={i}>
+          <Bone w={90} />
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 // Loading has the measures of what replaces it.
 function Loading() {
-  const [cells] = useState(lastCells);
+  const [products] = useState(() => lastCount(productsKey, 40));
+  const [entries] = useState(() => lastCount(entriesKey, 4));
   return (
     <div aria-hidden="true">
       <p className="lead say lead-line">
@@ -377,20 +414,21 @@ function Loading() {
                 <Bone w={70} />
               </span>
             </div>
-            <div className="area-body">
+            <div className="area-body roster-body">
               {name === "Software" ? (
                 <>
-                  <div className="cells">
-                    {Array.from({ length: cells }, (_, i) => (
-                      <span key={i} className="cell skeleton" />
-                    ))}
-                  </div>
-                  <p className="cells-key">
+                  <p className="roster-sum">
                     <Bone w={280} />
                   </p>
+                  <RosterBones n={products} />
                 </>
               ) : (
-                <Bone w={210} />
+                <>
+                  <RosterBones n={entries} />
+                  <p className="roster-sum roster-after">
+                    <Bone w={110} />
+                  </p>
+                </>
               )}
             </div>
           </div>
@@ -425,11 +463,12 @@ function Loaded({ data }: { data: Overview }) {
   const unread = products.some(halfChecked) || network.unchecked > 0;
   useEffect(() => {
     try {
-      localStorage.setItem(cellsKey, String(products.length));
+      localStorage.setItem(productsKey, String(products.length));
+      localStorage.setItem(entriesKey, String(network.entries));
     } catch {
-      // No storage: the placeholder keeps its default.
+      // No storage: the placeholder keeps its defaults.
     }
-  }, [products.length]);
+  }, [products.length, network.entries]);
   return (
     <>
       <p className="lead say lead-line">
@@ -448,7 +487,7 @@ function Loaded({ data }: { data: Overview }) {
           {products.length === 0 ? (
             <span className="text-muted">Nothing on the watchlist.</span>
           ) : (
-            <Cells products={products} />
+            <SoftwareRoster products={products} />
           )}
         </Area>
         <Area
@@ -456,7 +495,7 @@ function Loaded({ data }: { data: Overview }) {
           to="/network"
           sub={count(network.entries, "entry", "entries")}
         >
-          <Net counts={network} />
+          <NetworkRoster counts={network} />
         </Area>
       </div>
       <section aria-label="Needs action">

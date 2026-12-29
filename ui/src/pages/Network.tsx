@@ -8,7 +8,6 @@ import { deleteEntry, getNetwork } from "../api/client";
 import type {
   EntryRow,
   ListingRow,
-  NetworkCounts,
   NetworkList,
   NetworkRow,
 } from "../api/types";
@@ -17,7 +16,7 @@ import { BlockStrip } from "../components/BlockStrip";
 import { Empty } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
 import { feedsText, ListingBadge } from "../components/Listing";
-import { NetVerdict } from "../components/NetVerdict";
+import { NetVerdict, type VerdictCounts } from "../components/NetVerdict";
 import { age, span, useNow } from "../components/RelTime";
 import { before, counted, Spark } from "../components/Spark";
 import { useApi } from "../data";
@@ -32,8 +31,8 @@ function unchecked(e: EntryRow): boolean {
   );
 }
 
-// countsOf is what the overview gets from the hub, from the entries.
-function countsOf(entries: EntryRow[]): NetworkCounts {
+// countsOf is what the verdict needs, counted from the entries.
+function countsOf(entries: EntryRow[]): VerdictCounts {
   const byId = new Map(
     entries.flatMap((e) => e.listings).map((l) => [l.id, l]),
   );

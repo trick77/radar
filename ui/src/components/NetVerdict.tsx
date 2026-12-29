@@ -9,7 +9,10 @@ function entriesOf(ls: ListingRow[]): number {
   return new Set(ls.flatMap((l) => l.entryIds)).size;
 }
 
-export function NetVerdict({ counts: c }: { counts: NetworkCounts }) {
+// VerdictCounts leaves out watched: the sentence names no single entry.
+export type VerdictCounts = Omit<NetworkCounts, "watched">;
+
+export function NetVerdict({ counts: c }: { counts: VerdictCounts }) {
   const loud = c.listings.filter((l) => !l.muted);
   const listed = entriesOf(loud);
   const muted = entriesOf(c.listings) - listed;

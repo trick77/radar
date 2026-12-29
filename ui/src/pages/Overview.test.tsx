@@ -50,6 +50,7 @@ function network(over: Partial<NetworkCounts> = {}): NetworkCounts {
     unchecked: 0,
     lastChecked: hoursAgo(2.5),
     listings: [],
+    watched: [],
     ...over,
   };
 }
@@ -75,6 +76,20 @@ function show(
 }
 
 const region = (name: string) => within(screen.getByRole("region", { name }));
+
+// rosterOf is a row's name, link, mark and word.
+const rosterOf = (name: string) =>
+  region(name)
+    .getAllByRole("listitem")
+    .map((li) => {
+      const link = within(li).getByRole("link");
+      return [
+        link.textContent,
+        link.getAttribute("href"),
+        li.className,
+        li.querySelector(".word")?.textContent,
+      ];
+    });
 
 test("lists a row per product and listing, now before soon, newest first", () => {
   const soon = product({ id: "java", name: "Java", level: "soon" });
@@ -158,44 +173,47 @@ test("says what to do for several versions, libraries and no upgrade", () => {
   ).toBeInTheDocument();
 });
 
-test("a cell per product, most urgent first, unread ones not clear", () => {
-  show({
+test("every product by name, most urgent first, then by name", () => {
+  const due = (level: "now" | "soon" | "watch") => ({
+    ...product().newest!,
+    level,
+  });
+  const { container } = show({
     products: [
+      product({ ...clear, id: "zlib", name: "zlib" }),
       product({ ...clear, id: "java", name: "Java" }),
       product({ ...clear, id: "new", name: "New", baselined: false }),
+      product({ id: "quiet", name: "Quiet", due: null }),
+      product({ id: "grafana", name: "Grafana", due: due("watch") }),
       bazarr(),
+      product({ id: "next", name: "Nextcloud", due: due("soon") }),
       product(),
+      product({ id: "gitea", name: "Gitea" }),
     ],
   });
   const software = region("Software");
-  expect(software.getByText("4 products")).toBeInTheDocument();
-  const cells = software
-    .getAllByRole("listitem")
-    .map((li) => within(li).getByRole("link"));
-  expect(cells.map((c) => c.getAttribute("aria-label"))).toEqual([
-    "PHP, now",
-    "Bazarr, no fix yet",
-    "New, not fully checked",
-    "Java, nothing open",
+  expect(software.getByText("9 products")).toBeInTheDocument();
+  expect(rosterOf("Software")).toEqual([
+    ["Gitea", "/p/gitea", "need is-now", "now"],
+    ["PHP", "/p/php", "need is-now", "now"],
+    ["Nextcloud", "/p/next", "need is-soon", "soon"],
+    ["Bazarr", "/p/bazarr", "need is-nofix", "no fix yet"],
+    ["Grafana", "/p/grafana", "need is-watch", "to watch"],
+    ["Quiet", "/p/quiet", "need is-muted", "muted"],
+    ["New", "/p/new", "need is-open", "not fully checked"],
+    ["Java", "/p/java", "", undefined],
+    ["zlib", "/p/zlib", "", undefined],
   ]);
-  expect(cells[0]).toHaveAttribute("href", "/p/php");
-  expect(screen.getByText("nothing open").textContent).toBe("1 nothing open");
+  expect(container.querySelector(".roster-sum")!.textContent).toBe(
+    "2 now, 1 soon, 1 no fix yet, 1 to watch, 1 muted, 1 not fully checked, 2 nothing open",
+  );
+});
 
-  // One tab stop, the arrow keys go along the cells.
-  expect(cells.map((c) => c.tabIndex)).toEqual([0, -1, -1, -1]);
-  cells[0].focus();
-  fireEvent.keyDown(cells[0], { key: "ArrowRight" });
-  expect(cells[1]).toHaveFocus();
-  expect(cells.map((c) => c.tabIndex)).toEqual([-1, 0, -1, -1]);
-  expect(software.getByText("Bazarr, no fix yet")).toBeInTheDocument();
-  fireEvent.keyDown(cells[1], { key: "ArrowLeft" });
-  fireEvent.keyDown(cells[0], { key: "ArrowLeft" });
-  fireEvent.keyDown(cells[0], { key: "ArrowDown" });
-  expect(cells[0]).toHaveFocus();
-  fireEvent.mouseEnter(cells[3]);
-  expect(software.getByText("Java, nothing open")).toBeInTheDocument();
-  fireEvent.mouseLeave(cells[3].closest("ul")!);
-  expect(software.queryByText("Java, nothing open")).toBeNull();
+test("the summary leaves out the standings nobody has", () => {
+  const { container } = show({ products: [product(clear), bazarr()] });
+  expect(container.querySelector(".roster-sum")!.textContent).toBe(
+    "1 no fix yet, 1 nothing open",
+  );
 });
 
 test("what is muted needs no action", () => {
@@ -213,10 +231,10 @@ test("what is muted needs no action", () => {
   expect(rows[0]).toHaveTextContent("Patch soon");
   expect(rows[0]).toHaveTextContent("Upgrade to 8.3.37");
   expect(rows[0]).toHaveTextContent("CVE-2026-3");
-  expect(screen.getByRole("link", { name: "PHP, muted" })).toBeInTheDocument();
-  expect(
-    screen.getByRole("link", { name: "Partly, soon" }),
-  ).toBeInTheDocument();
+  expect(rosterOf("Software")).toEqual([
+    ["Partly", "/p/partly", "need is-soon", "soon"],
+    ["PHP", "/p/php", "need is-muted", "muted"],
+  ]);
 });
 
 test.each<[string, Partial<Overview>]>([
@@ -232,51 +250,42 @@ test.each<[string, Partial<Overview>]>([
   expect(screen.queryByText(/Nothing to install/)).toBeNull();
 });
 
-test("the arrow keys with a modifier stay the browser's", () => {
-  show({ products: [product(), bazarr()] });
-  const [first] = region("Software").getAllByRole("link", { name: /, / });
-  first.focus();
-  // fireEvent returns false once the default is prevented.
-  for (const key of ["altKey", "metaKey"])
-    expect(fireEvent.keyDown(first, { key: "ArrowRight", [key]: true })).toBe(
-      true,
-    );
-  expect(first).toHaveFocus();
-});
-
-test("clean addresses are one sentence", () => {
+test("nothing found and everything checked is an all-clear", () => {
   show({ products: [product(clear)] });
-  expect(region("Network").getByText(/All 5 clean/)).toHaveTextContent(
-    "All 5 clean, checked 2 h ago",
-  );
   expect(screen.getByText("Nothing needs action")).toBeInTheDocument();
   expect(
     region("Needs action").getByText(/Nothing to install/),
   ).toBeInTheDocument();
 });
 
-test.each<[string, Partial<NetworkCounts>, string]>([
-  ["one entry", { entries: 1 }, "Clean, checked 2 h ago"],
-  [
-    "an unchecked one",
-    { unchecked: 1 },
-    "1 not checked yet, 4 clean, checked 2 h ago",
-  ],
-  [
-    "a listed one",
-    { listings: [listing({ entryIds: [1, 2] })] },
-    "2 of 5 on threat feeds, 3 clean",
-  ],
-  [
-    "a muted one",
-    { listings: [listing({ muted: true })] },
-    "1 listed, muted, 4 clean, checked 2 h ago",
-  ],
-])("sums up the network: %s", (_, over, text) => {
-  show({ network: network(over) });
-  expect(screen.getByRole("region", { name: "Network" })).toHaveTextContent(
-    text,
+test("every watched entry by value, in the hub's order", () => {
+  show({
+    network: network({
+      watched: [
+        { id: 5, value: "203.0.113.14", standing: "listed", feeds: 2 },
+        { id: 4, value: "203.0.113.15", standing: "listed", feeds: 1 },
+        { id: 3, value: "198.51.100.7", standing: "muted", feeds: 0 },
+        { id: 2, value: "example.net", standing: "unchecked", feeds: 0 },
+        { id: 1, value: "2001:db8:41::/48", standing: "clean", feeds: 0 },
+      ],
+    }),
+  });
+  expect(region("Network").getByText("5 entries")).toBeInTheDocument();
+  expect(rosterOf("Network")).toEqual([
+    ["203.0.113.14", "/network", "need is-now", "on 2 threat feeds"],
+    ["203.0.113.15", "/network", "need is-now", "on 1 threat feed"],
+    ["198.51.100.7", "/network", "need is-muted", "listed, muted"],
+    ["example.net", "/network", "need is-open", "not checked yet"],
+    ["2001:db8:41::/48", "/network", "", undefined],
+  ]);
+  expect(region("Network").getByText(/^Checked/)).toHaveTextContent(
+    "Checked 2 h ago",
   );
+});
+
+test("says nothing about a check before the first one", () => {
+  show({ network: network({ unchecked: 5, lastChecked: null }) });
+  expect(region("Network").queryByText(/^Checked/)).toBeNull();
 });
 
 test("offers to add an address when none is watched", () => {
@@ -287,10 +296,20 @@ test("offers to add an address when none is watched", () => {
   expect(screen.getByText("Nothing on the watchlist.")).toBeInTheDocument();
 });
 
-test("the placeholder has as many cells as the last visit and claims nothing", () => {
-  show({ products: [product(), bazarr()] }).unmount();
+// bonesOf counts the names of each roster of the placeholder.
+const bonesOf = (container: HTMLElement) =>
+  [...container.querySelectorAll(".roster")].map(
+    (r) => r.querySelectorAll(".skeleton").length,
+  );
+
+test("the placeholder has as many names as the last visit and claims nothing", () => {
+  show({
+    products: [product(), bazarr()],
+    network: network({ entries: 3 }),
+  }).unmount();
   const { container } = show({}, { data: undefined });
-  expect(container.querySelectorAll(".cells .cell")).toHaveLength(2);
+  expect(bonesOf(container)).toEqual([2, 3]);
+  expect(container.querySelectorAll(".roster-sum .skeleton")).toHaveLength(2);
   expect(screen.queryByText(/clean|Nothing/)).toBeNull();
   expect(
     screen.getByRole("heading", { level: 1, name: "Overview" }),
@@ -305,7 +324,7 @@ test("works without storage", () => {
     throw new Error("denied");
   });
   const { container, unmount } = show({}, { data: undefined });
-  expect(container.querySelectorAll(".cells .cell")).toHaveLength(40);
+  expect(bonesOf(container)).toEqual([40, 4]);
   unmount();
   show();
   expect(region("Software").getByText("1 product")).toBeInTheDocument();
