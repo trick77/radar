@@ -88,6 +88,20 @@ func TestTitle_ofAnotherText(t *testing.T) {
 	}
 }
 
+// TestTextOnlyRecord: a text Radar fetched by id is one of the vuln's records but no event in its history.
+func TestTextOnlyRecord(t *testing.T) {
+	fx := newFixture(t)
+	id, _, err := fx.st.UpsertAdvisory(ctx, source.Advisory{Source: "ghsa", ID: "GHSA-1", Aliases: []string{"CVE-2026-77"}}, now)
+	must(t, err)
+	_, err = fx.st.PutText(ctx, store.SourceRecord{Source: "osv", SourceID: id, VulnID: id, Details: "Words"}, now)
+	must(t, err)
+	var d VulnDetail
+	fx.getJSON(t, "/api/v1/vulns/"+id, &d)
+	if d.Details != "Words" || len(d.Records) != 2 || len(d.Timeline) != 1 || d.Timeline[0].Text != "First seen at ghsa" {
+		t.Errorf("details %q, records %+v, timeline %+v", d.Details, d.Records, d.Timeline)
+	}
+}
+
 func testEveryRow(t *testing.T, title, want string) {
 	t.Helper()
 	fx := newFixture(t)

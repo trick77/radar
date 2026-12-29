@@ -293,6 +293,8 @@ type SourceRecord struct {
 	// Raw is the source's answer, verbatim.
 	Raw       json.RawMessage
 	FetchedAt time.Time
+	// TextOnly marks a record fetched only for the CVE's words (PutText): used while the full records have none.
+	TextOnly bool
 }
 
 // Signal is what is known about a vuln being exploited: CISA KEV, EPSS, a public exploit and Red Hat's rating.

@@ -1616,7 +1616,8 @@ type findingEvents struct {
 
 // timeline is a vuln's history, oldest first: published, each record first seen at its source (the earlier of its
 // modified and fetched times), KEV added, each finding's first seen and resolved, each sent alert and each mute.
-// A covered alert row (stored as sent, never pushed) is no event.
+// A covered alert row (stored as sent, never pushed) is no event, nor is a text-only record, which Radar fetched
+// itself and fetches again.
 func timeline(v store.Vuln, recs []store.SourceRecord, sg store.Signal, fes []findingEvents) []TimelineRow {
 	var out []TimelineRow
 	add := func(at time.Time, kind, text string) {
@@ -1626,6 +1627,9 @@ func timeline(v store.Vuln, recs []store.SourceRecord, sg store.Signal, fes []fi
 	}
 	add(v.Published, eventPublished, "Published")
 	for _, rec := range recs {
+		if rec.TextOnly {
+			continue
+		}
 		at := rec.FetchedAt
 		if !rec.Modified.IsZero() && rec.Modified.Before(at) {
 			at = rec.Modified
