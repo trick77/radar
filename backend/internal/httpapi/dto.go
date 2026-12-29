@@ -153,7 +153,9 @@ type NewestFinding struct {
 	VulnID  string `json:"vulnId"`
 	Summary string `json:"summary"`
 	// Level is the finding's action: its level, or nofix.
-	Level     string `json:"level"`
+	Level string `json:"level"`
+	// Verdict is affected, or unknown when the advisory does not say whether the running version is.
+	Verdict   string `json:"verdict"`
 	FirstSeen string `json:"firstSeen"`
 	// Triggers say why the finding has its level.
 	Triggers []string `json:"triggers"`
@@ -1272,8 +1274,9 @@ func (r *reader) newest(open []store.Finding) (*NewestFinding, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &NewestFinding{VulnID: top.VulnID, Summary: vi.vuln.Summary, Level: action, FirstSeen: ts(top.FirstSeen),
-		Triggers: list(top.Triggers), FixedIn: top.FixedIn, NoFixReason: reason, NoFixRelease: release}, nil
+	return &NewestFinding{VulnID: top.VulnID, Summary: vi.vuln.Summary, Level: action, Verdict: top.Verdict,
+		FirstSeen: ts(top.FirstSeen), Triggers: list(top.Triggers), FixedIn: top.FixedIn, NoFixReason: reason,
+		NoFixRelease: release}, nil
 }
 
 // componentRows builds the product's components, the self component first, then by name.

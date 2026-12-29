@@ -186,6 +186,16 @@ func TestNoFix_shieldWithoutFixedVersion(t *testing.T) {
 	f1.FixedIn = ""
 	save(f1)
 	check("litellm", fx.f1.VulnID, fx.f2.VulnID)
+	if got := fx.overviewRow(t, "litellm").Shield.Verdict; got != store.VerdictAffected {
+		t.Errorf("verdict = %q", got)
+	}
+	// Nobody verified that it affects the running version: it stays, and says so.
+	f1.Verdict = store.VerdictUnknown
+	save(f1)
+	check("litellm", fx.f1.VulnID, fx.f2.VulnID)
+	if got := fx.overviewRow(t, "litellm").Shield.Verdict; got != store.VerdictUnknown {
+		t.Errorf("verdict = %q, want it passed through", got)
+	}
 
 	// spring-framework is a library of boot, whose releases are stored.
 	f3 := fx.f3
