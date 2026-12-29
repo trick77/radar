@@ -69,6 +69,18 @@ type fake struct {
 	bundled  []source.Advisory
 	batchErr error
 	batches  [][]osv.Query
+	// texts answers CVEText per CVE, textErr fails one; textAsked lists the CVEs asked.
+	texts     map[string]CVEText
+	textErr   map[string]error
+	textAsked []string
+}
+
+func (f *fake) CVEText(_ context.Context, cve string) (CVEText, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.textAsked = append(f.textAsked, cve)
+	text, ok := f.texts[cve]
+	return text, ok, f.textErr[cve]
 }
 
 func (f *fake) InspectImage(_ context.Context, repository, digest, arch string) (ImageContent, error) {
