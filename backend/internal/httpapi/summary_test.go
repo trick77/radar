@@ -3,8 +3,10 @@ package httpapi
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/trick77/radar/internal/alert"
+	"github.com/trick77/radar/internal/llm"
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
 )
@@ -39,14 +41,63 @@ func TestRowSummary_everyRow(t *testing.T) {
 	t.Run("title", func(t *testing.T) { testEveryRow(t, "Guard bypass in nptl", "Guard bypass in nptl") })
 }
 
+// TestTitle_ofAnotherText: a title is shown only with the details it was written for, also after a merge.
+func TestTitle_ofAnotherText(t *testing.T) {
+	fx := newFixture(t)
+	put := func(a source.Advisory) string {
+		t.Helper()
+		a.Source = "osv"
+		id, _, err := fx.st.UpsertAdvisory(ctx, a, now)
+		must(t, err)
+		return id
+	}
+	shown := func(id string) string {
+		t.Helper()
+		r, err := newReader(ctx, fx.st, now)
+		must(t, err)
+		vi, err := r.vuln(id)
+		must(t, err)
+		return rowSummary(vi.vuln, vi.title)
+	}
+	id := put(source.Advisory{ID: "OSV-B", Details: "Old text."})
+	must(t, fx.st.PutLLMOutput(ctx, store.LLMOutput{VulnID: id, Kind: llm.KindTitle, Output: "Old title",
+		InputHash: llm.TitleHash("Old text."), CreatedAt: now}))
+	if got := shown(id); got != "Old title" {
+		t.Fatalf("shown = %q", got)
+	}
+	// Merged into an older vuln whose own text wins: the title moves along and must not describe it.
+	first, _, err := fx.st.UpsertAdvisory(ctx, source.Advisory{Source: "osv", ID: "OSV-A", Details: "Text of A."},
+		now.Add(-time.Hour))
+	must(t, err)
+	if merged := put(source.Advisory{ID: "OSV-C", Aliases: []string{"OSV-A", "OSV-B"}}); merged != first {
+		t.Fatalf("merged into %s", merged)
+	}
+	if o, ok, err := fx.st.LLMOutput(ctx, first, llm.KindTitle); err != nil || !ok || o.Output != "Old title" {
+		t.Fatalf("the title did not move: %+v, %v", o, err)
+	}
+	if got := shown(first); got != "Text of A." {
+		t.Errorf("after the merge = %q", got)
+	}
+	put(source.Advisory{ID: "OSV-A", Details: "Old text."})
+	if got := shown(first); got != "Old title" {
+		t.Errorf("with its own text again = %q", got)
+	}
+	put(source.Advisory{ID: "OSV-A", Details: "Rewritten."})
+	if got := shown(first); got != "Rewritten." {
+		t.Errorf("after a rewrite = %q", got)
+	}
+}
+
 func testEveryRow(t *testing.T, title, want string) {
 	t.Helper()
 	fx := newFixture(t)
+	const details = "Stack guard bypass. LONG-DETAILS."
 	id, _, err := fx.st.UpsertAdvisory(ctx, source.Advisory{Source: "osv", ID: "DEBIAN-CVE-2019-1010022",
-		Details: "Stack guard bypass. LONG-DETAILS."}, now)
+		Details: details}, now)
 	must(t, err)
 	if title != "" {
-		must(t, fx.st.PutLLMOutput(ctx, store.LLMOutput{VulnID: id, Kind: "title", Output: title, CreatedAt: now}))
+		must(t, fx.st.PutLLMOutput(ctx, store.LLMOutput{VulnID: id, Kind: llm.KindTitle, Output: title,
+			InputHash: llm.TitleHash(details), CreatedAt: now}))
 	}
 	f := fx.f1
 	f.ID, f.VulnID, f.Component = 0, id, "glibc"
