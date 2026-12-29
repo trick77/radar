@@ -28,6 +28,7 @@ import {
 import { ProductIcon } from "../components/ProductIcon";
 import { RelTime, span, useNow } from "../components/RelTime";
 import { ReplaceRunning } from "../components/SetRunning";
+import { StatTile } from "../components/StatTile";
 import { supportWarning } from "../components/Support";
 import { knownText, noFixWords } from "../components/Upgrade";
 import type { ApiState } from "../data";
@@ -552,35 +553,33 @@ function Lanes({
   ));
 }
 
-// Tiles count the open findings per action, a segment each.
+// Tiles count the open findings per action, a segment each in the line below.
 function Tiles({ data }: { data: OverviewData }) {
   return (
-    <div className="tiles">
+    <div className="figs figs-lanes">
       {actions.map((lv) => {
         const n = data.counts[lv];
         const within = data.products.filter((p) => p.counts[lv] > 0).length;
         return (
-          <Link
+          <StatTile
             key={lv}
+            label={levelLabel[lv]}
             to={`/findings?level=${lv}`}
-            className={n > 0 ? `tile tile-${lv}` : "tile"}
+            value={String(n)}
+            unit={
+              within > 0
+                ? `in ${within} ${within === 1 ? "product" : "products"}`
+                : undefined
+            }
+            tone={n > 0 && (lv === "now" || lv === "soon") ? lv : undefined}
           >
-            <div className="tile-k">{levelLabel[lv]}</div>
-            <div className="tile-v">
-              {n}
-              {within > 0 && (
-                <small>
-                  in {within} {within === 1 ? "product" : "products"}
-                </small>
-              )}
-            </div>
             <div className="segs" aria-hidden="true">
               {n === 0 && <i />}
               {Array.from({ length: Math.min(n, maxSegments) }, (_, i) => (
                 <i key={i} className={`seg-${lv}`} />
               ))}
             </div>
-          </Link>
+          </StatTile>
         );
       })}
     </div>

@@ -1,6 +1,8 @@
 // StatTile is one figure with its name above and a line below.
 import type { ReactNode } from "react";
 
+import { Link } from "../router";
+
 // Bone holds the place of some text; it sits in the line, so the line keeps its
 // height.
 export function Bone({ w }: { w: number }) {
@@ -13,6 +15,8 @@ export function StatTile({
   unit,
   spark,
   from,
+  to,
+  tone,
   children,
 }: {
   label: string;
@@ -23,15 +27,18 @@ export function StatTile({
   spark?: ReactNode;
   // The narrowest screen it shows on, a phone without it.
   from?: "tablet" | "desktop";
+  // Where the whole tile leads.
+  to?: string;
+  // The colour of the figure.
+  tone?: "now" | "soon";
   children?: ReactNode;
 }) {
   const loading = value === undefined;
-  return (
-    <div
-      className={from ? `fig fig-${from}` : "fig"}
-      role="group"
-      aria-label={label}
-    >
+  const cls = ["fig", from && `fig-${from}`, tone && `fig-${tone}`]
+    .filter(Boolean)
+    .join(" ");
+  const inner = (
+    <>
       <div className="fig-l">{label}</div>
       <div className="fig-row">
         <div className="fig-v">
@@ -41,6 +48,15 @@ export function StatTile({
         {spark}
       </div>
       <div className="fig-d">{loading ? <Bone w={110} /> : children}</div>
+    </>
+  );
+  return to ? (
+    <Link to={to} className={cls}>
+      {inner}
+    </Link>
+  ) : (
+    <div className={cls} role="group" aria-label={label}>
+      {inner}
     </div>
   );
 }

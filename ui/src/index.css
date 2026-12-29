@@ -592,53 +592,13 @@ body {
     align-items: center;
   }
 
-  /* Software: a figure per action, then a lane per product, grouped by what
-     it asks for. */
-  .tiles {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    margin-top: 40px;
-    border-top: 1px solid var(--color-line);
-  }
-  .tile {
-    display: block;
-    padding: 16px 24px 4px;
-    border-left: 1px solid var(--color-border);
-  }
-  .tile:first-child {
-    padding-left: 0;
-    border-left: 0;
-  }
-  .tile:hover {
-    text-decoration: none;
-  }
-  .tile:hover .tile-k {
-    color: var(--color-ink);
-  }
   /* The small words above a column or a group of controls. */
-  .tile-k,
   .lane-head,
   .t th,
   .flabel {
     color: var(--color-muted);
     font-size: 13px;
     font-weight: 400;
-  }
-  .tile-v {
-    margin: 2px 0 10px;
-    color: var(--color-ink);
-    font: 400 32px/1.2 var(--font-serif);
-  }
-  .tile-v small {
-    margin-left: 8px;
-    color: var(--color-muted);
-    font: 400 13px var(--font-sans);
-  }
-  .tile-now .tile-v {
-    color: var(--color-danger);
-  }
-  .tile-soon .tile-v {
-    color: var(--color-soon);
   }
   .segs {
     display: flex;
@@ -1712,7 +1672,8 @@ body {
     font-size: 13px;
     text-align: right;
   }
-  /* The key figures: one row, a screen too narrow for all shows fewer. */
+  /* The key figures: one row, a screen too narrow for all shows fewer. The
+     tiles are the software page's too. */
   .figs {
     display: grid;
     grid-template-columns: repeat(6, minmax(0, 1fr));
@@ -1750,6 +1711,22 @@ body {
     color: var(--color-muted);
     font-size: 12.5px;
     overflow-wrap: anywhere;
+  }
+  .fig-now .fig-v {
+    color: var(--color-danger);
+  }
+  .fig-soon .fig-v {
+    color: var(--color-soon);
+  }
+  a.fig:hover {
+    text-decoration: none;
+  }
+  a.fig:hover .fig-l {
+    color: var(--color-ink);
+  }
+  /* As high as a line of text, so every tile is. */
+  .fig-d .segs {
+    margin-block: calc((1lh - 4px) / 2);
   }
   .fig-d b {
     color: var(--color-sand);
@@ -1996,16 +1973,6 @@ body {
 }
 
 @media (max-width: 1080px) {
-  .tiles {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .tile:nth-child(odd) {
-    padding-left: 0;
-    border-left: 0;
-  }
-  .tile:nth-child(n + 3) {
-    border-top: 1px solid var(--color-line);
-  }
   .lane,
   .lane-head {
     grid-template-columns: 190px minmax(0, 1fr) 230px;
@@ -2130,6 +2097,13 @@ body {
     font-size: 23px;
   }
 }
+/* Software's four, one per action, all of them at any width. */
+.figs-lanes {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.figs-lanes + .sec {
+  margin-top: 28px;
+}
 /* Below the narrow padding, or that would win. */
 .fig:first-child {
   padding-left: 2px;
@@ -2140,6 +2114,13 @@ body {
   }
   .fig-tablet {
     display: none;
+  }
+  .figs-lanes > :nth-child(odd) {
+    padding-left: 2px;
+    border-left: 0;
+  }
+  .figs-lanes > :nth-child(n + 3) {
+    border-top: 1px solid var(--color-border);
   }
 }
 
@@ -2262,19 +2243,8 @@ body {
   .key {
     margin-left: 0;
   }
-  .tiles,
   .nets-panel {
     margin-top: 32px;
-  }
-  .tile {
-    padding: 12px 16px 4px;
-  }
-  .tile-v {
-    font-size: 28px;
-  }
-  .tile-v small {
-    display: block;
-    margin: 2px 0 0;
   }
   /* The lanes stack: the axis says it all, the captions beside it go. */
   .lane,
