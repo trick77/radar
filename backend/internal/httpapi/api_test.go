@@ -373,6 +373,32 @@ func TestOverview_dueSkipsMuted(t *testing.T) {
 	}
 }
 
+// A burst of sent alerts leaves the changes behind it on the overview; one that could not be sent is news.
+func TestOverview_activityWithoutSentAlerts(t *testing.T) {
+	fx := newFixture(t)
+	add := func(kind string, n int, at time.Time) {
+		t.Helper()
+		for range n {
+			must(t, fx.st.AddActivity(ctx, store.Activity{At: at, Kind: kind, ProductID: "php", Text: kind}))
+		}
+	}
+	add("release", 8, now.Add(-time.Hour))
+	add("alert-sent", activityLimit, now)
+	add("alert-failed", 1, now)
+	var ov Overview
+	fx.getJSON(t, "/api/v1/overview", &ov)
+	got := map[string]int{}
+	for _, a := range ov.Activity {
+		got[a.Kind]++
+	}
+	if want := map[string]int{"release": 8, "alert-failed": 1}; !reflect.DeepEqual(got, want) {
+		t.Errorf("activity = %v, want %v", got, want)
+	}
+	if len(ov.Activity) == 0 || ov.Activity[0].Kind != "alert-failed" {
+		t.Errorf("activity = %+v, want the newest first", ov.Activity)
+	}
+}
+
 func TestOverview_exposureMuted(t *testing.T) {
 	fx := newFixture(t)
 	must(t, fx.st.SetMute(ctx, store.Mute{FindingID: fx.f1.ID, MutedAt: now, Level: fx.f1.Level}))

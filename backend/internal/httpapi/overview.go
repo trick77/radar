@@ -52,7 +52,8 @@ func (a *api) buildOverview(r *http.Request) (Overview, error) {
 	if ov.Exposure, err = rd.exposure(all); err != nil {
 		return Overview{}, err
 	}
-	acts, err := a.d.Store.RecentActivity(ctx, activityLimit)
+	// A sent alert repeats the change it is about, and a pass that sends many would push the changes out of the limit.
+	acts, err := a.d.Store.RecentActivity(ctx, activityLimit, "alert-sent")
 	if err != nil {
 		return Overview{}, err
 	}

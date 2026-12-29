@@ -451,7 +451,6 @@ test("what changed links the product, the vulnerability and the address", () => 
         ...php,
         at: new Date().toISOString(),
       }),
-      change("alert-sent", "Sent: CVE-2026-1 in PHP", php),
       change("finding-resolved", "CVE-2026-1 no longer affects a/php/b 1", php),
       change("kev", "CVE-2026-4 is listed in CISA KEV", {
         vulnId: "CVE-2026-4",
