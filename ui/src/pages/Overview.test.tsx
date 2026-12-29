@@ -661,6 +661,14 @@ test("works without storage", () => {
   set.mockRestore();
 });
 
+test("a failed reload stands above the data, with one heading", () => {
+  const { container } = show({}, { error: new Error("boom") });
+  // The spacing of the note and the title below it hangs on this structure.
+  expect(
+    container.querySelector(".overview > .error-note + div > h1.title"),
+  ).toBe(screen.getByRole("heading", { level: 1 }));
+});
+
 test("a failed load can be retried", () => {
   const { state, container } = show(
     {},
