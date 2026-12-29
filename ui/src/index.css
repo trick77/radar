@@ -234,14 +234,10 @@ body {
   .sr-only + .error-note + .panel {
     margin-top: 32px;
   }
-  /* A note at the top of the page; the overview has no hidden title before it
-     once its data is there. */
+  /* A note at the top of the page, with or without a hidden title before it. */
   .sr-only + .error-note,
-  .overview > .error-note {
+  .error-note:first-child {
     margin-top: 0;
-  }
-  .overview > .error-note + div > .title {
-    margin-top: 24px;
   }
   .empty {
     padding: 16px 0;
@@ -453,6 +449,7 @@ body {
     overflow-wrap: anywhere;
   }
   .error-note {
+    margin-bottom: 24px;
     display: flex;
     flex-wrap: wrap;
     gap: 10px 16px;
