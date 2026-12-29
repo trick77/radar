@@ -360,9 +360,10 @@ func TestPlan_libraryNoFixInSummary(t *testing.T) {
 }
 
 // What is exploited without a fix keeps the priority of "Patch now" and asks for what can be done, on a library, on
-// an own image and when the exploit comes later.
+// an own image and when the exploit comes later. A package bundled in an own image may not be used by it: there the
+// push asks to check that, not to take the image offline.
 func TestPlan_exploitedWithoutFix(t *testing.T) {
-	const prefix = "Take offline or shield: "
+	const prefix, check = "Take offline or shield: ", "No fix, check use: "
 	for _, trigger := range []string{"kev", "exploit", "compromised"} {
 		t.Run(trigger, func(t *testing.T) {
 			e := newEnv(t)
@@ -374,11 +375,24 @@ func TestPlan_exploitedWithoutFix(t *testing.T) {
 			e.ownFinding(own, "CVE-2026-2", store.LevelNow, "", trigger)
 			e.run()
 			e.wantPushes(2)
+			var shield, use int
 			for _, m := range e.snd.sent {
-				if !strings.HasPrefix(m.Title, prefix) || m.Severity != notify.High ||
-					!strings.Contains(strings.ToLower(m.Body), "no fix") {
+				if m.Severity != notify.High || !strings.Contains(strings.ToLower(m.Body), "no fix") {
 					t.Errorf("push = %+v", m)
 				}
+				all := strings.ToLower(m.Title + m.Body)
+				switch {
+				case strings.HasPrefix(m.Title, prefix+"LiteLLM ") && !strings.Contains(all, "check whether"):
+					shield++
+				case strings.HasPrefix(m.Title, check+"radar ") && !strings.Contains(all, "offline") &&
+					strings.Contains(m.Body, "check whether it is used"):
+					use++
+				default:
+					t.Errorf("push = %+v", m)
+				}
+			}
+			if shield != 1 || use != 1 {
+				t.Errorf("%d to shield, %d to check; want one each: %+v", shield, use, e.snd.sent)
 			}
 		})
 	}
@@ -562,7 +576,7 @@ func TestPlan_fixLostOncePerVuln(t *testing.T) {
 		e.wantPushes(1)
 		save("")
 		e.wantPushes(2)
-		if m := e.snd.sent[1]; m.Title != "Take offline or shield: GHSA-1"+titleSep+"2 images" ||
+		if m := e.snd.sent[1]; m.Title != "No fix, check use: GHSA-1"+titleSep+"2 images" ||
 			!strings.HasPrefix(m.Body, fixLostLine+"\n") ||
 			!strings.Contains(m.Body, "Why: exploited in the wild (CISA KEV), critical severity") {
 			t.Errorf("push = %+v", m)
@@ -572,8 +586,8 @@ func TestPlan_fixLostOncePerVuln(t *testing.T) {
 	})
 }
 
-// One image loses its fix in the plan another gets a new finding to patch: the push asks to shield and names the image
-// whose fix is gone, whichever of the two sorts first, and its image lines tell the two apart.
+// One image loses its fix in the plan another gets a new finding to patch: the push asks to check the use and names
+// the image whose fix is gone, whichever of the two sorts first, and its image lines tell the two apart.
 func TestPlan_fixLostBesideAPatchableImage(t *testing.T) {
 	for _, names := range [][2]string{{"aaa", "bbb"}, {"bbb", "aaa"}} {
 		e := newEnv(t)
@@ -588,10 +602,10 @@ func TestPlan_fixLostBesideAPatchableImage(t *testing.T) {
 		e.run()
 		e.wantPushes(2)
 		m := e.snd.sent[1]
-		if m.Title != "Take offline or shield: GHSA-1"+titleSep+"2 images" ||
+		if m.Title != "No fix, check use: GHSA-1"+titleSep+"2 images" ||
 			!strings.HasPrefix(m.Body, fixLostLine+" for "+names[0]+" 1.4.2\n") ||
 			!strings.Contains(m.Body, "\n- "+names[0]+" 1.4.2: golang.org/x/net "+plain("v0.20.0")+
-				" → no fix yet, take offline or shield\n- "+names[1]+" 1.4.2: golang.org/x/net "+plain("v0.20.0")+
+				" → no fix yet, check whether it is used\n- "+names[1]+" 1.4.2: golang.org/x/net "+plain("v0.20.0")+
 				" → "+plain("0.23.0")+"\n") {
 			t.Errorf("push = %q\n%s", m.Title, m.Body)
 		}
