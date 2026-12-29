@@ -48,6 +48,8 @@
   --color-text: #e8e6dc;
   --color-muted: #a3a097;
   --color-faint: #85827a;
+  --color-sand: #d8d3c4;
+  --color-sand-dim: #8f8b7e;
   /* The states: act now, act soon, keep an eye on, fixed, over. */
   --color-now: #d9534f;
   --color-soon: #e0b46a;
@@ -1808,12 +1810,79 @@ body {
     font-size: 13px;
     text-align: right;
   }
+  /* The key figures: one row, a screen too narrow for all shows fewer. */
+  .figs {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    margin-top: 28px;
+    border-bottom: 1px solid var(--color-border);
+  }
+  .fig {
+    min-width: 0;
+    padding: 10px 18px 14px;
+  }
+  .fig + .fig {
+    border-left: 1px solid var(--color-border);
+  }
+  .fig-l {
+    overflow: hidden;
+    color: var(--color-muted);
+    font-size: 13px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .fig-v {
+    color: var(--color-ink);
+    font: 500 30px/1.25 var(--font-serif);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+  }
+  .fig-v small {
+    margin-left: 4px;
+    color: var(--color-faint);
+    font: 400 13px var(--font-sans);
+    letter-spacing: normal;
+  }
+  .fig-d {
+    color: var(--color-muted);
+    font-size: 12.5px;
+    overflow-wrap: anywhere;
+  }
+  .fig-d b {
+    color: var(--color-sand);
+    font-weight: 500;
+  }
+  .fig-row {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .fig-spark {
+    flex: 0 1 84px;
+    min-width: 0;
+    height: 20px;
+    overflow: visible;
+  }
+  .fig-spark polyline {
+    fill: none;
+    stroke: var(--color-sand-dim);
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .fig-spark circle {
+    fill: var(--color-accent);
+    stroke: var(--color-bg);
+    stroke-width: 2;
+  }
   /* Software beside the network. */
   .brief {
     display: grid;
     grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
     gap: 40px 64px;
-    margin: 64px 0;
+    margin: 28px 0 64px;
     overflow-wrap: anywhere;
   }
   .h2.h2-line {
@@ -2126,6 +2195,36 @@ body {
   }
   .step-stack {
     height: auto;
+  }
+}
+
+/* Six key figures, four, two: always whole rows. */
+@media (max-width: 1280px) {
+  .figs {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .fig-desktop {
+    display: none;
+  }
+}
+@media (max-width: 900px) {
+  .fig {
+    padding: 10px 14px 12px;
+  }
+  .fig-v {
+    font-size: 23px;
+  }
+}
+/* Below the narrow padding, or that would win. */
+.fig:first-child {
+  padding-left: 2px;
+}
+@media (max-width: 720px) {
+  .figs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .fig-tablet {
+    display: none;
   }
 }
 

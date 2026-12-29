@@ -12,6 +12,8 @@ export type Measures = {
   // none is the note that stands in for the actions.
   none: number | null;
   actions: number[];
+  // figures is the row of tiles, a line below a figure may wrap.
+  figures: number;
   // products is how many squares there are, they wrap by themselves.
   products: number;
   stand: number[];
@@ -31,6 +33,7 @@ const defaults: Measures = {
   lead: 0,
   none: null,
   actions: rows(3),
+  figures: 0,
   products: 24,
   stand: rows(5),
   unread: null,
@@ -52,6 +55,7 @@ const checks: Record<keyof Measures, (v: unknown) => boolean> = {
   lead: (v) => v === null || isSize(v),
   none: (v) => v === null || isSize(v),
   actions: isSizes,
+  figures: isSize,
   products: (v) => isSize(v) && Number.isInteger(v),
   stand: isSizes,
   unread: (v) => v === null || isSize(v),
@@ -92,6 +96,7 @@ export function saveMeasures(page: HTMLElement) {
     lead: one(".lead"),
     none: one(".actions-none"),
     actions: all(".actions > li"),
+    figures: one(".figs") ?? 0,
     products: page.querySelectorAll(`${software} .cells > *`).length,
     stand: all(".stand > li"),
     unread: one(`${software} .stand-note`),

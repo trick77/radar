@@ -34,9 +34,11 @@ import {
   useNow,
 } from "../components/RelTime";
 import { isExploit, triggerText, Unverified } from "../components/SignalChips";
+import { Bone } from "../components/StatTile";
 import { noFixWords } from "../components/Upgrade";
 import type { ApiState } from "../data";
 import { Link, usePageTitle } from "../router";
+import { KeyFigures, type Oldest } from "./KeyFigures";
 import { readMeasures, saveMeasures } from "./overviewMeasures";
 import {
   beingChecked,
@@ -143,15 +145,21 @@ function Runs({ rows }: { rows: RunningRow[] }) {
 // What is something to do and what is worth knowing about it.
 type What = { main: ReactNode; sub: ReactNode };
 
-// upgrades is what to install for a product, one per running version that has
-// an upgrade at least as urgent as level. An upgrade's own level counts muted
-// findings too.
+// dueUpgrades has one per running version that has an upgrade at least as urgent
+// as level. An upgrade's own level counts muted findings too. libs is to update
+// libraries, not the product.
+function dueUpgrades(p: ProductRow, level: Action) {
+  return p.running.flatMap((r) => {
+    const u = r.upgrade;
+    return u && actions.indexOf(u.level) <= actions.indexOf(level)
+      ? [{ r, u, libs: u.version === "" || u.componentsFirst }]
+      : [];
+  });
+}
+
+// upgrades is what to install for a product.
 function upgrades(p: ProductRow, level: Action): What[] {
-  const due = p.running.flatMap((r) =>
-    r.upgrade && actions.indexOf(r.upgrade.level) <= actions.indexOf(level)
-      ? [{ r, u: r.upgrade }]
-      : [],
-  );
+  const due = dueUpgrades(p, level);
   if (due.length === 0)
     return [
       {
@@ -161,26 +169,41 @@ function upgrades(p: ProductRow, level: Action): What[] {
           : "No release with the fix known",
       },
     ];
-  return due.map(({ r, u }) => {
-    const libs = u.version === "" || u.componentsFirst;
-    return {
-      main: libs ? (
-        <>
-          Update <span className="ver">{names(u.components)}</span> in {p.name}
-        </>
-      ) : (
-        <>
-          Upgrade {p.name} to <span className="ver">{u.version}</span>
-        </>
-      ),
-      sub: (
-        <>
-          <Runs rows={[r]} />
-          {!libs && `, ${closesText(u).replace(/^C/, "c")}`}
-        </>
-      ),
-    };
-  });
+  return due.map(({ r, u, libs }) => ({
+    main: libs ? (
+      <>
+        Update <span className="ver">{names(u.components)}</span> in {p.name}
+      </>
+    ) : (
+      <>
+        Upgrade {p.name} to <span className="ver">{u.version}</span>
+      </>
+    ),
+    sub: (
+      <>
+        <Runs rows={[r]} />
+        {!libs && `, ${closesText(u).replace(/^C/, "c")}`}
+      </>
+    ),
+  }));
+}
+
+// inShort is an action in a few words, its first upgrade if there are several.
+function inShort(i: Item): string {
+  if ("listing" in i) return `${i.listing.subject}, check the host`;
+  const { name } = i.product;
+  if ("shield" in i) return `${name}, take offline or shield`;
+  const [first] = dueUpgrades(i.product, i.due.level);
+  if (!first) return `${name}, no upgrade known yet`;
+  return first.libs
+    ? `${name}, update ${names(first.u.components, 1)}`
+    : `${name}, upgrade to ${first.u.version}`;
+}
+
+function oldestOf(items: Item[]): Oldest | undefined {
+  if (items.length === 0) return undefined;
+  const oldest = items.reduce((a, b) => (b.since < a.since ? b : a));
+  return { since: oldest.since, what: inShort(oldest) };
 }
 
 // shielding is what is left to do when no release fixes what is exploited.
@@ -677,10 +700,6 @@ function Changes({ data }: { data: Overview }) {
   );
 }
 
-function Bone({ w }: { w: number }) {
-  return <span className="bone skeleton" style={{ width: w }} />;
-}
-
 const nth = (n: number) => Array.from({ length: n }, (_, i) => i);
 
 function CellBones({ n }: { n: number }) {
@@ -732,6 +751,7 @@ function Loading() {
           ))}
         </ul>
       )}
+      <KeyFigures style={tall(m.figures)} />
       <div className="brief">
         <div>
           <div className="h2 h2-line">
@@ -882,6 +902,7 @@ function Loaded({ data }: { data: Overview }) {
           </ul>
         )}
       </section>
+      <KeyFigures data={data} oldest={oldestOf(items)} />
       <div className="brief">
         <Software products={products} />
         <Network network={network} />

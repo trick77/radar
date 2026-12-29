@@ -11,6 +11,7 @@ import type {
 import type { ApiState } from "../data";
 import {
   bazarr,
+  figures,
   hoursAgo,
   overview,
   product,
@@ -631,6 +632,203 @@ test("nothing found and everything checked is an all-clear", () => {
   ).toBeInTheDocument();
 });
 
+const tiles = () => region("Key figures").getAllByRole("group");
+const tile = (label: string) =>
+  within(screen.getByRole("group", { name: label }));
+const tileText = (label: string) =>
+  [".fig-v", ".fig-d"].map(
+    (s) =>
+      screen.getByRole("group", { name: label }).querySelector(s)!.textContent,
+  );
+
+test("six key figures, fewer on a narrower screen", () => {
+  show({ products: [product(), quiet("Redis")] });
+  expect(tiles().map((t) => t.className)).toEqual([
+    "fig",
+    "fig",
+    "fig fig-tablet",
+    "fig fig-tablet",
+    "fig fig-desktop",
+    "fig fig-desktop",
+  ]);
+  expect(tileText("Hosts reporting")).toEqual([
+    "4 of 4",
+    "2 products, 61 containers",
+  ]);
+  expect(tileText("Open findings")).toEqual(["3", "+2 vs. a week ago"]);
+  expect(tileText("Oldest action")).toEqual([
+    "43days",
+    "PHP, upgrade to 8.3.37",
+  ]);
+  expect(tileText("Closed, last 30 days")).toEqual([
+    "3",
+    "3 days open in the median",
+  ]);
+  expect(tileText("Addresses watched")).toEqual(["2", "none listed"]);
+  expect(tileText("Sources working")).toEqual(["1 of 1", "feeds read 2 h ago"]);
+  // Between the actions and how everything stands.
+  const row = screen.getByRole("region", { name: "Key figures" });
+  expect(row.previousElementSibling).toBe(
+    screen.getByRole("region", { name: "Needs action" }),
+  );
+  expect(row.nextElementSibling).toHaveClass("brief");
+});
+
+test("a day nobody counted leaves no mark on the line", () => {
+  const open = [...Array<null>(27).fill(null), 5, null, 7];
+  const { unmount } = show({ figures: figures({ open }) });
+  expect(tileText("Open findings")).toEqual(["7", "no count from a week ago"]);
+  const line = tile("Open findings").getByRole("img", {
+    name: "Open findings per day, last 30 days",
+  });
+  expect(line.querySelector("polyline")).toHaveAttribute(
+    "points",
+    "74.8,16 80,4",
+  );
+  expect(line.querySelector("circle")).toHaveAttribute("cy", "4");
+  unmount();
+  // A single day is no course.
+  show({ figures: figures({ open: [...Array<null>(29).fill(null), 7] }) });
+  expect(tile("Open findings").queryByRole("img")).toBeNull();
+});
+
+test.each<[string, number, string]>([
+  ["fewer", 9, "−6 vs. a week ago"],
+  ["as many", 3, "as many as a week ago"],
+])("the open findings say when they are %s", (_, then, want) => {
+  const open = [...Array<number>(23).fill(then), ...Array<number>(7).fill(3)];
+  show({ figures: figures({ open }) });
+  expect(tileText("Open findings")).toEqual(["3", want]);
+});
+
+test.each<[string, Partial<Overview>, [string, string]]>([
+  [
+    "a shield",
+    { products: [exposed()], exposure: {} },
+    ["1day", "Bazarr, take offline or shield"],
+  ],
+  [
+    "a listing",
+    { products: [], network: network({ listings: [listing()] }) },
+    ["2days", "198.51.100.80, check the host"],
+  ],
+  [
+    "a library",
+    {
+      exposure: {},
+      products: [
+        product({
+          due: found({ firstSeen: hoursAgo(5.5) }),
+          running: [
+            running({
+              upgrade: upgrade({ version: "", components: ["zlib", "xz"] }),
+            }),
+          ],
+        }),
+      ],
+    },
+    ["5h", "PHP, update zlib and 1 more"],
+  ],
+  [
+    "one without an upgrade",
+    {
+      exposure: {},
+      products: [
+        product({
+          due: found({ firstSeen: hoursAgo(0.3) }),
+          running: [running()],
+        }),
+      ],
+    },
+    ["<1h", "PHP, no upgrade known yet"],
+  ],
+  [
+    "the oldest of several",
+    {
+      exposure: {},
+      products: [
+        product(),
+        product({
+          id: "java",
+          name: "Java",
+          due: found({ level: "soon", firstSeen: hoursAgo(24 * 9 + 1) }),
+        }),
+      ],
+    },
+    ["9days", "Java, upgrade to 8.3.37"],
+  ],
+])("the oldest action is %s", (_, over, want) => {
+  show(over);
+  expect(tileText("Oldest action")).toEqual(want);
+});
+
+test.each<[WatchedRow["standing"][], string]>([
+  [[], "none added yet"],
+  [["unchecked", "unchecked"], "none checked yet"],
+  [["unchecked", "clean"], "none listed, 1 not checked"],
+  [["listed", "muted", "clean"], "1 listed, 1 listed but muted"],
+  [["muted", "unchecked"], "1 listed but muted, 1 not checked"],
+])("the addresses' tile for %j", (standings, want) => {
+  show({
+    network: network({ watched: standings.map((s, i) => entry(i + 1, s)) }),
+  });
+  expect(tileText("Addresses watched")).toEqual([
+    String(standings.length),
+    want,
+  ]);
+});
+
+test("the key figures say what is not known and what is not there", () => {
+  show({
+    products: [product(clear)],
+    sources: [],
+    network: network({ lastChecked: null }),
+    figures: {
+      hosts: { total: 0, reporting: 0, containers: 0 },
+      open: Array<number>(30).fill(0),
+      closed: Array<number>(30).fill(0),
+      closedMedianHours: null,
+    },
+  });
+  expect(tileText("Hosts reporting")).toEqual(["—", "no host added yet"]);
+  expect(tileText("Open findings")).toEqual(["0", "as many as a week ago"]);
+  expect(tileText("Oldest action")).toEqual(["—", "nothing to do"]);
+  expect(tileText("Closed, last 30 days")).toEqual(["0", "none closed"]);
+  expect(tileText("Sources working")).toEqual(["—", "no feed read yet"]);
+});
+
+test("the key figures name what fails", () => {
+  const o = overview();
+  show({
+    sources: [...o.sources, { ...o.sources[0], source: "nvd", healthy: false }],
+    figures: figures({ hosts: { total: 1, reporting: 0, containers: 1 } }),
+  });
+  expect(tileText("Sources working")[0]).toBe("1 of 2");
+  expect(tileText("Hosts reporting")).toEqual([
+    "0 of 1",
+    "1 product, 1 container",
+  ]);
+});
+
+test("the key figures wait with their names and no figure", () => {
+  const { container } = show({}, { data: undefined });
+  const figs = [...container.querySelectorAll(".figs > .fig")];
+  expect(figs.map((f) => f.querySelector(".fig-l")!.textContent)).toEqual([
+    "Hosts reporting",
+    "Open findings",
+    "Oldest action",
+    "Closed, last 30 days",
+    "Addresses watched",
+    "Sources working",
+  ]);
+  for (const f of figs)
+    for (const part of [".fig-v", ".fig-d"]) {
+      expect(f.querySelector(part)!.textContent).toBe("");
+      expect(f.querySelector(`${part} .skeleton`)).not.toBeNull();
+    }
+  expect(container.querySelector(".fig-spark")).toBeNull();
+});
+
 test("the placeholder has the page's parts and claims nothing", () => {
   const { container } = show({}, { data: undefined });
   for (const part of [".actions", ".stand", ".addr", ".changes"])
@@ -662,7 +860,7 @@ test("the placeholder has the rows and heights of the last visit", () => {
   }).unmount();
   const { container, unmount } = show({}, { data: undefined });
   expect(bones(container)).toEqual([1, 2 + 2, 2, 2, 2, 2, 0]);
-  for (const part of [".title", ".lead", ".actions > li"].concat([
+  for (const part of [".title", ".lead", ".actions > li", ".figs"].concat([
     ".stand > li",
     ".changes > li",
   ]))
