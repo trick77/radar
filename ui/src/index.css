@@ -236,7 +236,7 @@ body {
   .sr-only + .error-note {
     margin-top: 0;
   }
-  .error-note + div > .lead.say {
+  .error-note + div > .title {
     margin-top: 24px;
   }
   .empty {
@@ -280,14 +280,6 @@ body {
   }
   .lead :is(a, b, .ver) {
     color: var(--color-text);
-  }
-  .lead.say {
-    max-width: 18ch;
-    margin-top: 0;
-    color: var(--color-ink);
-    font: 400 clamp(34px, 4.4vw, 50px) / 1.04 var(--font-serif);
-    letter-spacing: -0.015em;
-    text-wrap: balance;
   }
   .h2 {
     margin: 56px 0 10px;
@@ -1656,9 +1648,6 @@ body {
   .lead-line {
     min-height: 24px;
     line-height: 24px;
-  }
-  .lead.say.lead-line {
-    line-height: 1.04;
   }
   /* In a line of text, so the line keeps its height. */
   .bone.skeleton {
