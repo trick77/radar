@@ -842,10 +842,10 @@ export function OverviewPage({ state }: { state: ApiState<Overview> }) {
   usePageTitle();
   const { data, error, reload } = state;
   return (
-    <>
+    <div className="overview">
       {!data && <h1 className="sr-only">Overview</h1>}
       {error && <ErrorNote error={error} onRetry={reload} stale={!!data} />}
       {data ? <Loaded data={data} /> : !error && <Loading />}
-    </>
+    </div>
   );
 }

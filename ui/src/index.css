@@ -237,7 +237,7 @@ body {
   .sr-only + .error-note {
     margin-top: 0;
   }
-  .error-note + div > .title {
+  .overview > .error-note + div > .title {
     margin-top: 24px;
   }
   .empty {
