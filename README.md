@@ -1,10 +1,13 @@
 # Radar
 
-Self-hosted vulnerability watchlist for the open-source software in use.
+Self-hosted watchlist for vulnerable open-source software and for public addresses on blocklists.
 
 Radar knows which versions are in use on the hosts and checks them against the public advisory databases. The result is
 not a list of CVEs: it says what to upgrade, to which release and how urgent it is, and a push is sent when something
 new comes up.
+
+The network gets the same watch: public addresses, domains and subnets are checked against threat feeds, and a listing
+raises an alert.
 
 ![The overview: five things that need action, each with the upgrade to install and why, then key figures, how every product and every watched address stands, and what changed](docs/img/overview.png)
 
@@ -21,8 +24,8 @@ new comes up.
 - **Host agent.** A small agent reports the containers of a host; Radar matches them to the products on the watchlist.
 - **Alerts on any channel.** Mail, chat or push through [shoutrrr](https://containrrr.dev/shoutrrr/), each with a link
   to mute the finding.
-- **Own addresses on threat feeds.** Public addresses, domains and subnets are watched, and an alert is sent when one of
-  them shows up on a blocklist.
+- **Own addresses on threat feeds.** A watched domain is followed to the addresses it leads to. Listed neighbours in the
+  same announced network are shown for context, without an alert.
 - **Plain words, optionally.** A language model can explain a vulnerability and what an attacker needs. Its texts are
   for reading only: they never decide a level or an alert.
 - **Open to coding agents.** A read-only MCP server gives an agent the findings and the versions that fix them.
