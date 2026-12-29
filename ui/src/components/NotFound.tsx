@@ -6,7 +6,7 @@ export function NotFound({ what }: { what: string }) {
   return (
     <>
       <h1 className="title">Not found</h1>
-      <p className="text-muted">
+      <p className="lead">
         Radar knows no {what} by this name.{" "}
         <Link to="/">Back to the overview</Link>
       </p>
