@@ -165,7 +165,8 @@ export type ProductRow = {
   due: NewestFinding | null;
   // shield is the newest unmuted finding of level now that is exploited or has
   // a public exploit, without a stable fix or any known fixed version: nothing
-  // to install, so the product goes offline or is shielded.
+  // to install, so the product goes offline or is shielded. One of verdict
+  // unknown is in due instead.
   shield: NewestFinding | null;
   baselined: boolean;
   // latestCheck is the check of latest; null when not checked.

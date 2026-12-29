@@ -309,20 +309,44 @@ test.each<[string, Partial<NewestFinding>, string]>([
 });
 
 test("says when nobody verified that a finding affects the version", () => {
-  const p = exposed();
   show({
     products: [
-      { ...p, shield: { ...p.shield!, verdict: "unknown" } },
       product({ due: found({ verdict: "unknown", triggers: [] }) }),
       soonProduct("Java"),
     ],
   });
-  expect(row("Bazarr")).toHaveTextContent(
-    "CVE-2026-7, public exploit, critical severity, unverified",
-  );
   expect(row("PHP")).toHaveTextContent("CVE-2026-1, unverified");
   expect(row("Java")).not.toHaveTextContent("unverified");
 });
+
+test.each(["kev", "exploit", "compromised"])(
+  "an unverified finding without a fix waits and is not called unexploited: %s",
+  (trigger) => {
+    const p = bazarr();
+    const due: NewestFinding = {
+      ...p.newest!,
+      verdict: "unknown",
+      triggers: ["critical", trigger],
+    };
+    show({
+      products: [
+        bazarr({ id: "other", name: "Other" }),
+        { ...p, due },
+        product({ due: null }),
+      ],
+    });
+    expect(screen.queryByText(/offline/)).toBeNull();
+    expect(rowsOf("Software").map((r) => r.textContent)).toEqual([
+      "1waits for a fix, exploit known, unverifiedBazarr",
+      "1waits for a fix, no exploit knownOther",
+      "1clearAll software",
+    ]);
+    const cell = region("Software").getByRole("link", {
+      name: "Bazarr: waits for a fix, exploit known, unverified",
+    });
+    expect(cell.querySelector(".sq")).toHaveClass("sq-nofix");
+  },
+);
 
 test("a shield row for a version just replaced says it is being checked", () => {
   show({ products: [exposed({ running: [running({ pending: true })] })] });
@@ -737,9 +761,11 @@ test("works without storage", () => {
 
 test("a failed reload stands above the data, with one heading", () => {
   const { container } = show({}, { error: new Error("boom") });
-  // The spacing of the note and the title below it hangs on this structure.
+  // The note's distance to the header hangs on it being the first child.
   expect(
-    container.querySelector(".overview > .error-note + div > h1.title"),
+    container.querySelector(
+      ".overview > .error-note:first-child + div > h1.title",
+    ),
   ).toBe(screen.getByRole("heading", { level: 1 }));
 });
 

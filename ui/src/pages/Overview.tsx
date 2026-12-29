@@ -33,7 +33,7 @@ import {
   span,
   useNow,
 } from "../components/RelTime";
-import { triggerText, Unverified } from "../components/SignalChips";
+import { isExploit, triggerText, Unverified } from "../components/SignalChips";
 import { noFixWords } from "../components/Upgrade";
 import type { ApiState } from "../data";
 import { Link, usePageTitle } from "../router";
@@ -336,14 +336,27 @@ const itemKey = (i: Item) =>
     ? `l${i.listing.id}`
     : `${"shield" in i ? "s" : "p"}${i.product.id}`;
 
-type Standing = Action | "clear";
+// unverified is a nofix whose exploit is known, but not whether the running
+// version is affected.
+type Standing = Action | "unverified" | "clear";
 
-const standings: Standing[] = [...actions, "clear"];
+const standings: Standing[] = [
+  "now",
+  "soon",
+  "unverified",
+  "nofix",
+  "watch",
+  "clear",
+];
 
 // standingWords are said of one product and of several.
 const standingWords: Record<Standing, [string, string]> = {
   now: ["needs action now", "need action now"],
   soon: ["needs action soon", "need action soon"],
+  unverified: [
+    "waits for a fix, exploit known, unverified",
+    "wait for a fix, exploit known, unverified",
+  ],
   nofix: [
     "waits for a fix, no exploit known",
     "wait for a fix, no exploit known",
@@ -353,14 +366,20 @@ const standingWords: Record<Standing, [string, string]> = {
 };
 
 // standingOf is how a product stands by what is not muted: a product to shield
-// needs action now, whatever else is due.
+// needs action now, whatever else is due. The hub puts an exploited finding
+// before the others without a fix, so due is one if there is any; it is due and
+// not shield only when it is unverified.
 function standingOf(p: ProductRow): Standing {
-  return p.shield ? "now" : (p.due?.level ?? "clear");
+  if (p.shield) return "now";
+  if (p.due?.level === "nofix" && p.due.triggers.some(isExploit))
+    return "unverified";
+  return p.due?.level ?? "clear";
 }
 
 // Square is a state as a colour; the words are beside it or in its title.
 function Square({ tone }: { tone: Standing | WatchedRow["standing"] }) {
-  return <i className={`sq sq-${tone}`} aria-hidden="true" />;
+  const as = tone === "unverified" ? "nofix" : tone;
+  return <i className={`sq sq-${as}`} aria-hidden="true" />;
 }
 
 function Cell({

@@ -16,6 +16,10 @@ export function triggerText(triggers: string[]): string {
   return triggers.map((t) => triggerWords[t] ?? t).join(", ");
 }
 
+// isExploit reports a trigger that tells of exploitation, not of severity.
+export const isExploit = (trigger: string) =>
+  ["compromised", "kev", "exploit"].includes(trigger);
+
 export function SeverityWord({ severity }: { severity: Severity }) {
   if (severity === "none") return null;
   return (
