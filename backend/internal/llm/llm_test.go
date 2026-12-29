@@ -48,6 +48,9 @@ func (f *fakeChat) Complete(_ context.Context, system, user string, _ int) (stri
 			return "", "", err
 		}
 	}
+	if a, ok := f.answers[kind+" again"]; ok && strings.Contains(system, "was too long") {
+		return a, "fake-model", nil
+	}
 	if a, ok := f.answers[kind]; ok {
 		return a, "fake-model", nil
 	}

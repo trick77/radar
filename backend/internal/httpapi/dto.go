@@ -600,7 +600,8 @@ type TextRow struct {
 type VulnDetail struct {
 	ID      string   `json:"id"`
 	Aliases []string `json:"aliases"`
-	// Title is the language model's, "" unless Summary is empty and there are Details.
+	// Title is the language model's, "" unless Summary is no title itself (empty, or a whole description) and there
+	// is a text to write one from.
 	Title     string        `json:"title"`
 	Summary   string        `json:"summary"`
 	Details   string        `json:"details"`
@@ -823,11 +824,11 @@ func (r *reader) highest(fs []store.Finding) (*store.Finding, string, error) {
 // rowSummaryRunes bounds a row's summary made from an advisory's details.
 const rowSummaryRunes = 200
 
-// rowSummary is v's summary in a row: the source's own as it is, else title (reader.title), else the first sentence of
-// the details on one line, cut at a word; "" when v has none of them.
+// rowSummary is v's summary in a row: the source's own as it is when that is a title or there is no other, else title
+// (reader.title), else the first sentence of the details on one line, cut at a word; "" when v has none of them.
 func rowSummary(v store.Vuln, title string) string {
 	text := v.Text()
-	if text == v.Summary {
+	if text == v.Summary && (title == "" || !llm.NeedsTitle(v)) {
 		return text
 	}
 	if title != "" {
@@ -1005,15 +1006,15 @@ func (r *reader) vuln(id string) (*vulnInfo, error) {
 	return vi, nil
 }
 
-// title is the language model's title of a vuln with details but no summary; "" when it has a summary, no text at
-// all or no title of its present text: a title is rewritten only while a finding is open, and a merge can bring one
+// title is the language model's title of a vuln whose sources give a text but no summary that is a title
+// (llm.TitleText); "" when its summary is one, it has no text at all or no title of its present text: a title is rewritten only while a finding is open, and a merge can bring one
 // written for the other vuln's text.
 func (r *reader) title(v store.Vuln) (string, error) {
 	if !llm.NeedsTitle(v) {
 		return "", nil
 	}
 	o, ok, err := r.st.LLMOutput(r.ctx, v.ID, llm.KindTitle)
-	if err != nil || !ok || o.InputHash != llm.TitleHash(v.Details) {
+	if err != nil || !ok || !llm.TitleHolds(o, v) {
 		return "", err
 	}
 	return o.Output, nil
@@ -1125,15 +1126,16 @@ func (r *reader) findingRows(fs []store.Finding) ([]FindingRow, error) {
 	return out, nil
 }
 
-// matches reports whether q (lower-case) is in the finding's vuln id, an alias, the summary, the product name or the
-// component.
+// matches reports whether q (lower-case) is in the finding's vuln id, an alias, the row's summary, the source's own
+// summary (a title may stand in the row for it), the product name or the component.
 func (r *reader) matches(f store.Finding, q string) (bool, error) {
 	vi, err := r.vuln(f.VulnID)
 	if err != nil {
 		return false, err
 	}
 	in := func(s string) bool { return strings.Contains(strings.ToLower(s), q) }
-	if in(f.VulnID) || in(rowSummary(vi.vuln, vi.title)) || in(r.byID[f.ProductID].Name) || in(f.Component) {
+	if in(f.VulnID) || in(rowSummary(vi.vuln, vi.title)) || in(vi.vuln.Summary) || in(r.byID[f.ProductID].Name) ||
+		in(f.Component) {
 		return true, nil
 	}
 	return slices.ContainsFunc(vi.aliases, in), nil

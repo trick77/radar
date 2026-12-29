@@ -16,6 +16,7 @@ func TestRowSummary(t *testing.T) {
 	for name, c := range map[string]struct{ summary, title, details, want string }{
 		"summary wins":      {"Header leak", "A title", "Something else. And more.", "Header leak"},
 		"then the title":    {"", "A title", "Something else. And more.", "A title"},
+		"a description":     {long, "A title", "", "A title"},
 		"all empty":         {"", "", "", ""},
 		"blank":             {" ", "", "\n", ""},
 		"one sentence":      {"", "", "Stack guard\n  bypass", "Stack guard bypass"},
@@ -99,6 +100,33 @@ func TestTextOnlyRecord(t *testing.T) {
 	fx.getJSON(t, "/api/v1/vulns/"+id, &d)
 	if d.Details != "Words" || len(d.Records) != 2 || len(d.Timeline) != 1 || d.Timeline[0].Text != "First seen at ghsa" {
 		t.Errorf("details %q, records %+v, timeline %+v", d.Details, d.Records, d.Timeline)
+	}
+}
+
+// TestRowSummary_description: a vuln whose only summary is a whole description (NVD) shows its title in the row and
+// on its page, and is still found by a word of the description.
+func TestRowSummary_description(t *testing.T) {
+	fx := newFixture(t)
+	desc := "BCMath bccomp() writes past the end of its buffer." + strings.Repeat(" More of the same.", 8)
+	id, _, err := fx.st.UpsertAdvisory(ctx, source.Advisory{Source: "nvd", ID: "CVE-2026-17544", Summary: desc}, now)
+	must(t, err)
+	must(t, fx.st.PutLLMOutput(ctx, store.LLMOutput{VulnID: id, Kind: llm.KindTitle, Output: "Out-of-bounds write",
+		InputHash: llm.TitleHash(desc), CreatedAt: now}))
+	f := fx.f1
+	f.ID, f.VulnID = 0, id
+	_, _, err = fx.st.SaveFinding(ctx, &f)
+	must(t, err)
+	for _, q := range []string{"bccomp", "out-of-bounds"} {
+		var list FindingList
+		fx.getJSON(t, "/api/v1/findings?q="+q, &list)
+		if len(list.Findings) != 1 || list.Findings[0].Summary != "Out-of-bounds write" {
+			t.Errorf("q=%s: findings = %+v", q, list.Findings)
+		}
+	}
+	var d VulnDetail
+	fx.getJSON(t, "/api/v1/vulns/"+id, &d)
+	if d.Title != "Out-of-bounds write" || d.Summary != desc {
+		t.Errorf("page: title %q, summary %q", d.Title, d.Summary)
 	}
 }
 
