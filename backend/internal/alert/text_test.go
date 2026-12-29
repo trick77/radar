@@ -67,7 +67,7 @@ func TestSummaryMessage_cut(t *testing.T) {
 		{"no finding fits", 1, 1, nil, strings.Repeat("T", 860), "\n…and 1 to shield\n…and 1 to patch now"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			title, body := summaryMessage(tt.title, levelCounts{now: tt.nNow, noFix: tt.nShie}, list(tt.nNow, tt.nShie), tt.notes)
+			title, body := summaryMessage(store.Product{}, tt.title, levelCounts{now: tt.nNow, noFix: tt.nShie}, list(tt.nNow, tt.nShie), tt.notes)
 			counts := levelCounts{now: tt.nNow, noFix: tt.nShie}
 			if want := "Open findings: " + counts.String() + tt.wants; body != want {
 				t.Errorf("body =\n%s\nwant\n%s", body, want)
@@ -77,7 +77,7 @@ func TestSummaryMessage_cut(t *testing.T) {
 			}
 		})
 	}
-	if _, body := summaryMessage(strings.Repeat("T", maxText-10), levelCounts{now: 1}, list(1, 0), nil); runes(body) != 10 {
+	if _, body := summaryMessage(store.Product{}, strings.Repeat("T", maxText-10), levelCounts{now: 1}, list(1, 0), nil); runes(body) != 10 {
 		t.Errorf("body = %q", body)
 	}
 }

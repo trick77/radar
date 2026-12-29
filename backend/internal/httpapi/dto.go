@@ -166,6 +166,9 @@ type NewestFinding struct {
 	// NoFixReason and NoFixRelease are the FindingRow's.
 	NoFixReason  string `json:"nofixReason,omitempty"`
 	NoFixRelease string `json:"nofixRelease,omitempty"`
+	// Component is the package the finding is in when the product is an own image: Radar does not know whether the
+	// image uses a package bundled in it. Empty for any other product, whose components the watchlist names.
+	Component string `json:"component,omitempty"`
 }
 
 // ProductRow is a product with its running versions and open findings at a glance.
@@ -186,7 +189,7 @@ type ProductRow struct {
 	// Due is Newest without the muted findings and those Shield is for; nil when no other is open.
 	Due *NewestFinding `json:"due"`
 	// Shield is the newest unmuted finding of level now that is exploited or has a public exploit, without a stable fix
-	// or any known fixed version: with nothing to install the product has to go offline or be shielded. One whose
+	// or any known fixed version: with nothing to install the product has to go offline or be shielded (a package of an own image: its use is checked). One whose
 	// verdict is unknown is not among them. Nil when there is none.
 	Shield    *NewestFinding `json:"shield"`
 	Baselined bool           `json:"baselined"`
@@ -1375,9 +1378,13 @@ func (r *reader) newest(open []store.Finding) (*NewestFinding, error) {
 	if err != nil {
 		return nil, err
 	}
+	component := ""
+	if r.byID[top.ProductID].Kind == store.KindImage {
+		component = top.Component
+	}
 	return &NewestFinding{VulnID: top.VulnID, Summary: rowSummary(vi.vuln, vi.title), Level: action, Verdict: top.Verdict,
 		FirstSeen: ts(top.FirstSeen), Triggers: list(top.Triggers), FixedIn: top.FixedIn, NoFixReason: reason,
-		NoFixRelease: release}, nil
+		NoFixRelease: release, Component: component}, nil
 }
 
 // componentRows builds the product's components, the self component first, then by name.

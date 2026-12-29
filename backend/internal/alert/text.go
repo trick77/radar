@@ -114,9 +114,21 @@ type findingInput struct {
 // fixLostLine opens the push of a finding whose fix is gone.
 const fixLostLine = "Its fix is no longer available"
 
+// bundled reports whether a finding of prod is in a package bundled in an own image. Radar does not know whether the
+// image uses it, so what would ask to take the product offline asks to check that instead. The components of any
+// other product are named in the watchlist: their use is known.
+func bundled(prod store.Product) bool { return prod.Kind == store.KindImage }
+
+// checkUse is what a push asks for when a finding to shield is in a component.
+func checkUse(product, component string) string {
+	return "Check whether " + product + " uses " + notify.Plain(component, maxID)
+}
+
 // titlePrefix is how a push of the finding opens its title.
 func (in findingInput) titlePrefix() string {
 	switch {
+	case in.shield && bundled(in.product):
+		return "No fix, check use: "
 	case in.shield:
 		return "Take offline or shield: "
 	case in.noFix:
@@ -155,6 +167,9 @@ func findingMessage(in findingInput, l links) (title, body string) {
 		affected += " (running " + f.Running + ")"
 	}
 	rest = append(rest, affected)
+	if in.shield && bundled(in.product) {
+		rest = append(rest, checkUse(in.product.Name, f.Component))
+	}
 	switch {
 	case f.FixedIn == "":
 		rest = append(rest, "No fixed version known yet")
@@ -283,18 +298,19 @@ const maxListed = 5
 // incomplete scan parts) and the first listed ones.
 func baselineMessage(prod store.Product, counts levelCounts, listed []listedFinding,
 	notes []string) (title, body string) {
-	return summaryMessage("Radar watches "+prod.Name, counts, listed, notes)
+	return summaryMessage(prod, "Radar watches "+prod.Name, counts, listed, notes)
 }
 
 // componentMessage is the summary of a component added to a watched product, after its first complete scan.
 func componentMessage(prod store.Product, component string, counts levelCounts,
 	listed []listedFinding) (title, body string) {
-	return summaryMessage("Radar watches "+notify.Plain(component, maxID)+" on "+prod.Name, counts, listed, nil)
+	return summaryMessage(prod, "Radar watches "+notify.Plain(component, maxID)+" on "+prod.Name, counts, listed, nil)
 }
 
 // summaryMessage is a summary titled title: the open findings per level, notes right below, the first findings to
-// shield and the first to patch now. What does not fit is dropped from the end, one finding at a time.
-func summaryMessage(title string, counts levelCounts, listed []listedFinding, notes []string) (string, string) {
+// shield (of an own image, prod: to check the use of) and the first to patch now. What does not fit is dropped from the end, one finding at a time.
+func summaryMessage(prod store.Product, title string, counts levelCounts, listed []listedFinding,
+	notes []string) (string, string) {
 	top := []string{"Open findings: " + counts.String()}
 	if counts == (levelCounts{}) {
 		top = []string{"No open findings."}
@@ -308,10 +324,14 @@ func summaryMessage(title string, counts levelCounts, listed []listedFinding, no
 			now = append(now, lf)
 		}
 	}
+	heading, what := "No fix yet, take offline or shield:", "to shield"
+	if bundled(prod) {
+		heading, what = "No fix yet, check whether it is used:", "to check"
+	}
 	budget := maxText - runes(title)
 	nShield, nNow := min(len(shield), maxListed), min(len(now), maxListed)
 	for {
-		body := strings.Join(slices.Concat(top, listLines("No fix yet, take offline or shield:", "to shield", shield, nShield),
+		body := strings.Join(slices.Concat(top, listLines(heading, what, shield, nShield),
 			listLines("Patch now:", "to patch now", now, nNow)), "\n")
 		switch {
 		case runes(body) <= budget:
@@ -519,6 +539,8 @@ func imageLine(in findingInput) string {
 	switch {
 	case !in.noFix && f.FixedIn != "":
 		fix = notify.Plain(f.FixedIn, maxVersion)
+	case in.shield && bundled(in.product):
+		fix += ", check whether it is used"
 	case in.shield:
 		fix += ", take offline or shield"
 	case f.Verdict == store.VerdictUnknown:

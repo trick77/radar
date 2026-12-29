@@ -163,6 +163,31 @@ func TestNoFix_shield(t *testing.T) {
 	}
 }
 
+// TestNoFix_shieldComponent: a finding to shield from names its package when the product is an own image, so the UI
+// asks whether the image uses it instead of asking to take it offline; a watchlist product's component is not named,
+// the operator listed it.
+func TestNoFix_shieldComponent(t *testing.T) {
+	fx := newFixture(t)
+	lib := fx.f1
+	lib.ID, lib.FixedIn, lib.Component = 0, "", "webp"
+	_, _, err := fx.st.SaveFinding(ctx, &lib)
+	must(t, err)
+	if got := fx.overviewRow(t, "litellm").Shield; got == nil || got.Component != "" {
+		t.Fatalf("shield of a watchlist product = %+v, want one without a component", got)
+	}
+	_, err = fx.st.UpsertImageProduct(ctx, store.ImageProduct{ID: "own-rongo", Name: "rongo",
+		Image: "ghcr.io/trick77/rongo"}, now)
+	must(t, err)
+	own := lib
+	own.ID, own.ProductID, own.Component, own.Running, own.Version = 0, "own-rongo", "deb:openssh", "0.3.3", "1:10.0p1-7"
+	_, _, err = fx.st.SaveFinding(ctx, &own)
+	must(t, err)
+	if got := fx.overviewRow(t, "own-rongo").Shield; got == nil || got.VulnID != own.VulnID ||
+		got.Component != "deb:openssh" {
+		t.Errorf("shield of an own image = %+v, want %s in deb:openssh", got, own.VulnID)
+	}
+}
+
 // TestNoFix_shieldWithoutFixedVersion: a now finding nobody knows a fixed version for is one to shield from, also
 // where patchability cannot be told; it is not due beside that, so what can be installed shows.
 func TestNoFix_shieldWithoutFixedVersion(t *testing.T) {
