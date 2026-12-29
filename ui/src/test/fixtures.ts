@@ -334,7 +334,13 @@ export function overview(over: Partial<Overview> = {}): Overview {
         healthy: true,
       },
     ],
-    network: { entries: 0, unchecked: 0, lastChecked: null, listings: [] },
+    network: {
+      entries: 0,
+      unchecked: 0,
+      lastChecked: null,
+      listings: [],
+      watched: [],
+    },
     ...over,
   };
 }
