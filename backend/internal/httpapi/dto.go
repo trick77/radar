@@ -12,6 +12,7 @@ import (
 
 	"github.com/trick77/toolkit/mcpserver"
 
+	"github.com/trick77/radar/internal/level"
 	"github.com/trick77/radar/internal/patch"
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
@@ -181,10 +182,12 @@ type ProductRow struct {
 	// Level is the highest action of the open findings (now, soon, nofix, watch), clear when none is open.
 	Level  string         `json:"level"`
 	Newest *NewestFinding `json:"newest"`
-	// Due is Newest without the muted findings and those Shield is for; nil when no other is open.
+	// Due is Newest without the muted findings and those Shield is for; nil when no other is open. One of level now
+	// with nothing to install is nofix here.
 	Due *NewestFinding `json:"due"`
-	// Shield is the newest unmuted finding of level now without a stable fix or any known fixed version: with nothing
-	// to install the product has to go offline or be shielded. Nil when there is none.
+	// Shield is the newest unmuted finding of level now that is exploited or has a public exploit, without a stable fix
+	// or any known fixed version: with nothing to install the product has to go offline or be shielded. Nil when there
+	// is none.
 	Shield    *NewestFinding `json:"shield"`
 	Baselined bool           `json:"baselined"`
 	// LatestCheck is the check of Latest; nil when it was not checked.
@@ -765,6 +768,11 @@ func trend(snaps []store.Snapshot, now time.Time) []TrendPoint {
 // highest is the open finding of the highest action (now > soon > nofix > watch), the latest first seen among those,
 // and its action; nil when none is open.
 func (r *reader) highest(fs []store.Finding) (*store.Finding, string, error) {
+	return highestBy(fs, r.action)
+}
+
+// highestBy is highest with the actions actionOf gives.
+func highestBy(fs []store.Finding, actionOf func(store.Finding) (string, error)) (*store.Finding, string, error) {
 	var (
 		best       *store.Finding
 		bestAction string
@@ -774,7 +782,7 @@ func (r *reader) highest(fs []store.Finding) (*store.Finding, string, error) {
 		if f.ResolvedAt != nil {
 			continue
 		}
-		action, err := r.action(*f)
+		action, err := actionOf(*f)
 		if err != nil {
 			return nil, "", err
 		}
@@ -1278,20 +1286,28 @@ func (r *reader) productRow(p store.Product, open []store.Finding) (ProductRow, 
 	if row.Newest != nil {
 		row.Level = row.Newest.Level
 	}
+	// stuck is a now finding with nothing to install. Patchable gives a library's finding the benefit of the doubt, and
+	// one of a product without stored releases: without a fixed version there is still nothing.
+	stuck := func(f store.Finding) bool {
+		return f.Level == store.LevelNow && (f.FixedIn == "" || !pf.fix.Patchable(f))
+	}
 	var due, shield []store.Finding
 	for _, f := range open {
 		if _, muted := r.mutes[f.ID]; muted {
 			continue
 		}
-		// Patchable gives a library's finding the benefit of the doubt, and one of a product without stored releases:
-		// without a fixed version there is still nothing to install.
-		if f.Level == store.LevelNow && (f.FixedIn == "" || !pf.fix.Patchable(f)) {
+		if stuck(f) && slices.ContainsFunc(f.Triggers, level.Exploited) {
 			shield = append(shield, f)
 		} else {
 			due = append(due, f)
 		}
 	}
-	if row.Due, err = r.newest(due); err != nil {
+	if row.Due, err = r.newestBy(due, func(f store.Finding) (string, error) {
+		if stuck(f) {
+			return patch.ActionNoFix, nil
+		}
+		return r.action(f)
+	}); err != nil {
 		return ProductRow{}, err
 	}
 	row.Shield, err = r.newest(shield)
@@ -1300,7 +1316,12 @@ func (r *reader) productRow(p store.Product, open []store.Finding) (ProductRow, 
 
 // newest is the most urgent of the open findings, the newest of these; nil when none is open.
 func (r *reader) newest(open []store.Finding) (*NewestFinding, error) {
-	top, action, err := r.highest(open)
+	return r.newestBy(open, r.action)
+}
+
+// newestBy is newest with the urgency action gives.
+func (r *reader) newestBy(open []store.Finding, action func(store.Finding) (string, error)) (*NewestFinding, error) {
+	top, act, err := highestBy(open, action)
 	if err != nil || top == nil {
 		return nil, err
 	}
@@ -1312,7 +1333,7 @@ func (r *reader) newest(open []store.Finding) (*NewestFinding, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &NewestFinding{VulnID: top.VulnID, Summary: rowSummary(vi.vuln), Level: action, Verdict: top.Verdict,
+	return &NewestFinding{VulnID: top.VulnID, Summary: rowSummary(vi.vuln), Level: act, Verdict: top.Verdict,
 		FirstSeen: ts(top.FirstSeen), Triggers: list(top.Triggers), FixedIn: top.FixedIn, NoFixReason: reason,
 		NoFixRelease: release}, nil
 }

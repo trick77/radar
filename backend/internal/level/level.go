@@ -19,6 +19,12 @@ const (
 	TriggerHigh        = "high"
 )
 
+// Exploited reports whether trigger is evidence that the vulnerability is or can be exploited today; a severity or an
+// EPSS forecast is none.
+func Exploited(trigger string) bool {
+	return trigger == TriggerCompromised || trigger == TriggerKEV || trigger == TriggerExploit
+}
+
 // Input is what is known about one vulnerability.
 type Input struct {
 	Severity      source.Severity // highest over all sources, Red Hat included
