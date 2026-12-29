@@ -177,6 +177,43 @@ test("an entry a row, with the blocks around it, the unchecked first", async () 
   expect(rowOf("192.0.2.9")).toHaveTextContent("No announced network known");
 });
 
+test("the hub's order holds among the listed and among the clean", async () => {
+  const listed = (id: number, value: string) =>
+    entry({
+      id,
+      value,
+      listings: [listing({ id, subject: value, entryIds: [id] })],
+    });
+  getNetworkMock.mockResolvedValue({
+    entries: [
+      entry({ id: 1, value: "198.51.100.7" }),
+      listed(9, "203.0.113.0/24"),
+      entry({ id: 8, value: "203.0.113.200" }),
+      listed(2, "2001:db8::1"),
+      entry({ id: 3, value: "2001:db8:41::/48" }),
+      entry({
+        id: 4,
+        value: "example.net",
+        kind: "domain",
+        addresses: [addr("198.51.100.80")],
+      }),
+    ],
+    networks: [],
+  });
+  const { container } = render(<NetworkPage />);
+  await screen.findByText("example.net");
+  expect(
+    [...container.querySelectorAll(".net-value")].map((e) => e.textContent),
+  ).toEqual([
+    "203.0.113.0/24",
+    "2001:db8::1",
+    "198.51.100.7",
+    "203.0.113.200",
+    "2001:db8:41::/48",
+    "example.net",
+  ]);
+});
+
 // Other people's addresses in the provider's network are no finding of ours.
 test("listed neighbours and a DROP entry leave an address clean", async () => {
   getNetworkMock.mockResolvedValue({
