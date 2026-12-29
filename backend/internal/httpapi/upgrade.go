@@ -126,7 +126,7 @@ func (r *reader) upgrade(p store.Product, pf *productFacts, running string, open
 
 // productTarget is the product release that closes f, a finding of the product itself; "" when none is known.
 func productTarget(pf *productFacts, f store.Finding) string {
-	v := pf.fix.Target(f, pf.scheme)
+	v := pf.fix.Target(f)
 	if v == "" {
 		return ""
 	}
@@ -208,7 +208,7 @@ func (r *reader) exposure(all []store.Finding) (map[string][]ExposureRow, error)
 		it := item{row: ExposureRow{VulnID: f.VulnID, Action: action, From: ts(from), To: tsPtr(f.ResolvedAt),
 			Muted: muted}, from: from}
 		if f.ResolvedAt == nil {
-			it.rank = urgency(action, f)
+			it.rank = patch.Urgency(action, f)
 		}
 		items[f.ProductID] = append(items[f.ProductID], it)
 	}

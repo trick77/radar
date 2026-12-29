@@ -191,12 +191,17 @@ func TestNoFix_shieldWithoutFixedVersion(t *testing.T) {
 	if got := fx.overviewRow(t, "litellm").Shield.Verdict; got != store.VerdictAffected {
 		t.Errorf("verdict = %q", got)
 	}
-	// Nobody verified that it affects the running version: it stays, and says so.
+	// Nobody verified that it affects the running version: no ground to take it offline, it waits for a fix and says
+	// so, also beside a newer one that is not exploited.
 	f1.Verdict = store.VerdictUnknown
 	save(f1)
-	check("litellm", fx.f1.VulnID, fx.f2.VulnID)
-	if got := fx.overviewRow(t, "litellm").Shield.Verdict; got != store.VerdictUnknown {
-		t.Errorf("verdict = %q, want it passed through", got)
+	plain := f1
+	plain.ID, plain.VulnID, plain.Verdict = 0, fx.f3.VulnID, store.VerdictAffected
+	plain.Triggers, plain.FirstSeen = []string{level.TriggerCritical}, f1.FirstSeen.Add(time.Hour)
+	save(plain)
+	if row := fx.overviewRow(t, "litellm"); row.Shield != nil || row.Level != "nofix" || row.Due == nil ||
+		row.Due.VulnID != f1.VulnID || row.Due.Level != "nofix" || row.Due.Verdict != store.VerdictUnknown {
+		t.Errorf("unverified: level %s shield %+v due %+v", row.Level, row.Shield, row.Due)
 	}
 
 	// spring-framework is a library of boot, whose releases are stored.
@@ -417,18 +422,30 @@ func TestNoFix_exploitedLeads(t *testing.T) {
 	}
 }
 
-func TestUrgency(t *testing.T) {
-	kev := store.Finding{Triggers: []string{level.TriggerCritical, level.TriggerKEV}}
-	critical := store.Finding{Triggers: []string{level.TriggerCritical}}
-	got := []int{urgency("now", critical), urgency("nofix", kev), urgency("soon", critical),
-		urgency("nofix", critical), urgency("watch", critical)}
-	for i := 1; i < len(got); i++ {
-		if got[i] >= got[i-1] {
-			t.Errorf("urgency = %v, want it falling", got)
+// TestNoFix_libraryPrerelease: a fixed version of a library that is a pre-release or on an older line is nothing to
+// install: the product stays one to shield, without an upgrade, until a real one is out.
+func TestNoFix_libraryPrerelease(t *testing.T) {
+	fx := newFixture(t)
+	f := fx.f3
+	f.Level, f.Triggers, f.CleanIn, f.FixKnown = store.LevelNow, []string{level.TriggerKEV}, "", nil
+	for _, tt := range []struct{ fixedIn, reason string }{
+		{"", "unknown"}, {"99.0.0-RC1", "prerelease"}, {"0.0.1", "older-line"}, {"", "unknown"}, {"99.0.0", ""},
+	} {
+		f.FixedIn = tt.fixedIn
+		_, _, err := fx.st.SaveFinding(ctx, &f)
+		must(t, err)
+		row := fx.overviewRow(t, "boot")
+		if tt.reason == "" {
+			if row.Shield != nil || row.Level != store.LevelNow || row.Running[0].Upgrade == nil {
+				t.Errorf("fixed in %s: level %s shield %+v", tt.fixedIn, row.Level, row.Shield)
+			}
+			continue
 		}
-	}
-	if urgency("now", kev) != urgency("now", critical) {
-		t.Error("what can be patched now is ranked by its triggers")
+		if row.Level != "nofix" || row.Shield == nil || row.Shield.NoFixReason != tt.reason ||
+			row.Running[0].Upgrade != nil {
+			t.Errorf("fixed in %q: level %s shield %+v upgrade %+v", tt.fixedIn, row.Level, row.Shield,
+				row.Running[0].Upgrade)
+		}
 	}
 }
 

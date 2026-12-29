@@ -41,6 +41,31 @@ func ActionRank(action string) int {
 	}
 }
 
+// Urgency ranks f, whose action is action, for the order findings are listed and told in: now 6, what is to be shielded
+// 5, soon 4, what is exploited but not verified to affect the running version 3, any other nofix 2, watch 1, else 0.
+func Urgency(action string, f store.Finding) int {
+	switch {
+	case action == store.LevelNow:
+		return 6
+	case shielded(action, f):
+		return 5
+	case action == store.LevelSoon:
+		return 4
+	case action == ActionNoFix && exploited(f):
+		return 3
+	default:
+		return ActionRank(action)
+	}
+}
+
+// exploited reports whether f has a trigger that tells of exploitation.
+func exploited(f store.Finding) bool { return slices.ContainsFunc(f.Triggers, level.Exploited) }
+
+// shielded is Product.Shield of f, whose action is action.
+func shielded(action string, f store.Finding) bool {
+	return action == ActionNoFix && f.Level == store.LevelNow && f.Verdict != store.VerdictUnknown && exploited(f)
+}
+
 // Scheme is the version scheme of a product kind's releases.
 func Scheme(kind string) vercmp.Scheme {
 	if kind == store.KindImage {
@@ -89,6 +114,8 @@ type Product struct {
 	Self string
 	// Stable is Stable of the self component's releases.
 	Stable []string
+	// Libs is LibSchemes of the components' packages: the version schemes of the components other than the self one.
+	Libs map[string]vercmp.Scheme
 	// pre is the self component's pre-releases that are not yanked.
 	pre []string
 	// noImage is the self component's releases that would be stable but have no image (watchlist registry),
@@ -115,6 +142,30 @@ func New(sc vercmp.Scheme, self string, rels []store.Release) Product {
 	return p
 }
 
+// LibSchemes is each component's version scheme by its first package of a known ecosystem; a component without one is
+// left out.
+func LibSchemes(pkgs map[string][]store.ComponentPackage) map[string]vercmp.Scheme {
+	out := map[string]vercmp.Scheme{}
+	for name, ps := range pkgs {
+		for _, pk := range ps {
+			if sc, ok := vercmp.ForEcosystem(pk.Ecosystem); ok {
+				out[name] = sc
+				break
+			}
+		}
+	}
+	return out
+}
+
+// installed is the version of f's component in use and its scheme: the running version for the self component, the
+// component's own for any other; the scheme is "" when it is not known.
+func (p Product) installed(f store.Finding) (sc vercmp.Scheme, version string) {
+	if p.Self != "" && f.Component == p.Self {
+		return p.Scheme, f.Running
+	}
+	return p.Libs[f.Component], f.Version
+}
+
 // Reasons a now or soon finding has no stable fix (its action is ActionNoFix).
 const (
 	// ReasonPrerelease: the fix is out as a pre-release only (or the fixed version is a pre-release).
@@ -131,7 +182,8 @@ const (
 
 // Reason is why f, a finding whose action is ActionNoFix, has no stable fix.
 func (p Product) Reason(f store.Finding) string {
-	if f.FixedIn == "" || !vercmp.Valid(p.Scheme, f.FixedIn) {
+	sc, _ := p.installed(f)
+	if f.FixedIn == "" || !vercmp.Valid(sc, f.FixedIn) {
 		return ReasonUnknown
 	}
 	if p.FixedBelow(f) {
@@ -140,8 +192,11 @@ func (p Product) Reason(f store.Finding) string {
 	if p.NoImageRelease(f) != "" {
 		return ReasonNoImage
 	}
-	if vercmp.Prerelease(p.Scheme, f.FixedIn) {
+	if vercmp.Prerelease(sc, f.FixedIn) {
 		return ReasonPrerelease
+	}
+	if f.Component != p.Self {
+		return ReasonUnknown // the pre-releases below are the self component's
 	}
 	for _, v := range p.pre {
 		if c, err := vercmp.Compare(p.Scheme, v, f.FixedIn); err == nil && c >= 0 {
@@ -156,7 +211,7 @@ func ForProduct(p store.Product) Product {
 	return Product{Scheme: Scheme(p.Kind), Bundled: p.Kind == store.KindImage}
 }
 
-// Load reads a product's self component and its releases.
+// Load reads a product's self component with its releases and the version schemes of the others.
 func Load(ctx context.Context, st *store.Store, p store.Product) (Product, error) {
 	if p.Kind == store.KindImage {
 		return ForProduct(p), nil
@@ -166,6 +221,11 @@ func Load(ctx context.Context, st *store.Store, p store.Product) (Product, error
 	if err != nil {
 		return Product{}, err
 	}
+	pkgs, err := st.ProductPackages(ctx, p.ID)
+	if err != nil {
+		return Product{}, err
+	}
+	out := Product{Scheme: sc}
 	for _, c := range comps {
 		if c.Role != store.RoleSelf {
 			continue
@@ -174,60 +234,52 @@ func Load(ctx context.Context, st *store.Store, p store.Product) (Product, error
 		if err != nil {
 			return Product{}, err
 		}
-		return New(sc, c.Name, rels), nil
+		out = New(sc, c.Name, rels)
+		break
 	}
-	return Product{Scheme: sc}, nil
+	out.Libs = LibSchemes(pkgs)
+	return out, nil
 }
 
-// Patchable reports whether there is something to install for f; the alerts and the API both go by it. Without a fixed
-// version there never is. With one, a finding of another component than the self one (a managed library, whose fixed
-// version is a component version, not a product release) or of a product whose self releases are not known at all is
-// patchable, as nothing tells otherwise, and so is one of an own image (Bundled): the judge stores a fixed version only
-// above the component's version. A self finding is patchable when Release finds a version.
-func (p Product) Patchable(f store.Finding) bool {
+// Patchable reports whether there is something to install for f, that is whether Target finds a version; the alerts and
+// the API both go by it.
+func (p Product) Patchable(f store.Finding) bool { return p.Target(f) != "" }
+
+// Target is the version of f's component to install for f, "" when there is none; without a fixed version there never
+// is. Release decides for an own image and where the self component's releases are known. Else (a library, whose fixed
+// version is no product release, or a product without stored releases) it is the fixed version the advisory names,
+// unless that is a pre-release, at or below the installed one or does not parse. Where the scheme is not known nothing
+// can be ordered: any fixed version but the installed one counts, or the fix of such a library would never be told.
+func (p Product) Target(f store.Finding) string {
 	if f.FixedIn == "" {
-		return false
-	}
-	if p.Bundled || p.Self == "" || f.Component != p.Self || !p.known {
-		return true
-	}
-	return p.Release(f) != ""
-}
-
-// Target is the version of f's component to install for f: Release, else, when no release list decides, the fixed
-// version the advisory names; that one may be a pre-release or on an older line and is no target then, nor when it
-// does not parse. sc is the scheme of the component's versions, the product's own for the self component. "" when there
-// is none.
-func (p Product) Target(f store.Finding, sc vercmp.Scheme) string {
-	if !p.Patchable(f) {
 		return ""
 	}
-	if v := p.Release(f); v != "" {
-		return v
+	if p.Bundled || p.Self != "" && f.Component == p.Self && p.known {
+		return p.Release(f)
 	}
-	if !vercmp.Valid(sc, f.FixedIn) || vercmp.Prerelease(sc, f.FixedIn) {
-		return ""
-	}
-	if f.Component == p.Self {
-		if p.FixedBelow(f) {
+	sc, installed := p.installed(f)
+	if sc == "" {
+		if f.FixedIn == installed {
 			return ""
 		}
-	} else if c, err := vercmp.Compare(sc, f.FixedIn, f.Version); err == nil && c <= 0 {
+		return f.FixedIn
+	}
+	if !vercmp.Valid(sc, f.FixedIn) || vercmp.Prerelease(sc, f.FixedIn) || p.FixedBelow(f) {
 		return ""
 	}
 	return f.FixedIn
 }
 
 // Shield reports whether f's product is to be taken offline or shielded: f is now, there is evidence of exploitation
-// and nothing to install.
-func (p Product) Shield(f store.Finding) bool {
-	return f.Level == store.LevelNow && !p.Patchable(f) && slices.ContainsFunc(f.Triggers, level.Exploited)
-}
+// and nothing to install, and an advisory says that the running version is affected. One whose verdict is unknown is no
+// solid ground for that.
+func (p Product) Shield(f store.Finding) bool { return shielded(Action(f.Level, p.Patchable(f)), f) }
 
-// FixedBelow reports whether f's fixed version is at or below its running version: the fix shipped on an older
-// line only. False when either does not parse.
+// FixedBelow reports whether f's fixed version is at or below the installed one: the fix shipped on an older line
+// only. False when either does not parse.
 func (p Product) FixedBelow(f store.Finding) bool {
-	c, err := vercmp.Compare(p.Scheme, f.FixedIn, f.Running)
+	sc, installed := p.installed(f)
+	c, err := vercmp.Compare(sc, f.FixedIn, installed)
 	return err == nil && c <= 0
 }
 

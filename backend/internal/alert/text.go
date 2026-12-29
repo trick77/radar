@@ -412,9 +412,13 @@ func entryAction(e groupEntry) string {
 	return e.in.finding.Level
 }
 
-// stronger reports whether a outranks b: by action, then level, then strongest fresh trigger.
+// stronger reports whether a outranks b for a group's title: what is to be shielded first, since "Patch now" over an
+// image without a fix would hide it, then by patch.Urgency, level and strongest fresh trigger.
 func stronger(a, b groupEntry) bool {
-	if x, y := patch.ActionRank(entryAction(a)), patch.ActionRank(entryAction(b)); x != y {
+	if a.in.shield != b.in.shield {
+		return a.in.shield
+	}
+	if x, y := patch.Urgency(entryAction(a), a.in.finding), patch.Urgency(entryAction(b), b.in.finding); x != y {
 		return x > y
 	}
 	if x, y := store.LevelRank(a.in.finding.Level), store.LevelRank(b.in.finding.Level); x != y {
@@ -424,9 +428,10 @@ func stronger(a, b groupEntry) bool {
 }
 
 // groupMessage is the push of one vuln over the own images g (sorted, first one first): titled by the strongest
-// entry, its fresh triggers as why, one line per image, a details link and no mute link (one per finding would not
-// fit); a fix push (released set) opens with the released fix. At most maxText characters together; image lines
-// are dropped first, then the summary is clipped, then the title.
+// entry, its fresh triggers as why, one line per image, those to shield first, a details link and no mute link (one
+// per finding would not fit); a fix push (released set) opens with the released fix, a lost fix with the images it is
+// lost for. At most maxText characters together; image lines are dropped first, then the summary is clipped, then the
+// title.
 func groupMessage(g []groupEntry, publicURL string) (title, body string) {
 	first, top := g[0], g[0]
 	for _, e := range g[1:] {
@@ -438,11 +443,19 @@ func groupMessage(g []groupEntry, publicURL string) (title, body string) {
 	f := first.in.finding
 	vulnID := notify.Plain(f.VulnID, maxID)
 	images := map[string]bool{}
-	lines := make([]string, 0, len(g))
+	var lines, others, lost []string
 	for _, e := range g {
 		images[e.in.finding.ProductID] = true
-		lines = append(lines, imageLine(e.in))
+		if e.in.shield {
+			lines = append(lines, imageLine(e.in))
+		} else {
+			others = append(others, imageLine(e.in))
+		}
+		if e.in.fixLost {
+			lost = append(lost, e.in.product.Name+" "+e.in.finding.Running)
+		}
 	}
+	lines = append(lines, others...)
 	if len(images) > 1 {
 		title = prefix + vulnID + titleSep + strconv.Itoa(len(images)) + " images"
 	} else {
@@ -450,8 +463,12 @@ func groupMessage(g []groupEntry, publicURL string) (title, body string) {
 	}
 
 	var head, tail []string
-	if !slices.ContainsFunc(g, func(e groupEntry) bool { return !e.in.fixLost }) {
+	switch len(lost) {
+	case 0:
+	case len(g):
 		head = append(head, fixLostLine)
+	default:
+		head = append(head, clip(fixLostLine+" for "+strings.Join(lost, ", "), maxLine))
 	}
 	if first.in.released != "" {
 		// A fix push: one version when every image takes the same, else each image line names its own.
@@ -499,8 +516,13 @@ func groupMessage(g []groupEntry, publicURL string) (title, body string) {
 func imageLine(in findingInput) string {
 	f := in.finding
 	fix := "no fix yet"
-	if !in.noFix && f.FixedIn != "" {
+	switch {
+	case !in.noFix && f.FixedIn != "":
 		fix = notify.Plain(f.FixedIn, maxVersion)
+	case in.shield:
+		fix += ", take offline or shield"
+	case f.Verdict == store.VerdictUnknown:
+		fix += ", affectedness not verified"
 	}
 	return clip("- "+in.product.Name+" "+f.Running+": "+f.Component+" "+notify.Plain(f.Version, maxVersion)+" → "+
 		fix, maxLine)
