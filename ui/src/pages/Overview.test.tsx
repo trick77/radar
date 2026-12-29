@@ -120,6 +120,12 @@ function show(
 const region = (name: string) => within(screen.getByRole("region", { name }));
 const rowsOf = (name: string) => region(name).getAllByRole("listitem");
 
+// expectHead checks the headline and the line below it, null for none.
+function expectHead(title: string, lead: string | null) {
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(title);
+  expect(document.querySelector(".lead")?.textContent ?? null).toBe(lead);
+}
+
 test("lists a row per product and listing, now before soon, newest first", () => {
   show({
     products: [soonProduct("Java"), bazarr(), product()],
@@ -127,9 +133,7 @@ test("lists a row per product and listing, now before soon, newest first", () =>
       listings: [listing(), listing({ id: 2, muted: true })],
     }),
   });
-  expect(
-    screen.getByText("3 things need action, 2 of them now"),
-  ).toBeInTheDocument();
+  expectHead("3 things need action", "2 of them now");
   const rows = rowsOf("Needs action");
   expect(rows).toHaveLength(3);
 
@@ -205,14 +209,20 @@ test("says what to do for several versions, libraries and no upgrade", () => {
     "No upgrade known yet for NoneNo release with the fix known",
   );
   expect(row("New")).toHaveTextContent("The running version is being checked");
-  expect(
-    screen.getByText("4 things need action, all of them now"),
-  ).toBeInTheDocument();
+  expectHead("4 things need action", "All of them now");
+});
+
+test("says when nothing is due now", () => {
+  const { unmount } = show({ products: [soonProduct("Java")] });
+  expectHead("1 thing needs action", "It can wait a little");
+  unmount();
+  show({ products: [soonProduct("Java"), soonProduct("Boot")] });
+  expectHead("2 things need action", "None of them now");
 });
 
 test("what has no fix and is urgent now is to be taken offline", () => {
   show({ products: [exposed()] });
-  expect(screen.getByText("1 thing needs action, now")).toBeInTheDocument();
+  expectHead("1 thing needs action", "It cannot wait");
   const [row] = rowsOf("Needs action");
   expect(row).toHaveTextContent(
     "No fixTake Bazarr offline or shield itRuns 1.6.2 on 1 host. No release fixes it yet: only in prerelease 1.6.3-beta.11",
@@ -265,9 +275,7 @@ test("a shield row for a version just replaced says it is being checked", () => 
 
 test("a product can have an upgrade and need a shield", () => {
   show({ products: [{ ...soonProduct("Java"), shield: exposed().shield }] });
-  expect(
-    screen.getByText("2 things need action, 1 of them now"),
-  ).toBeInTheDocument();
+  expectHead("2 things need action", "1 of them now");
   const rows = rowsOf("Needs action");
   expect(rows[0]).toHaveTextContent("Take Java offline or shield it");
   expect(rows[1]).toHaveTextContent("Upgrade Java to 8.3.37");
@@ -511,17 +519,16 @@ test.each<[string, Partial<Overview>]>([
   ],
 ])("no all-clear while %s is not checked", (_, over) => {
   show(over);
-  expect(screen.getByText(/^Nothing found so far/)).toBeInTheDocument();
+  expectHead("Nothing found so far", "Not everything is checked yet");
   expect(
     region("Needs action").getByText(/What the open checks find/),
   ).toBeInTheDocument();
-  expect(screen.queryByText("Nothing needs action")).toBeNull();
   expect(screen.queryByText(/Nothing to install/)).toBeNull();
 });
 
 test("nothing found and everything checked is an all-clear", () => {
   show({ products: [product(clear)] });
-  expect(screen.getByText("Nothing needs action")).toBeInTheDocument();
+  expectHead("Nothing needs action", null);
   expect(
     region("Needs action").getByText(/Nothing to install/),
   ).toBeInTheDocument();
@@ -557,7 +564,10 @@ test("the placeholder has the rows and heights of the last visit", () => {
   }).unmount();
   const { container, unmount } = show({}, { data: undefined });
   expect(bones(container)).toEqual([1, 2 + 2, 2, 2, 2, 2, 0]);
-  for (const part of [".lead", ".actions > li", ".stand > li", ".changes > li"])
+  for (const part of [".title", ".lead", ".actions > li"].concat([
+    ".stand > li",
+    ".changes > li",
+  ]))
     expect(container.querySelector(part)).toHaveStyle({ height: "61.5px" });
   unmount();
 
@@ -580,6 +590,8 @@ test("the placeholder keeps the shape of a visit with nothing to show", () => {
   }).unmount();
   const { container } = show({}, { data: undefined });
   expect(bones(container)).toEqual([0, 0, 0, 0, 0, 0, 1]);
+  expect(container.querySelector(".title .skeleton")).not.toBeNull();
+  expect(container.querySelector(".lead")).toBeNull();
   expect(container.querySelectorAll(".state .skeleton")).toHaveLength(2);
   expect(container.querySelector(".empty .skeleton")).not.toBeNull();
 });
@@ -613,6 +625,15 @@ test.each([
   ["null", "null"],
 ])("the placeholder has its defaults when the measures are %s", (_, stored) => {
   if (stored !== null) localStorage.setItem(measuresKey, stored);
+  const { container } = show({}, { data: undefined });
+  expect(bones(container)).toEqual(defaultBones);
+});
+
+test("measures from before the headline was a title give the defaults", () => {
+  show().unmount();
+  const m = JSON.parse(localStorage.getItem(measuresKey)!);
+  delete m.title;
+  localStorage.setItem(measuresKey, JSON.stringify({ ...m, lead: 104 }));
   const { container } = show({}, { data: undefined });
   expect(bones(container)).toEqual(defaultBones);
 });

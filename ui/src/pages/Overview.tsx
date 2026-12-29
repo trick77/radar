@@ -638,15 +638,14 @@ function Loading() {
   const tall = (height: number) => (exact ? { height } : undefined);
   return (
     <div aria-hidden="true">
-      {/* With something to do the sentence usually takes two lines. */}
-      <p
-        className="lead say lead-line"
-        style={
-          tall(m.lead) ?? { height: m.none === null ? "2.08em" : "1.04em" }
-        }
-      >
+      <p className="title" style={tall(m.title)}>
         <Bone w={230} />
       </p>
+      {m.lead !== null && (
+        <p className="lead lead-line" style={tall(m.lead)}>
+          <Bone w={120} />
+        </p>
+      )}
       {m.none !== null && (
         <p className="actions-none" style={tall(m.none)}>
           <Bone w={300} />
@@ -778,6 +777,17 @@ function useMeasured(data: Overview) {
   return page;
 }
 
+// HowUrgent says how much of what needs action needs it now.
+function HowUrgent({ now, of }: { now: number; of: number }) {
+  if (of === 1) return now ? "It cannot wait" : "It can wait a little";
+  if (now === 0) return "None of them now";
+  return (
+    <>
+      <b>{now === of ? "All" : now}</b> of them now
+    </>
+  );
+}
+
 function Loaded({ data }: { data: Overview }) {
   const { products, network } = data;
   const items = needsAction(data);
@@ -787,13 +797,22 @@ function Loaded({ data }: { data: Overview }) {
   const page = useMeasured(data);
   return (
     <div ref={page}>
-      <p className="lead say lead-line">
-        {items.length === 0
-          ? unread
-            ? "Nothing found so far, not everything is checked yet"
-            : "Nothing needs action"
-          : `${count(items.length, "thing needs", "things need")} action, ${now === items.length ? (now === 1 ? "now" : "all of them now") : now === 0 ? "none of them now" : `${now} of them now`}`}
-      </p>
+      <h1 className="title">
+        {items.length > 0
+          ? `${count(items.length, "thing needs", "things need")} action`
+          : unread
+            ? "Nothing found so far"
+            : "Nothing needs action"}
+      </h1>
+      {(items.length > 0 || unread) && (
+        <p className="lead lead-line">
+          {items.length === 0 ? (
+            "Not everything is checked yet"
+          ) : (
+            <HowUrgent now={now} of={items.length} />
+          )}
+        </p>
+      )}
       <section aria-label="Needs action">
         {items.length === 0 ? (
           <p className="actions-none">
@@ -824,7 +843,7 @@ export function OverviewPage({ state }: { state: ApiState<Overview> }) {
   const { data, error, reload } = state;
   return (
     <>
-      <h1 className="sr-only">Overview</h1>
+      {!data && <h1 className="sr-only">Overview</h1>}
       {error && <ErrorNote error={error} onRetry={reload} stale={!!data} />}
       {data ? <Loaded data={data} /> : !error && <Loading />}
     </>

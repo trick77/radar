@@ -7,7 +7,8 @@ const key = "radar.overview";
 // the numbers of rows anywhere. null is a part that was not there.
 export type Measures = {
   width: number;
-  lead: number;
+  title: number;
+  lead: number | null;
   // none is the note that stands in for the actions.
   none: number | null;
   actions: number[];
@@ -26,6 +27,7 @@ const rows = (n: number) => Array.from({ length: n }, () => 0);
 // defaults are for a first visit; no page has their width.
 const defaults: Measures = {
   width: 0,
+  title: 0,
   lead: 0,
   none: null,
   actions: rows(3),
@@ -46,7 +48,8 @@ const isSizes = (v: unknown) =>
 
 const checks: Record<keyof Measures, (v: unknown) => boolean> = {
   width: isSize,
-  lead: isSize,
+  title: isSize,
+  lead: (v) => v === null || isSize(v),
   none: (v) => v === null || isSize(v),
   actions: isSizes,
   products: (v) => isSize(v) && Number.isInteger(v),
@@ -85,7 +88,8 @@ export function saveMeasures(page: HTMLElement) {
   const one = (sel: string) => all(sel)[0] ?? null;
   const m: Measures = {
     width: pageWidth(),
-    lead: one(".lead") ?? 0,
+    title: one(".title") ?? 0,
+    lead: one(".lead"),
     none: one(".actions-none"),
     actions: all(".actions > li"),
     products: page.querySelectorAll(`${software} .cells > *`).length,
