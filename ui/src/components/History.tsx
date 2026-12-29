@@ -79,8 +79,9 @@ function byEnd(a: HistoryRow, b: HistoryRow): number {
   return ms(last(b).to) - ms(last(a).to) || a.name.localeCompare(b.name);
 }
 
-// historyRows are the rows, the open ones first, and what has none. The hub
-// sends 26 weeks; what ended before the window is dropped here.
+// historyRows are the rows, the open ones first, what has none (quiet) and what
+// has only closed ones. The hub sends 26 weeks; what ended before the window is
+// dropped here.
 export function historyRows(
   o: Overview,
   now: number,
@@ -88,6 +89,8 @@ export function historyRows(
   rows: HistoryRow[];
   quietProducts: ProductRow[];
   quietEntries: WatchedRow[];
+  closedProducts: ProductRow[];
+  closedEntries: WatchedRow[];
 } {
   const inWindow = (to: string | null) =>
     to === null || ms(to) >= now - windowMs;
@@ -105,6 +108,7 @@ export function historyRows(
   };
 
   const quietProducts: ProductRow[] = [];
+  const closedProducts: ProductRow[] = [];
   for (const p of o.products) {
     const spans = (o.exposure[p.id] ?? [])
       .filter((r) => inWindow(r.to))
@@ -113,6 +117,7 @@ export function historyRows(
       quietProducts.push(p);
       continue;
     }
+    if (spans.every((s) => s.to !== null)) closedProducts.push(p);
     add(
       {
         key: `p${p.id}`,
@@ -141,6 +146,7 @@ export function historyRows(
     );
   }
   const seen = new Set(listings.flatMap((l) => l.entryIds));
+  const listed = new Set(o.network.listings.flatMap((l) => l.entryIds));
 
   return {
     rows: [
@@ -149,6 +155,10 @@ export function historyRows(
     ],
     quietProducts,
     quietEntries: o.network.watched.filter((w) => !seen.has(w.id)),
+    closedProducts,
+    closedEntries: o.network.watched.filter(
+      (w) => seen.has(w.id) && !listed.has(w.id),
+    ),
   };
 }
 
@@ -176,8 +186,8 @@ function rowText(r: HistoryRow, now: number): string {
     return `${r.name}: nothing open, closed ${age(last(r).to ?? "", now)} ago`;
   const parts = [...r.spans]
     .reverse()
-    .map((s) => `${levelWord[s.level]} for ${age(s.from, now)}`);
-  return `${r.name}: ${parts.join(", ")}`;
+    .map((s) => `${levelWord[s.level]}, open for ${age(s.from, now)}`);
+  return `${r.name}: ${parts.join("; ")}`;
 }
 
 // Held at its right end, so one too short to see grows to the left.
@@ -197,7 +207,11 @@ function Row({ row: r, now }: { row: HistoryRow; now: number }) {
   return (
     <li className={r.open ? undefined : "over"}>
       <div className="hist-name">
-        <Link to={r.href} className={r.address ? "ver" : undefined}>
+        <Link
+          to={r.href}
+          className={r.address ? "ver" : undefined}
+          title={r.name}
+        >
           {r.name}
         </Link>
       </div>

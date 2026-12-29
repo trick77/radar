@@ -86,7 +86,9 @@ test("levels lie on each other, each from its first day, now on top", () => {
     ["is-watch", 0, 100],
     ["is-now", 93, 100],
   ]);
-  expect(label).toBe("Moodle: now for 2 days, to watch for 40 days");
+  expect(label).toBe(
+    "Moodle: now, open for 2 days; to watch, open for 40 days",
+  );
   expect(title).toBe(label);
 });
 
@@ -110,8 +112,46 @@ test("every level has its place in the stack, muted at the bottom", () => {
     ["is-now", 90, 100],
   ]);
   expect(label).toBe(
-    "All: now for 3 days, soon for 6 days, no fix yet for 9 days, to watch for 12 days, muted for 15 days",
+    "All: now, open for 3 days; soon, open for 6 days; no fix yet, open for 9 days; to watch, open for 12 days; muted, open for 15 days",
   );
+});
+
+test("a name that may be cut is there in full on hover", () => {
+  const o = data(
+    { "A product with quite a long name": [open("now", 2)] },
+    { listings: [listing("2001:db8:1234:5678:9abc:def0:1234:5678", 3)] },
+  );
+  render(<History rows={historyRows(o, now).rows} now={now} />);
+  expect(screen.getAllByRole("link").map((l) => l.title)).toEqual([
+    "A product with quite a long name",
+    "2001:db8:1234:5678:9abc:def0:1234:5678",
+  ]);
+});
+
+test("what has only closed rows is told from what has an open one", () => {
+  const o = data(
+    {
+      Closed: [closed(9, 2)],
+      Open: [closed(9, 2), open("watch", 5)],
+      Quiet: [],
+    },
+    {
+      listings: [listing("203.0.113.14", 3, null, { entryIds: [2] })],
+      ended: [
+        listing("198.51.100.7", 10, 8, { entryIds: [1, 2] }),
+        listing("198.51.100.8", 60, 40, { entryIds: [3] }),
+      ],
+      watched: [1, 2, 3].map((id) => ({
+        id,
+        value: `host${id}.example.org`,
+        standing: id === 2 ? "listed" : "unchecked",
+        feeds: 0,
+      })),
+    },
+  );
+  const { closedProducts, closedEntries } = historyRows(o, now);
+  expect(closedProducts.map((p) => p.name)).toEqual(["Closed"]);
+  expect(closedEntries.map((w) => w.id)).toEqual([1]);
 });
 
 test("what ended is not drawn while something is open", () => {

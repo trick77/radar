@@ -545,6 +545,33 @@ func TestNetworkOverview_ended(t *testing.T) {
 	}
 }
 
+func TestNetworkOverview_endedWithoutEntry(t *testing.T) {
+	fx := newFixture(t)
+	deleted := fx.addEntry(t, "203.0.113.10", "")
+	domain := fx.addEntry(t, "www.example.org", "")
+	fx.leadsTo(t, domain, now.AddDate(0, 0, -5), "198.51.100.7", "198.51.100.8")
+	fx.listed(t, "203.0.113.10", now.AddDate(0, 0, -4), ipfeed.CINS)
+	for _, subject := range []string{"198.51.100.7", "198.51.100.8"} {
+		l := fx.listed(t, subject, now.AddDate(0, 0, -4), ipfeed.CINS)
+		must(t, fx.st.ResolveNetListing(ctx, l.ID, now.AddDate(0, 0, -1)))
+	}
+	ended := func() []string {
+		t.Helper()
+		var ov Overview
+		fx.getJSON(t, "/api/v1/overview", &ov)
+		return subjects(ov.Network.Ended)
+	}
+	wantEqual(t, "ended", ended(), []string{"198.51.100.8", "198.51.100.7"})
+
+	// The domain moves away from one address, the entry of the other listing is deleted.
+	fx.leadsTo(t, domain, now, "198.51.100.8")
+	rec := fx.do(http.MethodDelete, "/api/v1/network/entries/"+strconv.FormatInt(deleted.ID, 10), nil)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("delete = %d %s", rec.Code, rec.Body.String())
+	}
+	wantEqual(t, "ended", ended(), []string{"198.51.100.8"})
+}
+
 func TestNetworkMute(t *testing.T) {
 	fx := newFixture(t)
 	fx.addEntry(t, "203.0.113.10", "Mail")

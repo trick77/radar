@@ -655,7 +655,10 @@ func (a *api) networkCounts(ctx context.Context) (NetworkCounts, error) {
 		return cmp.Or(b.ResolvedAt.Compare(*a.ResolvedAt), cmp.Compare(b.ID, a.ID))
 	})
 	for _, l := range ended {
-		out.Ended = append(out.Ended, n.listingRow(l))
+		// Without an entry it ended because nothing watches it any more, not because the feeds dropped it.
+		if row := n.listingRow(l); len(row.EntryIDs) > 0 {
+			out.Ended = append(out.Ended, row)
+		}
 	}
 	var oldest *time.Time
 	for _, e := range n.entries {

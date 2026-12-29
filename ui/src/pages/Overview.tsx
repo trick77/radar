@@ -61,16 +61,20 @@ function lastRows(): number {
 const count = (n: number, one: string, many: string) =>
   `${n} ${n === 1 ? one : many}`;
 
-// Closing counts what has no row in the history and names what of it was not
-// fully looked at.
+// Closing counts what has no row in the history and names what was not fully
+// looked at, of that and of what has only a closed row.
 function Closing({
   data: { products, network },
   quietProducts,
   quietEntries,
+  closedProducts,
+  closedEntries,
 }: {
   data: Overview;
   quietProducts: ProductRow[];
   quietEntries: WatchedRow[];
+  closedProducts: ProductRow[];
+  closedEntries: WatchedRow[];
 }) {
   const quiet = [
     quietProducts.length > 0 &&
@@ -79,10 +83,10 @@ function Closing({
       count(quietEntries.length, "address", "addresses"),
   ].filter((s) => s !== false);
   const unread = [
-    ...quietProducts
+    ...[...quietProducts, ...closedProducts]
       .filter(halfChecked)
       .map((p) => <b key={`p${p.id}`}>{p.name}</b>),
-    ...quietEntries
+    ...[...quietEntries, ...closedEntries]
       .filter((w) => w.standing === "unchecked")
       .map((w) => (
         <b key={`w${w.id}`} className="ver">
@@ -327,7 +331,7 @@ function Loaded({ data }: { data: Overview }) {
   // Nothing found is an all-clear only once everything was looked at.
   const unread = products.some(halfChecked) || network.unchecked > 0;
   const clock = useNow();
-  const { rows, quietProducts, quietEntries } = historyRows(data, clock);
+  const { rows, ...rest } = historyRows(data, clock);
   useEffect(() => {
     try {
       localStorage.setItem(rowsKey, String(rows.length));
@@ -347,11 +351,7 @@ function Loaded({ data }: { data: Overview }) {
       <section aria-label={historyTitle}>
         <h2 className="h2">{historyTitle}</h2>
         <History rows={rows} now={clock} />
-        <Closing
-          data={data}
-          quietProducts={quietProducts}
-          quietEntries={quietEntries}
-        />
+        <Closing data={data} {...rest} />
       </section>
       <section aria-label="Needs action">
         <div className="sec">

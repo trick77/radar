@@ -216,8 +216,8 @@ export type Overview = {
   exposure: Record<string, ExposureRow[]>;
   activity: ActivityRow[];
   sources: SourceRow[];
-  // ended are the listings that ended within 26 weeks, last ended first; names
-  // and entryIds are empty when their entry is gone.
+  // ended are the listings that ended within 26 weeks, last ended first,
+  // without those no entry leads to any more.
   network: NetworkCounts & { ended: ListingRow[] };
 };
 
