@@ -758,8 +758,7 @@ body {
   .facts > li {
     grid-template-columns: 6px minmax(110px, 1fr) minmax(0, max-content);
   }
-  .facts .dot,
-  .why .dot {
+  .facts .dot {
     margin: 0;
   }
   .facts > li > :last-child {
@@ -1174,20 +1173,58 @@ body {
   }
 
   /* A vulnerability. */
-  .slate {
-    margin-top: 32px;
-    padding-block: 24px 8px;
-  }
-  .slate-head {
+  /* The line that names the page: crumb, id, and the way out on the right. */
+  .vhead {
     display: flex;
     flex-wrap: wrap;
-    gap: 16px 32px;
+    gap: 8px 10px;
     align-items: center;
-    justify-content: space-between;
   }
-  .slate-head > div {
-    flex: 1 1 320px;
-    min-width: 0;
+  .vhead h1 {
+    margin: 0;
+    color: var(--color-ink);
+    font-size: 15px;
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+  .vhead-ids {
+    color: var(--color-muted);
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+  .vhead .btn {
+    margin-left: auto;
+  }
+  /* What it is, in plain words: reading text, a little above the rest. */
+  .vlead {
+    margin-top: 22px;
+  }
+  .vlead .prose {
+    max-width: 46em;
+    color: var(--color-ink);
+    font: 400 17px/1.55 var(--font-sans);
+  }
+  /* The verdict and the facts it rests on, in the colour of its level. */
+  .slate {
+    --slate: var(--color-line);
+    --slate-wash: var(--row-wash);
+    margin-top: 40px;
+    padding: 22px 24px 24px;
+    border-left: 3px solid var(--slate);
+    border-radius: 0 6px 6px 0;
+    background: var(--slate-wash);
+  }
+  .slate-now,
+  .slate-nofix {
+    --slate: var(--color-now);
+    --slate-wash: var(--now-wash);
+  }
+  .slate-soon {
+    --slate: var(--color-soon);
+    --slate-wash: var(--soon-wash);
+  }
+  .slate-clear {
+    --slate: var(--color-safe);
   }
   .verdict {
     margin: 0;
@@ -1198,31 +1235,108 @@ body {
     margin: 4px 0 0;
     color: var(--color-muted);
   }
-  .track {
-    margin-top: 40px;
+  .fixfacts {
+    margin-top: 22px;
   }
-  .track-name {
-    margin-bottom: 20px;
+  .fixfacts-name {
+    margin-bottom: 8px;
   }
-  .track-bar {
-    position: relative;
-    height: 8px;
-    background: var(--color-raised);
+  .fixfacts dl {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    margin: 0;
+    border-top: 1px solid rgb(255 255 255 / 0.12);
   }
-  .track-hit {
-    position: absolute;
-    inset: 0 auto 0 0;
+  .fixfacts dl > div {
+    padding: 14px 20px 0 0;
+  }
+  .fixfacts dl > div + div {
+    padding-left: 20px;
+    border-left: 1px solid rgb(255 255 255 / 0.12);
+  }
+  .fixfacts dt {
+    color: var(--color-muted);
+    font-size: 13px;
+  }
+  .fixfacts dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  .fixfacts dd:not(.l2) {
+    margin-top: 2px;
+    color: var(--color-ink);
+    font-size: 17px;
+    line-height: 1.35;
+    white-space: normal;
+  }
+  .fixfacts dd.fixfacts-hit {
+    color: var(--color-danger);
+  }
+  .fixfacts dd.fix {
+    color: var(--color-safe);
+  }
+  /* The way to the fix: every part says what it is. */
+  .ray {
+    display: grid;
+    gap: 0 3px;
+    margin-top: 26px;
+    font-size: 13px;
+  }
+  .ray-hit,
+  .ray-ok {
+    overflow: hidden;
+    padding: 0 10px;
+    color: var(--color-bg);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 26px;
+    white-space: nowrap;
+  }
+  .ray-hit {
+    border-radius: 3px 0 0 3px;
     background: var(--color-now);
   }
-  .track-you {
-    position: absolute;
-    top: -8px;
-    width: 24px;
-    height: 24px;
-    margin-left: -12px;
-    border: 5px solid var(--color-bg);
-    border-radius: 50%;
-    background: var(--color-ink);
+  .ray-ok {
+    border-radius: 0 3px 3px 0;
+    background: var(--color-safe);
+  }
+  .ray-mark {
+    padding: 8px 0 0 8px;
+    color: var(--color-ink);
+  }
+  .ray-mark .ver {
+    display: block;
+    color: var(--color-muted);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  /* What runs lies inside the affected part, marked by a line into it. */
+  .ray-you {
+    margin: -26px 0 0 55%;
+    padding-top: 34px;
+    border-left: 2px solid var(--color-ink);
+  }
+  /* The row that opens the rows of less weight under it. */
+  .t .more-rows > td {
+    padding-block: 0;
+  }
+  .more-rows button {
+    min-height: 44px;
+    padding: 0;
+    color: var(--color-muted);
+    font-size: 14px;
+    cursor: pointer;
+  }
+  .more-rows button:hover {
+    color: var(--color-text);
+  }
+  .more-rows button::before {
+    content: "\25B8";
+    display: inline-block;
+    width: 1.1em;
+  }
+  .more-rows button[aria-expanded="true"]::before {
+    content: "\25BE";
   }
   .phead {
     display: flex;
@@ -1237,58 +1351,35 @@ body {
     gap: 2px 20px;
     margin: 10px 0 0;
   }
-  .track-fix,
-  .track-pre {
-    position: absolute;
-    top: -8px;
-    width: 2px;
-    height: 24px;
-    margin-left: -1px;
-    background: var(--color-safe);
-  }
-  .track-pre {
-    top: 0;
-    height: 8px;
-    background: var(--color-bg);
-  }
-  .track-marks {
-    position: relative;
-    height: 54px;
-    margin-top: 16px;
-  }
-  .track-mark {
-    position: absolute;
-    max-width: 44%;
-    transform: translateX(-50%);
-    text-align: center;
-  }
-  .track-mark .ver {
-    color: var(--color-ink);
-    font-size: 18px;
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-  .track-mark.mark-fix .ver {
-    color: var(--color-safe);
-  }
-  .track-mark.mark-pre .ver {
-    color: var(--color-muted);
-  }
   .cols {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0 48px;
     align-items: start;
   }
+  /* The signals side by side, the ones that speak for urgency marked. */
+  .why {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 14px 28px;
+    margin: 0;
+    padding: 14px 0 0;
+    border-top: 1px solid var(--color-line);
+  }
   .why > li {
-    grid-template-columns: 6px minmax(0, 1fr);
-    padding-block: 10px;
+    padding: 10px 0 10px 12px;
+    border-left: 3px solid var(--color-border);
     color: var(--color-muted);
+    overflow-wrap: anywhere;
+  }
+  .why > li.why-hit {
+    border-color: var(--color-now);
   }
   .why-what {
     font-size: 15px;
+    line-height: 1.35;
   }
-  .why li.hit .why-what {
+  .why-hit .why-what {
     color: var(--color-ink);
     font-weight: 500;
   }
@@ -2193,18 +2284,36 @@ body {
   .act > li > :nth-child(n + 3) {
     grid-column: 1 / -1;
   }
+  .vhead .btn {
+    margin-left: 0;
+  }
   .slate {
-    padding-top: 20px;
+    padding: 18px 16px 20px;
   }
   .verdict {
     font-size: 20px;
   }
-  .track-mark .ver {
-    font-size: 16px;
+  .fixfacts dl {
+    grid-template-columns: minmax(0, 1fr);
   }
-  /* The marks are placed absolutely: room for a version and a note that wrap. */
-  .track-marks {
-    height: 92px;
+  .fixfacts dl > div,
+  .fixfacts dl > div + div {
+    padding: 12px 0;
+    border-left: 0;
+  }
+  .fixfacts dl > div + div {
+    border-top: 1px solid rgb(255 255 255 / 0.12);
+  }
+  .fixfacts dl > div:last-child {
+    padding-bottom: 0;
+  }
+  /* Three facts say it on a narrow screen; the ray has no room for words. */
+  .ray {
+    display: none;
+  }
+  .why {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px 16px;
   }
   .range {
     grid-template-columns: minmax(0, 1fr);
