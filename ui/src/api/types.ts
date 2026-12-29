@@ -225,6 +225,17 @@ export type Overview = {
   // ended are the listings that ended within 26 weeks, last ended first,
   // without those no entry leads to any more.
   network: NetworkCounts & { ended: ListingRow[] };
+  figures: Figures;
+};
+
+// Figures: open and closed are findings per UTC day over the last 30 days,
+// oldest first; open is null for a day nobody counted. containers leaves out
+// those of dropped hosts.
+export type Figures = {
+  hosts: { total: number; reporting: number; containers: number };
+  open: (number | null)[];
+  closed: number[];
+  closedMedianHours: number | null;
 };
 
 // NetworkCounts is how the watched entries stand. unchecked counts those

@@ -2,6 +2,7 @@
 import type {
   ComponentRow,
   Counts,
+  Figures,
   FindingRow,
   HostImageRow,
   HostRow,
@@ -348,6 +349,19 @@ export function overview(over: Partial<Overview> = {}): Overview {
       ended: [],
       watched: [],
     },
+    figures: figures(),
+    ...over,
+  };
+}
+
+// figures are of 30 days: two findings more than a week ago, three closed.
+export function figures(over: Partial<Figures> = {}): Figures {
+  const days = (n: number, v: number) => Array.from({ length: n }, () => v);
+  return {
+    hosts: { total: 4, reporting: 4, containers: 61 },
+    open: [...days(22, 1), 1, ...days(7, 3)],
+    closed: [...days(10, 0), 1, ...days(9, 0), 2, ...days(9, 0)],
+    closedMedianHours: 75,
     ...over,
   };
 }
