@@ -1,10 +1,13 @@
 package llm
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/trick77/toolkit/llmwire"
 
@@ -104,7 +107,7 @@ func TestTitle_refused(t *testing.T) {
 	}
 }
 
-// An answer that is too long is asked for once more, shorter; one too long again is refused like any other.
+// An answer that is too long is asked for once more, shorter; one too long again is cut at a word and kept.
 func TestTitle_tooLongAskedAgain(t *testing.T) {
 	long := "Out-of-bounds write " + strings.Repeat("in the decoder ", 6) + "via crafted input"
 	e := newEnv(t, 0)
@@ -117,12 +120,82 @@ func TestTitle_tooLongAskedAgain(t *testing.T) {
 	if n := e.titleCalls(); n != 2 {
 		t.Errorf("titles asked = %d, want 2", n)
 	}
+	var logs bytes.Buffer
+	e.s.o.Log = slog.New(slog.NewTextHandler(&logs, nil))
 	e.untitled("CVE-2026-2", "Heap overflow.")
 	e.chat.answers[KindTitle+" again"] = long
 	e.run()
+	if n := e.titleCalls(); n != 2 {
+		t.Errorf("titles asked = %d, want 2", n)
+	}
+	o, _ := e.output("CVE-2026-2", KindTitle)
+	kept, cut := strings.CutSuffix(o.Output, "…")
+	if !cut || utf8.RuneCountInString(o.Output) > maxTitle || !strings.HasPrefix(long, kept+" ") {
+		t.Errorf("title too long twice = %q, want %q cut at a word", o.Output, long)
+	}
+	if want := fmt.Sprintf("level=INFO msg=\"llm title cut\" vuln=CVE-2026-2 runes=%d\n", len(long)); !strings.HasSuffix(logs.String(), want) ||
+		strings.Contains(logs.String(), "refused") {
+		t.Errorf("log = %q, want %q", logs.String(), want)
+	}
 	e.run()
-	if o, ok := e.output("CVE-2026-2", KindTitle); !ok || o.Output != "" || e.titleCalls() != 2 {
-		t.Errorf("title too long twice = %+v, %v", o, ok)
+	if n := e.titleCalls(); n != 0 {
+		t.Errorf("a cut title asked for again: %d", n)
+	}
+}
+
+// A cut title keeps the rules of any other; what cannot be cut at a word is refused. Neither is asked for again.
+func TestTitle_cutRefused(t *testing.T) {
+	filler := strings.Repeat(" in the decoder", 6)
+	for name, long := range map[string]string{
+		"advisory id": "Overflow of CVE-2026-77" + filler,
+		"version":     "Overflow in 1.82.0" + filler,
+		"no space":    strings.Repeat("overflow", 12) + filler,
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, 0)
+			var logs bytes.Buffer
+			e.s.o.Log = slog.New(slog.NewTextHandler(&logs, nil))
+			e.untitled("CVE-2026-1", "Stack guard bypass.")
+			e.chat.answers = map[string]string{KindTitle: long}
+			e.run()
+			e.run()
+			if n := e.titleCalls(); n != 2 {
+				t.Errorf("titles asked = %d, want 2", n)
+			}
+			if o, ok := e.output("CVE-2026-1", KindTitle); !ok || o.Output != "" {
+				t.Errorf("title = %+v, %v; want an empty one", o, ok)
+			}
+			want := fmt.Sprintf("level=WARN msg=\"llm title refused\" vuln=CVE-2026-1 runes=%d ", len(long))
+			if strings.Count(logs.String(), want) != 1 || strings.Contains(logs.String(), "title cut") {
+				t.Errorf("log = %q, want %q once", logs.String(), want)
+			}
+		})
+	}
+}
+
+func TestCutTitle(t *testing.T) {
+	head := strings.Repeat("overflow ", 9) // 81 runes, the space included
+	for in, want := range map[string]string{
+		head + "decoder and more": head + "decoder…",
+		// The word and its "…" just fit, and just do not.
+		head + "decoders and more":                  head + "decoders…",
+		head + "decoders1 and more":                 strings.TrimSpace(head) + "…",
+		head + "a, something":                       head + "a…",
+		head + "a ( something":                      head + "a…",
+		head + `a: " something`:                     head + "a…",
+		head + "a() something":                      head + "a()…",
+		strings.Repeat("überlauf ", 11):             strings.TrimSpace(strings.Repeat("überlauf ", 10)) + "…",
+		strings.Repeat("x", maxTitle) + " y":        "",
+		"<b>" + head + "in the decoder</b>":         "",
+		"overflow " + strings.Repeat("x", maxTitle): "", // one word says nothing
+	} {
+		got, err := cutTitle(strings.TrimSpace(in), nil)
+		if got != want || (err == nil) != (want != "") {
+			t.Errorf("%q = %q, %v; want %q", in, got, err, want)
+		}
+		if n := utf8.RuneCountInString(got); n > maxTitle {
+			t.Errorf("%q is %d runes long", got, n)
+		}
 	}
 }
 
@@ -152,30 +225,34 @@ func TestTitle_ofADescription(t *testing.T) {
 
 // A title the rules before wrote holds; one they left empty is asked for again, once.
 func TestTitle_rulesBefore(t *testing.T) {
-	e := newEnv(t, 0)
-	e.untitled("CVE-2026-1", "Stack guard bypass.")
-	e.untitled("CVE-2026-2", "Heap overflow.")
-	for id, out := range map[string]string{"CVE-2026-1": "Stack guard bypass", "CVE-2026-2": ""} {
-		v, _, err := e.st.Vuln(t.Context(), id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := e.st.PutLLMOutput(t.Context(), store.LLMOutput{VulnID: id, Kind: KindTitle, Model: "old",
-			InputHash: inputHash(titleInput(v.Details)), Output: out, CreatedAt: e.now}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	e.chat.answers = map[string]string{KindTitle: "Heap overflow in the parser"}
-	e.run()
-	e.run()
-	if n := e.titleCalls(); n != 1 {
-		t.Errorf("titles asked = %d, want 1", n)
-	}
-	if o, _ := e.output("CVE-2026-1", KindTitle); o.Output != "Stack guard bypass" || o.Model != "old" {
-		t.Errorf("kept title = %+v", o)
-	}
-	if o, _ := e.output("CVE-2026-2", KindTitle); o.Output != "Heap overflow in the parser" {
-		t.Errorf("title asked again = %+v", o)
+	for _, rules := range []string{"", " rules 2"} {
+		t.Run("rules"+rules, func(t *testing.T) {
+			e := newEnv(t, 0)
+			e.untitled("CVE-2026-1", "Stack guard bypass.")
+			e.untitled("CVE-2026-2", "Heap overflow.")
+			for id, out := range map[string]string{"CVE-2026-1": "Stack guard bypass", "CVE-2026-2": ""} {
+				v, _, err := e.st.Vuln(t.Context(), id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := e.st.PutLLMOutput(t.Context(), store.LLMOutput{VulnID: id, Kind: KindTitle, Model: "old",
+					InputHash: inputHash(append(titleInput(v.Details), rules...)), Output: out, CreatedAt: e.now}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e.chat.answers = map[string]string{KindTitle: "Heap overflow in the parser"}
+			e.run()
+			e.run()
+			if n := e.titleCalls(); n != 1 {
+				t.Errorf("titles asked = %d, want 1", n)
+			}
+			if o, _ := e.output("CVE-2026-1", KindTitle); o.Output != "Stack guard bypass" || o.Model != "old" {
+				t.Errorf("kept title = %+v", o)
+			}
+			if o, _ := e.output("CVE-2026-2", KindTitle); o.Output != "Heap overflow in the parser" {
+				t.Errorf("title asked again = %+v", o)
+			}
+		})
 	}
 }
 
