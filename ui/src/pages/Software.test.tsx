@@ -344,7 +344,8 @@ test("tiles count the open findings per action", () => {
   // Nothing open: no colour, no products.
   const watch = tile(/^Watch 0/);
   expect(watch).toHaveTextContent(/^Watch0$/);
-  expect(watch).not.toHaveClass("tile-watch");
+  expect(soon).toHaveClass("fig fig-soon", { exact: true });
+  expect(watch).toHaveClass("fig", { exact: true });
 });
 
 test.each([
