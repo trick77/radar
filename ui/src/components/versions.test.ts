@@ -36,16 +36,17 @@ test("inRange and comparable", () => {
   expect(comparable([r], ["2.4.9"])).toBe(true);
   expect(comparable([r], ["a1b2c3d"])).toBe(false);
   expect(comparable([], ["2.4.9"])).toBe(false);
-  // Debian versions with an epoch compare among themselves only.
+  // A Debian version with an epoch is not compared.
   const deb = {
     introduced: "0",
     fixed: "1:10.0p1-7+deb13u5",
     lastAffected: "",
   };
-  expect(comparable([deb], ["1:10.0p1-7+deb13u4"])).toBe(true);
-  expect(inRange("1:10.0p1-7+deb13u4", deb)).toBe(true);
-  expect(inRange("1:10.0p1-7+deb13u5", deb)).toBe(false);
-  expect(comparable([deb], ["10.0p1-7"])).toBe(false);
+  expect(comparable([deb], ["1:10.0p1-7+deb13u4"])).toBe(false);
+  expect(comparable([r], ["1:2.4.9"])).toBe(false);
+  // A version from an advisory is cut off before the pattern can backtrack.
+  expect(isVersion(`1${"a".repeat(80)}~`)).toBe(false);
+  expect(isVersion(`1.${"2".repeat(70)}`)).toBe(false);
   expect(
     comparable(
       [{ introduced: "abc123", fixed: "def456", lastAffected: "" }],

@@ -1,9 +1,16 @@
 // The versions a source calls affected, a row per range: what is affected,
-// where it is fixed, and whether a version in use falls into it.
+// where it is fixed, and which version in use falls into it.
 import type { ReactNode } from "react";
 
 import { Cell } from "./Cell";
-import { comparable, inRange, isStart, type Range } from "./versions";
+import {
+  comparable,
+  compareVersions,
+  inRange,
+  isStart,
+  isVersion,
+  type Range,
+} from "./versions";
 
 export type AffectedPkg = {
   ecosystem: string;
@@ -11,6 +18,10 @@ export type AffectedPkg = {
   ranges: Range[];
   versions: string[];
 };
+
+// Mine is a version in use with the fix its finding names. The hub found it
+// affected; the table only says in which row.
+export type Mine = { version: string; fixedIn: string };
 
 // affectedText says where a range begins and, without a fix, where it ends.
 export function affectedText(r: Range): string {
@@ -24,80 +35,94 @@ export function affectedText(r: Range): string {
   return "all versions";
 }
 
-// Yours is what the versions in use have to do with a row. hit are the ones
-// that fall into it; placed is false when they cannot be compared with it.
-function Yours({
-  running,
-  hit,
-  placed,
-  miss,
-}: {
-  running: string[];
-  hit: string[];
-  placed: boolean;
-  miss: string;
-}) {
-  if (running.length === 0) return null;
-  if (!placed) {
-    return (
-      <>
-        <span className="ver whitespace-normal">{running.join(", ")}</span>{" "}
-        <span className="text-muted">cannot be compared</span>
-      </>
-    );
-  }
-  if (hit.length === 0) return <span className="text-muted">{miss}</span>;
-  return (
-    <>
-      <span className="ver whitespace-normal">{hit.join(", ")}</span>{" "}
-      <span className="aff-hit">affected</span>
-    </>
+// place says which ranges hold m, and which cannot tell. The range that ends
+// in the finding's own fix is the one, without comparing: the hub put it
+// there, and it orders versions this file cannot (a Debian "+deb13u1"). A
+// range without a beginning or an end holds every version. Anything else is
+// compared, where both sides are versions.
+export function place(
+  ranges: Range[],
+  m: Mine,
+): { hits: number[]; unknown: number[] } {
+  const own = ranges.findIndex(
+    (r) => m.fixedIn !== "" && r.fixed === m.fixedIn,
   );
+  if (own >= 0) return { hits: [own], unknown: [] };
+  const hits: number[] = [];
+  const unknown: number[] = [];
+  ranges.forEach((r, i) => {
+    if (isStart(r.introduced) && !r.fixed && !r.lastAffected) hits.push(i);
+    else if (!comparable([r], [m.version])) unknown.push(i);
+    else if (inRange(m.version, r)) hits.push(i);
+  });
+  return { hits, unknown };
 }
+
+// same says whether a listed release is the version in use, however the "v"
+// is spelled.
+function same(a: string, b: string): boolean {
+  if (a === b) return true;
+  return isVersion(a) && isVersion(b) && compareVersions(a, b) === 0;
+}
+
+const maxListed = 12;
 
 type Row = {
   affected: ReactNode;
   fixed: ReactNode;
   hit: string[];
-  placed: boolean;
+  // unknown are the versions in use the row cannot be compared with.
+  unknown: string[];
   miss: string;
 };
 
+const uniq = (xs: string[]) => xs.filter((x, i) => xs.indexOf(x) === i);
+
 // rowsOf are the rows of one package: its ranges, then the releases it lists
-// one by one where no range says it or the ranges cannot be compared.
-function rowsOf(a: AffectedPkg, running: string[]): Row[] {
-  const placed = comparable(a.ranges, running);
-  const rows: Row[] = a.ranges.map((r) => {
+// one by one, where there is no range, a range cannot be compared, or a
+// version in use falls into none.
+function rowsOf(a: AffectedPkg, running: Mine[]): Row[] {
+  const placed = running.map((m) => place(a.ranges, m));
+  const rows: Row[] = a.ranges.map((r, i) => {
     let fixed: ReactNode = <span className="text-muted">no fix yet</span>;
     if (r.fixed) fixed = <span className="ver fix">{r.fixed}</span>;
     else if (r.lastAffected) {
       fixed = <span className="text-muted">after {r.lastAffected}</span>;
     }
-    // A range without a beginning or an end holds every version, also one
-    // that cannot be compared.
-    const all = isStart(r.introduced) && !r.fixed && !r.lastAffected;
-    let hit: string[] = [];
-    if (all) hit = running;
-    else if (placed) hit = running.filter((v) => inRange(v, r));
+    const of = (pick: (p: (typeof placed)[number]) => boolean) =>
+      uniq(running.filter((_, k) => pick(placed[k])).map((m) => m.version));
     return {
       affected: affectedText(r),
       fixed,
-      hit,
-      placed: placed || all,
+      hit: of((p) => p.hits.includes(i)),
+      unknown: of((p) => p.hits.length === 0 && p.unknown.includes(i)),
       miss: "not in this range",
     };
   });
-  if (a.versions.length > 0 && !placed) {
+  const outside = running.filter((_, k) => placed[k].hits.length === 0);
+  const plain = a.ranges.every((r) => comparable([r], []));
+  if (
+    a.versions.length > 0 &&
+    (a.ranges.length === 0 || !plain || outside.length > 0)
+  ) {
+    const more = a.versions.length - maxListed;
     rows.push({
       affected: (
         <>
           releases{" "}
-          <span className="ver whitespace-normal">{a.versions.join(", ")}</span>
+          <span className="ver whitespace-normal">
+            {a.versions.slice(0, maxListed).join(", ")}
+          </span>
+          {more > 0 && ` and ${more} more`}
         </>
       ),
       fixed: null,
-      hit: running.filter((v) => a.versions.includes(v)),
-      placed: true,
+      hit: uniq(
+        outside
+          .filter((m) => a.versions.some((v) => same(v, m.version)))
+          .map((m) => m.version),
+      ),
+      unknown: [],
       miss: "not among them",
     });
   }
@@ -106,11 +131,37 @@ function rowsOf(a: AffectedPkg, running: string[]): Row[] {
       affected: <span className="text-muted">no versions listed</span>,
       fixed: null,
       hit: [],
-      placed: true,
+      unknown: [],
       miss: "",
     });
   }
   return rows;
+}
+
+// Yours is what the versions in use have to do with a row.
+function Yours({ row, any }: { row: Row; any: boolean }) {
+  if (row.hit.length === 0 && row.unknown.length === 0) {
+    return any ? <span className="text-muted">{row.miss}</span> : null;
+  }
+  return (
+    <>
+      {row.hit.length > 0 && (
+        <>
+          <span className="ver whitespace-normal">{row.hit.join(", ")}</span>{" "}
+          <span className="aff-hit">affected</span>
+        </>
+      )}
+      {row.hit.length > 0 && row.unknown.length > 0 && ", "}
+      {row.unknown.length > 0 && (
+        <>
+          <span className="ver whitespace-normal">
+            {row.unknown.join(", ")}
+          </span>{" "}
+          <span className="text-muted">cannot be compared</span>
+        </>
+      )}
+    </>
+  );
 }
 
 // running holds, per package, the versions in use that belong to it.
@@ -119,7 +170,7 @@ export function AffectedTable({
   running,
 }: {
   pkgs: AffectedPkg[];
-  running: string[][];
+  running: Mine[][];
 }) {
   return (
     <table className="t t-cards">
@@ -147,12 +198,7 @@ export function AffectedTable({
               <Cell label="Affected">{row.affected}</Cell>
               <Cell label="Fixed in">{row.fixed}</Cell>
               <Cell label="Yours">
-                <Yours
-                  running={running[i]}
-                  hit={row.hit}
-                  placed={row.placed}
-                  miss={row.miss}
-                />
+                <Yours row={row} any={running[i].length > 0} />
               </Cell>
             </tr>
           )),

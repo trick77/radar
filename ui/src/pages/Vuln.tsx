@@ -10,7 +10,7 @@ import type {
   TextRow,
   VulnDetail,
 } from "../api/types";
-import { AffectedTable } from "../components/AffectedTable";
+import { AffectedTable, type Mine, place } from "../components/AffectedTable";
 import { Cell } from "../components/Cell";
 import { Empty } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
@@ -33,12 +33,7 @@ import {
   nofixReason,
   upgradeFor,
 } from "../components/Upgrade";
-import {
-  comparable,
-  inRange,
-  isVersion,
-  lowestVersion,
-} from "../components/versions";
+import { lowestVersion } from "../components/versions";
 import { useApi } from "../data";
 import { Link, usePageTitle } from "../router";
 import { rowClick } from "./Overview";
@@ -408,36 +403,34 @@ export function byPackage(affected: Pkg[]): Pkg[] {
   return out;
 }
 
+// named says whether a finding belongs to a package by name: the package it
+// names in that ecosystem (openssh of Debian:13 for the component
+// deb:openssh), or the component's name in the package name (tomcat in
+// org.apache.tomcat.embed:tomcat-embed-core).
+function named(f: FindingRow, a: Pkg): boolean {
+  if (f.package !== "" && f.package === a.package) {
+    return !f.ecosystem || !a.ecosystem || f.ecosystem === a.ecosystem;
+  }
+  return a.package.toLowerCase().includes(f.component.toLowerCase());
+}
+
 // runningFor is, per package, the versions in use that a finding ties to it:
-// by the package the finding names (openssh for the component deb:openssh),
-// by the component's name in the package name (tomcat in
-// org.apache.tomcat.embed:tomcat-embed-core), else, when no package carries a
-// component's name (temurin-25 for java), by the version falling into the
-// package's ranges.
-export function runningFor(pkgs: Pkg[], findings: FindingRow[]): string[][] {
+// by name, else, for a finding no package carries the name of (temurin-25 for
+// java), by its version falling into the package's ranges.
+export function runningFor(pkgs: Pkg[], findings: FindingRow[]): Mine[][] {
   const open = findings.filter(isOpen);
-  const byName = pkgs.map((a) =>
-    uniq(
-      open
-        .filter(
-          (f) =>
-            (f.package !== "" && f.package === a.package) ||
-            a.package.toLowerCase().includes(f.component.toLowerCase()),
-        )
-        .map((f) => f.version),
-    ),
-  );
-  if (byName.some((vs) => vs.length > 0)) return byName;
+  const mine = (f: FindingRow): Mine => ({
+    version: f.version,
+    fixedIn: f.fixedIn,
+  });
+  const stray = open.filter((f) => !pkgs.some((a) => named(f, a)));
   return pkgs.map((a) =>
-    uniq(
-      open
-        .filter(
-          (f) =>
-            isVersion(f.version) &&
-            comparable(a.ranges, [f.version]) &&
-            a.ranges.some((r) => inRange(f.version, r)),
-        )
-        .map((f) => f.version),
+    uniqBy(
+      [
+        ...open.filter((f) => named(f, a)),
+        ...stray.filter((f) => place(a.ranges, mine(f)).hits.length > 0),
+      ].map(mine),
+      (m) => `${m.version}\n${m.fixedIn}`,
     ),
   );
 }

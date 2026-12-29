@@ -181,23 +181,29 @@ test("byPackage merges and runningFor ties versions to packages", () => {
   ]);
   expect(pkgs).toHaveLength(2);
   expect(pkgs[0].ranges).toHaveLength(2);
-  expect(
-    runningFor(pkgs, [finding({ component: "tomcat", version: "10.1.33" })]),
-  ).toEqual([["10.1.33"], []]);
+  const versions = (fs: FindingRow[]) =>
+    runningFor(pkgs, fs).map((ms) => ms.map((m) => m.version));
+  const tomcatF = finding({ component: "tomcat", version: "10.1.33" });
+  const javaF = finding({ id: 2, component: "java", version: "10.5" });
+  expect(versions([tomcatF])).toEqual([["10.1.33"], []]);
   // No package carries the component's name: placed by range.
-  expect(
-    runningFor(pkgs, [finding({ component: "java", version: "10.5" })]),
-  ).toEqual([[], ["10.5"]]);
-  // The package a finding names ties it, whatever the component is called.
-  expect(
-    runningFor(pkgs, [
-      finding({
-        component: "npm:netty",
-        package: "io.netty:netty-common",
-        version: "4.1",
-      }),
-    ]),
-  ).toEqual([[], ["4.1"]]);
+  expect(versions([javaF])).toEqual([[], ["10.5"]]);
+  // Also beside a finding that a name ties.
+  expect(versions([tomcatF, javaF])).toEqual([["10.1.33"], ["10.5"]]);
+  // The package a finding names ties it, whatever the component is called,
+  // but only in its own ecosystem.
+  const netty = finding({
+    component: "npm:netty",
+    package: "io.netty:netty-common",
+    ecosystem: "Maven",
+    version: "4.1",
+  });
+  expect(versions([netty])).toEqual([[], ["4.1"]]);
+  expect(versions([{ ...netty, ecosystem: "npm" }])).toEqual([[], []]);
+  // The fix travels with the version: it names the row.
+  expect(runningFor(pkgs, [{ ...tomcatF, fixedIn: "10.1.35" }])[0]).toEqual([
+    { version: "10.1.33", fixedIn: "10.1.35" },
+  ]);
 });
 
 test("renders the vulnerability page", async () => {
