@@ -234,7 +234,10 @@ body {
   .sr-only + .error-note + .panel {
     margin-top: 32px;
   }
-  .sr-only + .error-note {
+  /* A note at the top of the page; the overview has no hidden title before it
+     once its data is there. */
+  .sr-only + .error-note,
+  .overview > .error-note {
     margin-top: 0;
   }
   .overview > .error-note + div > .title {
