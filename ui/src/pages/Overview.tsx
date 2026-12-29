@@ -6,6 +6,7 @@ import {
   Fragment,
   type ReactNode,
   useEffect,
+  useId,
   useRef,
   useState,
 } from "react";
@@ -139,68 +140,71 @@ function Runs({ rows }: { rows: RunningRow[] }) {
   );
 }
 
-// Upgrades is what to install for a product, a line per running version that
-// has an upgrade at least as urgent as level. An upgrade's own level counts
-// muted findings too.
-function Upgrades({ p, level }: { p: ProductRow; level: Action }) {
+// What is something to do and what is worth knowing about it.
+type What = { main: ReactNode; sub: ReactNode };
+
+// upgrades is what to install for a product, one per running version that has
+// an upgrade at least as urgent as level. An upgrade's own level counts muted
+// findings too.
+function upgrades(p: ProductRow, level: Action): What[] {
   const due = p.running.flatMap((r) =>
     r.upgrade && actions.indexOf(r.upgrade.level) <= actions.indexOf(level)
       ? [{ r, u: r.upgrade }]
       : [],
   );
   if (due.length === 0)
-    return (
-      <>
-        No upgrade known yet for <ProductLink p={p} />
-        <span className="l2">
-          {findingsStale(p)
-            ? "The running version is being checked"
-            : "No release with the fix known"}
-        </span>
-      </>
-    );
+    return [
+      {
+        main: `No upgrade known yet for ${p.name}`,
+        sub: findingsStale(p)
+          ? "The running version is being checked"
+          : "No release with the fix known",
+      },
+    ];
   return due.map(({ r, u }) => {
     const libs = u.version === "" || u.componentsFirst;
-    return (
-      <div key={r.version}>
-        {libs ? (
-          <>
-            Update <span className="ver">{names(u.components)}</span> in{" "}
-            <ProductLink p={p} />
-          </>
-        ) : (
-          <>
-            Upgrade <ProductLink p={p} /> to{" "}
-            <span className="ver">{u.version}</span>
-          </>
-        )}
-        <span className="l2">
+    return {
+      main: libs ? (
+        <>
+          Update <span className="ver">{names(u.components)}</span> in {p.name}
+        </>
+      ) : (
+        <>
+          Upgrade {p.name} to <span className="ver">{u.version}</span>
+        </>
+      ),
+      sub: (
+        <>
           <Runs rows={[r]} />
           {!libs && `, ${closesText(u).replace(/^C/, "c")}`}
-        </span>
-      </div>
-    );
+        </>
+      ),
+    };
   });
 }
 
-// Shield is what is left to do when no release fixes what is urgent now.
-function Shield({ p, f }: { p: ProductRow; f: NewestFinding }) {
+// shielding is what is left to do when no release fixes what is urgent now.
+function shielding(p: ProductRow, f: NewestFinding): What {
   const why = f.nofixReason && f.nofixReason !== "unknown";
-  return (
-    <>
-      Take <ProductLink p={p} /> offline or shield it
-      <span className="l2">
+  return {
+    main: `Take ${p.name} offline or shield it`,
+    sub: (
+      <>
         <Runs rows={p.running} />
         {p.running.length > 0 && ". "}
         {findingsStale(p)
           ? "The running version is being checked"
           : `No release fixes it yet${why ? `: ${noFixWords(f.nofixReason, f.fixedIn, f.nofixRelease).sub}` : ""}`}
-      </span>
-    </>
-  );
+      </>
+    ),
+  };
 }
 
+// ActionRow is one link as a whole: the first thing to do is the anchor and
+// spans the row. A placeholder has none.
 function ActionRow({
+  to,
+  namedBy,
   tone,
   mark,
   what,
@@ -208,33 +212,55 @@ function ActionRow({
   since,
   style,
 }: {
+  to?: string;
+  // namedBy is the element whose text belongs to the link's name too.
+  namedBy?: string;
   tone?: "now" | "soon";
   mark: ReactNode;
-  what: ReactNode;
+  what: What[];
   why: ReactNode;
   since?: string;
   style?: CSSProperties;
 }) {
   const now = useNow();
+  const id = useId();
   return (
-    <li style={style}>
+    <li className={to && "go"} style={style}>
       <div className={tone ? `act-mark act-${tone}` : "act-mark"}>{mark}</div>
-      <div className="act-do">{what}</div>
+      <div className="act-do">
+        {what.map(({ main, sub }, i) => (
+          <div key={i}>
+            {to && i === 0 ? (
+              <Link
+                to={to}
+                id={id}
+                className="go-link"
+                aria-labelledby={namedBy && `${id} ${namedBy}`}
+              >
+                {main}
+              </Link>
+            ) : (
+              main
+            )}
+            <span className="l2">{sub}</span>
+          </div>
+        ))}
+      </div>
       <div className="act-why">{why}</div>
       <div className="act-age">{since && `open ${age(since, now)}`}</div>
     </li>
   );
 }
 
-function FindingWhy({ f }: { f: NewestFinding }) {
+function FindingWhy({ f, id }: { f: NewestFinding; id: string }) {
   const triggers = triggerText(f.triggers);
   return (
     <>
       {clip(f.summary || f.vulnId, 90)}
       <span className="l2">
-        <Link to={vulnUrl(f.vulnId)} className="ver">
+        <span id={id} className="ver">
           {f.vulnId}
-        </Link>
+        </span>
         {triggers && `, ${triggers}`}
         {f.verdict === "unknown" && (
           <>
@@ -247,44 +273,52 @@ function FindingWhy({ f }: { f: NewestFinding }) {
 }
 
 function Todo({ item: i }: { item: Item }) {
+  const vuln = useId();
   if ("listing" in i) {
     const l = i.listing;
     const feeds = feedsText(l);
     return (
       <ActionRow
+        to="/network"
         tone="now"
         mark="Listed"
-        what={
-          <>
-            Check the host behind{" "}
-            <Link to="/network" className="ver">
-              {l.subject}
-            </Link>
-            <span className="l2">{l.names.join(", ")}</span>
-          </>
-        }
+        what={[
+          {
+            main: (
+              <>
+                Check the host behind <span className="ver">{l.subject}</span>
+              </>
+            ),
+            sub: l.names.join(", "),
+          },
+        ]}
         why={feeds.charAt(0).toUpperCase() + feeds.slice(1)}
         since={i.since}
       />
     );
   }
+  const f = "shield" in i ? i.shield : i.due;
+  const row = {
+    to: vulnUrl(f.vulnId),
+    namedBy: vuln,
+    why: <FindingWhy f={f} id={vuln} />,
+    since: i.since,
+  };
   if ("shield" in i)
     return (
       <ActionRow
+        {...row}
         tone="now"
         mark="No fix"
-        what={<Shield p={i.product} f={i.shield} />}
-        why={<FindingWhy f={i.shield} />}
-        since={i.since}
+        what={[shielding(i.product, f)]}
       />
     );
   return (
     <ActionRow
+      {...row}
       tone={i.urgent ? "now" : "soon"}
       mark={i.urgent ? "Now" : "Soon"}
-      what={<Upgrades p={i.product} level={i.due.level} />}
-      why={<FindingWhy f={i.due} />}
-      since={i.since}
+      what={upgrades(i.product, f.level)}
     />
   );
 }
@@ -658,14 +692,7 @@ function Loading() {
               key={i}
               style={tall(h)}
               mark={<Bone w={40} />}
-              what={
-                <>
-                  <Bone w={210} />
-                  <span className="l2">
-                    <Bone w={170} />
-                  </span>
-                </>
-              }
+              what={[{ main: <Bone w={210} />, sub: <Bone w={170} /> }]}
               why={
                 <>
                   <Bone w={260} />

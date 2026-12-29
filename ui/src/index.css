@@ -859,6 +859,7 @@ body {
   tr.go {
     cursor: pointer;
   }
+  li.go:hover,
   tr.go:hover td,
   .row-you td {
     background-color: var(--row-wash);
@@ -1692,11 +1693,24 @@ body {
     color: var(--color-ink);
     font-size: 17px;
   }
-  .act-do a {
-    text-decoration: underline 1px var(--color-line);
+  /* The row is the link: its anchor spans it, focus ring included. */
+  li.go {
+    position: relative;
   }
-  .act-do a:hover {
-    text-decoration-color: currentcolor;
+  .go-link::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+  }
+  .go-link:hover {
+    text-decoration: none;
+  }
+  .go-link:focus-visible {
+    outline: 0;
+  }
+  .go-link:focus-visible::after {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 2px;
   }
   .act-do > div + div {
     margin-top: 6px;
