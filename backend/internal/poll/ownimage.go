@@ -585,7 +585,7 @@ func (p *Poller) osvKnown(ctx context.Context) (map[string]KnownRecord, error) {
 			return nil, err
 		}
 		for _, r := range recs {
-			if r.Source != SrcOSV {
+			if r.Source != SrcOSV || r.TextOnly {
 				continue
 			}
 			k := KnownRecord{Modified: r.Modified, Packages: map[source.PackageRef]bool{}, Affected: r.Affected,

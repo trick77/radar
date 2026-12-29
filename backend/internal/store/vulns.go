@@ -183,8 +183,9 @@ func sortedCopy(xs []string) []string {
 // numerically), else the lowest "GHSA-…", else the id it was created with; when that changes the row is renamed
 // (foreign keys follow by ON UPDATE CASCADE). Ids are matched and stored upper-case.
 // The vuln's own columns are recomputed from its non-withdrawn records: severity and cvss = the highest; summary and
-// details = the first non-empty in source order ghsa, osv, nvd, openjdk, wpvuln; published = earliest, modified =
-// latest; cwes = union, sorted.
+// details = the first non-empty in source order ghsa, osv, nvd, openjdk, wpvuln, or a text-only record's (PutText)
+// when none has either; published = earliest, modified = latest; cwes = union, sorted.
+// A text-only record under a's key becomes a full one.
 // The record's affected list is merged into the stored one (mergeAffected), not replaced, unless a is withdrawn;
 // the stored entries of a package in a.Complete are replaced by a's (none: the entry goes). An advisory with
 // a.Complete set but no affected entry and no stored record is not stored at all (vulnID "").
@@ -197,9 +198,10 @@ func (s *Store) UpsertAdvisory(ctx context.Context, a source.Advisory, now time.
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		if len(a.Affected) == 0 && len(a.Complete) > 0 {
 			// A complete answer that names no tracked package only clears a stored record; with none, nothing to do.
+			// A text-only record has nothing to clear, and must not get this record's severity.
 			var n int
-			if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM source_record WHERE source = ? AND source_id = ?`,
-				a.Source, a.ID).Scan(&n); err != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM source_record WHERE source = ? AND source_id = ?
+				AND text_only = 0`, a.Source, a.ID).Scan(&n); err != nil {
 				return err
 			}
 			if n == 0 {
@@ -434,6 +436,7 @@ func putRecord(ctx context.Context, tx *sql.Tx, vulnID string, a source.Advisory
 		published, modified           sql.NullInt64
 		withdrawn                     int64
 		affected, raw                 string
+		textOnly                      bool
 	}
 	cwes, err := jsonList(sortedCopy(a.CWEs))
 	if err != nil {
@@ -445,10 +448,11 @@ func putRecord(ctx context.Context, tx *sql.Tx, vulnID string, a source.Advisory
 	}
 	var have cols
 	err = tx.QueryRowContext(ctx, `SELECT vuln_id, url, summary, details, severity, cvss_score, cvss_vector, cwes,
-		aliases, published, modified, withdrawn, affected, raw FROM source_record WHERE source = ? AND source_id = ?`,
+		aliases, published, modified, withdrawn, affected, raw, text_only FROM source_record
+		WHERE source = ? AND source_id = ?`,
 		a.Source, a.ID).Scan(&have.vulnID, &have.url, &have.summary, &have.details, &have.severity, &have.score,
 		&have.vector, &have.cwes, &have.aliases, &have.published, &have.modified, &have.withdrawn, &have.affected,
-		&have.raw)
+		&have.raw, &have.textOnly)
 	found := true
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -475,7 +479,7 @@ func putRecord(ctx context.Context, tx *sql.Tx, vulnID string, a source.Advisory
 		return sql.NullInt64{Int64: t.Unix(), Valid: true}
 	}
 	want := cols{vulnID, a.URL, a.Summary, a.Details, int64(a.Severity), a.CVSSScore, a.CVSSVector, cwes, aliases,
-		nullable(a.Published), nullable(a.Modified), int64(boolInt(a.Withdrawn)), affected, string(a.Raw)}
+		nullable(a.Published), nullable(a.Modified), int64(boolInt(a.Withdrawn)), affected, string(a.Raw), false}
 	_, err = tx.ExecContext(ctx, `INSERT INTO source_record (source, source_id, vuln_id, url, summary, details,
 			severity, cvss_score, cvss_vector, cwes, aliases, published, modified, withdrawn, affected, raw, fetched_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -484,7 +488,7 @@ func putRecord(ctx context.Context, tx *sql.Tx, vulnID string, a source.Advisory
 			cvss_score = excluded.cvss_score, cvss_vector = excluded.cvss_vector, cwes = excluded.cwes,
 			aliases = excluded.aliases, published = excluded.published, modified = excluded.modified,
 			withdrawn = excluded.withdrawn, affected = excluded.affected, raw = excluded.raw,
-			fetched_at = excluded.fetched_at`,
+			fetched_at = excluded.fetched_at, text_only = 0`,
 		a.Source, a.ID, want.vulnID, want.url, want.summary, want.details, want.severity, want.score, want.vector,
 		want.cwes, want.aliases, want.published, want.modified, want.withdrawn, want.affected, want.raw, now.Unix())
 	if err != nil {
@@ -602,9 +606,10 @@ func recomputeVuln(ctx context.Context, tx *sql.Tx, id string) error {
 		score                              float64
 		vector, cwes                       string
 		published, modified                sql.NullInt64
+		textOnly                           bool
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT source, source_id, summary, details, severity, cvss_score, cvss_vector,
-		cwes, published, modified FROM source_record WHERE vuln_id = ? AND withdrawn = 0`, id)
+		cwes, published, modified, text_only FROM source_record WHERE vuln_id = ? AND withdrawn = 0`, id)
 	if err != nil {
 		return err
 	}
@@ -612,7 +617,7 @@ func recomputeVuln(ctx context.Context, tx *sql.Tx, id string) error {
 	for rows.Next() {
 		var r rec
 		if err := rows.Scan(&r.source, &r.sourceID, &r.summary, &r.details, &r.severity, &r.score, &r.vector,
-			&r.cwes, &r.published, &r.modified); err != nil {
+			&r.cwes, &r.published, &r.modified, &r.textOnly); err != nil {
 			_ = rows.Close()
 			return err
 		}
@@ -624,7 +629,8 @@ func recomputeVuln(ctx context.Context, tx *sql.Tx, id string) error {
 	}
 	_ = rows.Close()
 	slices.SortFunc(rs, func(a, b rec) int {
-		return cmp.Or(cmp.Compare(sourceRank(a.source), sourceRank(b.source)), strings.Compare(a.source, b.source),
+		return cmp.Or(cmp.Compare(boolInt(a.textOnly), boolInt(b.textOnly)),
+			cmp.Compare(sourceRank(a.source), sourceRank(b.source)), strings.Compare(a.source, b.source),
 			strings.Compare(a.sourceID, b.sourceID))
 	})
 	var (
@@ -635,6 +641,12 @@ func recomputeVuln(ctx context.Context, tx *sql.Tx, id string) error {
 		cwes                     []string
 	)
 	for _, r := range rs {
+		if r.textOnly { // sorted last: the full records had their say
+			if strings.TrimSpace(summary+details) == "" {
+				summary, details = r.summary, r.details
+			}
+			continue
+		}
 		if summary == "" {
 			summary = r.summary
 		}
@@ -750,8 +762,8 @@ func (s *Store) Aliases(ctx context.Context, vulnID string) ([]string, error) {
 // Records lists a vuln's source records, ordered by source and source id.
 func (s *Store) Records(ctx context.Context, vulnID string) ([]SourceRecord, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT source, source_id, vuln_id, url, summary, details, severity,
-		cvss_score, cvss_vector, cwes, aliases, published, modified, withdrawn, affected, raw, fetched_at
-		FROM source_record WHERE vuln_id = ? ORDER BY source, source_id`, vulnID)
+		cvss_score, cvss_vector, cwes, aliases, published, modified, withdrawn, affected, raw, fetched_at,
+		text_only FROM source_record WHERE vuln_id = ? ORDER BY source, source_id`, vulnID)
 	if err != nil {
 		return nil, err
 	}
@@ -766,7 +778,7 @@ func (s *Store) Records(ctx context.Context, vulnID string) ([]SourceRecord, err
 		)
 		if err := rows.Scan(&r.Source, &r.SourceID, &r.VulnID, &r.URL, &r.Summary, &r.Details, &r.Severity,
 			&r.CVSSScore, &r.CVSSVector, &cwes, &aliases, &published, &modified, &r.Withdrawn, &affected, &raw,
-			&fetchedAt); err != nil {
+			&fetchedAt, &r.TextOnly); err != nil {
 			return nil, err
 		}
 		if r.CWEs, err = decodeList[string](cwes); err != nil {

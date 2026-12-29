@@ -735,6 +735,7 @@ Go types:
 | `affected` | TEXT | no | `'[]'` |  |
 | `raw` | TEXT | no | `''` |  |
 | `fetched_at` | INTEGER | no |  |  |
+| `text_only` | INTEGER | no | `0` |  |
 
 Foreign keys:
 
@@ -742,7 +743,12 @@ Foreign keys:
 
 Indexes:
 
+- `source_record_text_only` (`vuln_id`) where `text_only = 1`
 - `source_record_vuln` (`vuln_id`)
+
+Checks:
+
+- `CHECK (text_only IN (0, 1))`
 
 ## source_state
 
@@ -1112,6 +1118,7 @@ erDiagram
         TEXT affected
         TEXT raw
         INTEGER fetched_at
+        INTEGER text_only
     }
     source_state {
         TEXT source PK
