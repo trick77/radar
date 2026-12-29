@@ -94,15 +94,33 @@ type findingInput struct {
 	signal  store.Signal
 	// escalated lists the new triggers of a finding pushed before (or unmuted); nil on a first push.
 	escalated []string
-	// noFix is true when no stable release carries the fix yet.
+	// noFix is true when there is nothing to install yet.
 	noFix bool
+	// shield is patch's Shield: exploited and noFix, so the push asks to take the product offline or shield it.
+	shield bool
 	// reason is patch's Reason of a noFix finding: why no stable release carries the fix.
 	reason string
 	// upgradeTo is the stable release that fixes the finding when it is another one than its fixed version (a
 	// pre-release, or a fix on an older line); "" otherwise.
 	upgradeTo string
-	// released is the stable release that now carries the fix of a finding pushed before without one; "" otherwise.
+	// released is the version that now fixes a finding told before without a fix; "" otherwise.
 	released string
+	// ofComponent is true when released is a version of the finding's component, not a release of the product.
+	ofComponent bool
+}
+
+// titlePrefix is how a push of the finding opens its title.
+func (in findingInput) titlePrefix() string {
+	switch {
+	case in.shield:
+		return "Take offline or shield: "
+	case in.noFix:
+		return "No fix yet: "
+	case in.finding.Level == store.LevelNow:
+		return "Patch now: "
+	default:
+		return "Patch soon: "
+	}
 }
 
 // links is where a message points to: empty strings leave a link out.
@@ -123,14 +141,7 @@ func findingLinks(publicURL string, secret []byte, f store.Finding) links {
 // clipped first, then the title, never a link.
 func findingMessage(in findingInput, l links) (title, body string) {
 	f := in.finding
-	prefix := "Patch soon: "
-	switch {
-	case in.noFix:
-		prefix = "No fix yet: "
-	case f.Level == store.LevelNow:
-		prefix = "Patch now: "
-	}
-	title = prefix + in.product.Name + " " + f.Running + titleSep + notify.Plain(f.VulnID, maxID)
+	title = in.titlePrefix() + in.product.Name + " " + f.Running + titleSep + notify.Plain(f.VulnID, maxID)
 
 	var rest []string
 	rest = append(rest, "Why: "+reasons(f.Triggers, in.signal))
@@ -151,8 +162,10 @@ func findingMessage(in findingInput, l links) (title, body string) {
 		rest = append(rest, "No release with the fix known yet (fixed in "+notify.Plain(f.FixedIn, maxVersion)+")")
 	case in.upgradeTo != "" && in.upgradeTo != f.FixedIn:
 		rest = append(rest, "Fix: upgrade to "+notify.Plain(in.upgradeTo, maxVersion)+" or later")
+	case in.ofComponent:
+		rest = append(rest, fixLine(f, notify.Plain(f.Component, maxID)+" "))
 	default:
-		rest = append(rest, fixLine(f))
+		rest = append(rest, fixLine(f, ""))
 	}
 	if f.Verdict == store.VerdictUnknown {
 		rest = append(rest, "Affectedness could not be verified")
@@ -164,7 +177,11 @@ func findingMessage(in findingInput, l links) (title, body string) {
 		rest = append(rest, "Mute: "+l.mute)
 	}
 	var head []string
-	if in.released != "" {
+	switch {
+	case in.released == "":
+	case in.ofComponent:
+		head = append(head, "Fix released: "+notify.Plain(f.Component, maxID)+" "+notify.Plain(in.released, maxVersion))
+	default:
 		head = append(head, "Stable fix released: "+notify.Plain(in.released, maxVersion))
 	}
 	if len(in.escalated) > 0 {
@@ -185,11 +202,12 @@ func findingMessage(in findingInput, l links) (title, body string) {
 }
 
 // fixLine is the fix line of a finding with a fixed version: a warning when the fix has known vulnerabilities of
-// its own, pointing to the checked clean version when one was found.
-func fixLine(f store.Finding) string {
+// its own, pointing to the checked clean version when one was found. what is the component to upgrade with a trailing
+// space, "" to leave it out.
+func fixLine(f store.Finding, what string) string {
 	fixed := notify.Plain(f.FixedIn, maxVersion)
 	if f.FixKnown == nil || *f.FixKnown <= 0 {
-		return "Fix: upgrade to " + fixed + " or later"
+		return "Fix: upgrade " + what + "to " + fixed + " or later"
 	}
 	n, noun := strconv.Itoa(*f.FixKnown), "vulnerabilities"
 	if *f.FixKnown == 1 {
@@ -197,10 +215,10 @@ func fixLine(f store.Finding) string {
 	}
 	if f.CleanIn != "" && f.CleanIn != f.FixedIn {
 		clean := notify.Plain(f.CleanIn, maxVersion)
-		return "Fix: upgrade to " + clean + " (" + fixed + " fixes this but has " + n + " known " + noun + "; " +
+		return "Fix: upgrade " + what + "to " + clean + " (" + fixed + " fixes this but has " + n + " known " + noun + "; " +
 			clean + " has none known)"
 	}
-	return "Fix: upgrade to " + fixed + " or later (it has " + n + " other known " + noun + ")"
+	return "Fix: upgrade " + what + "to " + fixed + " or later (it has " + n + " other known " + noun + ")"
 }
 
 // levelCounts counts open findings per action.
@@ -247,43 +265,60 @@ func fitLines(title string, lines []string) string {
 type listedFinding struct {
 	finding store.Finding
 	summary string
+	// shield is patch's Shield: listed as one to take offline or shield, not as one to patch.
+	shield bool
 }
 
-// maxListed is how many `now` findings a baseline summary lists.
+// maxListed is how many findings a summary lists under each heading.
 const maxListed = 5
 
 // baselineMessage is a product's summary after its first ingest: the open findings per level, notes (an own image's
-// incomplete scan parts) and its first `now` findings.
-func baselineMessage(prod store.Product, counts levelCounts, nowFindings []listedFinding,
+// incomplete scan parts) and the first listed ones.
+func baselineMessage(prod store.Product, counts levelCounts, listed []listedFinding,
 	notes []string) (title, body string) {
-	return summaryMessage("Radar watches "+prod.Name, counts, nowFindings, notes)
+	return summaryMessage("Radar watches "+prod.Name, counts, listed, notes)
 }
 
 // componentMessage is the summary of a component added to a watched product, after its first complete scan.
 func componentMessage(prod store.Product, component string, counts levelCounts,
-	nowFindings []listedFinding) (title, body string) {
-	return summaryMessage("Radar watches "+notify.Plain(component, maxID)+" on "+prod.Name, counts, nowFindings, nil)
+	listed []listedFinding) (title, body string) {
+	return summaryMessage("Radar watches "+notify.Plain(component, maxID)+" on "+prod.Name, counts, listed, nil)
 }
 
 // summaryMessage is a summary titled title: the open findings per level, notes right below (kept when the list is
-// cut) and the first `now` findings.
-func summaryMessage(title string, counts levelCounts, nowFindings []listedFinding, notes []string) (string, string) {
+// cut), the first findings to patch now and the first to shield.
+func summaryMessage(title string, counts levelCounts, listed []listedFinding, notes []string) (string, string) {
 	lines := []string{"Open findings: " + counts.String()}
 	if counts == (levelCounts{}) {
 		lines = []string{"No open findings."}
 	}
 	lines = append(lines, notes...)
-	if len(nowFindings) > 0 {
-		lines = append(lines, "Patch now:")
-	}
-	for i, lf := range nowFindings {
-		if i == maxListed {
-			lines = append(lines, fmt.Sprintf("…and %d more", len(nowFindings)-maxListed))
-			break
+	var now, shield []listedFinding
+	for _, lf := range listed {
+		if lf.shield {
+			shield = append(shield, lf)
+		} else {
+			now = append(now, lf)
 		}
+	}
+	lines = append(lines, listLines("Patch now:", now)...)
+	lines = append(lines, listLines("No fix yet, take offline or shield:", shield)...)
+	return title, fitLines(title, lines)
+}
+
+// listLines is heading and the first maxListed of fs, one line each; nil without any.
+func listLines(heading string, fs []listedFinding) []string {
+	if len(fs) == 0 {
+		return nil
+	}
+	lines := []string{heading}
+	for _, lf := range fs[:min(len(fs), maxListed)] {
 		lines = append(lines, listLine(lf))
 	}
-	return title, fitLines(title, lines)
+	if len(fs) > maxListed {
+		lines = append(lines, fmt.Sprintf("…and %d more", len(fs)-maxListed))
+	}
+	return lines
 }
 
 // Image scan part states that leave a part's contents unknown.
@@ -365,13 +400,7 @@ func groupMessage(g []groupEntry, publicURL string) (title, body string) {
 			top = e
 		}
 	}
-	prefix := "Patch soon: "
-	switch entryAction(top) {
-	case patch.ActionNoFix:
-		prefix = "No fix yet: "
-	case store.LevelNow:
-		prefix = "Patch now: "
-	}
+	prefix := top.in.titlePrefix()
 	f := first.in.finding
 	vulnID := notify.Plain(f.VulnID, maxID)
 	images := map[string]bool{}

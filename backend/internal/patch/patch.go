@@ -5,7 +5,9 @@ package patch
 
 import (
 	"context"
+	"slices"
 
+	"github.com/trick77/radar/internal/level"
 	"github.com/trick77/radar/internal/store"
 	"github.com/trick77/radar/internal/vercmp"
 	"github.com/trick77/radar/internal/watch"
@@ -177,19 +179,25 @@ func Load(ctx context.Context, st *store.Store, p store.Product) (Product, error
 	return Product{Scheme: sc}, nil
 }
 
-// Patchable reports whether f can be patched. A finding of another component than the self one (a managed library,
-// whose fixed version is a component version, not a product release) or of a product whose self releases are not
-// known at all is patchable, as nothing tells otherwise. A self finding is patchable when Release finds a version.
-// A finding of an own image (Bundled) is patchable when its fixed version is known: the judge stores one only above
-// the component's version.
+// Patchable reports whether there is something to install for f; the alerts and the API both go by it. Without a fixed
+// version there never is. With one, a finding of another component than the self one (a managed library, whose fixed
+// version is a component version, not a product release) or of a product whose self releases are not known at all is
+// patchable, as nothing tells otherwise, and so is one of an own image (Bundled): the judge stores a fixed version only
+// above the component's version. A self finding is patchable when Release finds a version.
 func (p Product) Patchable(f store.Finding) bool {
-	if p.Bundled {
-		return f.FixedIn != ""
+	if f.FixedIn == "" {
+		return false
 	}
-	if p.Self == "" || f.Component != p.Self || !p.known {
+	if p.Bundled || p.Self == "" || f.Component != p.Self || !p.known {
 		return true
 	}
 	return p.Release(f) != ""
+}
+
+// Shield reports whether f's product is to be taken offline or shielded: f is now, there is evidence of exploitation
+// and nothing to install.
+func (p Product) Shield(f store.Finding) bool {
+	return f.Level == store.LevelNow && !p.Patchable(f) && slices.ContainsFunc(f.Triggers, level.Exploited)
 }
 
 // FixedBelow reports whether f's fixed version is at or below its running version: the fix shipped on an older

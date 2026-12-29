@@ -1019,15 +1019,9 @@ func (r *reader) action(f store.Finding) (string, error) {
 	return pf.action(f), nil
 }
 
-// fixable reports whether there is something to install for f. Patchable gives a library's finding the benefit of the
-// doubt, and one of a product without stored releases: without a fixed version there is still nothing.
-func (pf *productFacts) fixable(f store.Finding) bool {
-	return f.FixedIn != "" && pf.fix.Patchable(f)
-}
-
 // action is reader.action for a finding of pf's product.
 func (pf *productFacts) action(f store.Finding) string {
-	return patch.Action(f.Level, pf.fixable(f))
+	return patch.Action(f.Level, pf.fix.Patchable(f))
 }
 
 // noFix is why f has no stable fix, and the release still without an image; both "" when it can be patched or its
@@ -1041,7 +1035,7 @@ func (r *reader) noFix(f store.Finding) (reason, release string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	if pf.fixable(f) {
+	if pf.fix.Patchable(f) {
 		return "", "", nil
 	}
 	if reason = pf.fix.Reason(f); reason == patch.ReasonNoImage {
@@ -1321,7 +1315,7 @@ func (r *reader) productRow(p store.Product, open []store.Finding) (ProductRow, 
 		if _, muted := r.mutes[f.ID]; muted {
 			continue
 		}
-		if f.Level == store.LevelNow && !pf.fixable(f) && slices.ContainsFunc(f.Triggers, level.Exploited) {
+		if pf.fix.Shield(f) {
 			shield = append(shield, f)
 		} else {
 			due = append(due, f)

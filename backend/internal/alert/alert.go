@@ -226,10 +226,10 @@ func (a *Alerter) Plan(ctx context.Context) error {
 		if err := p.finding(ctx, prod, f, m, muted, siblings, mutes); err != nil {
 			return err
 		}
-		_, muted = mutes[f.ID]
-		if err := p.markNoFix(ctx, prod, f, muted); err != nil {
+		if err := p.markNoFix(ctx, prod, f); err != nil {
 			return err
 		}
+		_, muted = mutes[f.ID]
 		if err := p.fixAppeared(ctx, prod, f, muted, siblings); err != nil {
 			return err
 		}
@@ -288,42 +288,28 @@ func (p *planner) bundled(ctx context.Context, prod store.Product, name string) 
 	return ok && c.Role == store.RoleBundled, err
 }
 
-// patchable reports whether f can be patched. A finding on a bundled component is when a fixed version above its
-// running one is known: the judge stores FixedIn only then, and no release list exists for a bundled package. Any
-// other goes by its product's releases (patch.Product.Patchable).
-func (p *planner) patchable(ctx context.Context, prod store.Product, f store.Finding) (bool, error) {
-	bundled, err := p.bundled(ctx, prod, f.Component)
-	if err != nil {
-		return false, err
-	}
-	if bundled {
-		return f.FixedIn != "", nil
-	}
-	fx, err := p.fix(ctx, prod)
-	if err != nil {
-		return false, err
-	}
-	return fx.Patchable(f), nil
-}
-
-// action is patch.Action of f, its patchability by patchable.
+// action is patch.Action of f, its patchability by patch.Product.Patchable, the rule the API goes by too.
 func (p *planner) action(ctx context.Context, prod store.Product, f store.Finding) (string, error) {
-	ok, err := p.patchable(ctx, prod, f)
-	return patch.Action(f.Level, ok), err
-}
-
-// release is the version that fixes f: for a bundled component its fixed version once patchable, otherwise
-// patch.Product.Release. "" when none is known or it cannot be decided.
-func (p *planner) release(ctx context.Context, prod store.Product, f store.Finding) (string, error) {
-	bundled, err := p.bundled(ctx, prod, f.Component)
-	if err != nil || bundled {
-		return f.FixedIn, err
-	}
 	fx, err := p.fix(ctx, prod)
 	if err != nil {
 		return "", err
 	}
-	return fx.Release(f), nil
+	return patch.Action(f.Level, fx.Patchable(f)), nil
+}
+
+// released is the version that fixes f, "" while there is nothing to install: patch.Product.Release, else the fixed
+// version of f's component when no release list decides (a library, a product without stored releases). ofComponent is
+// true for the latter: the version is the component's, which product release carries it is not known.
+func (p *planner) released(ctx context.Context, prod store.Product, f store.Finding) (version string, ofComponent bool,
+	err error) {
+	fx, err := p.fix(ctx, prod)
+	if err != nil || !fx.Patchable(f) {
+		return "", false, err
+	}
+	if rel := fx.Release(f); rel != "" {
+		return rel, false, nil
+	}
+	return f.FixedIn, true, nil
 }
 
 // hookFinding is one finding of a hook payload: identifiers and versions only, never advisory or LLM text.
@@ -553,22 +539,12 @@ func (p *planner) input(ctx context.Context, prod store.Product, f store.Finding
 	if err != nil {
 		return in, err
 	}
-	action, err := p.action(ctx, prod, f)
-	if err != nil {
-		return in, err
-	}
-	in.noFix = action == patch.ActionNoFix
-	bundled, err := p.bundled(ctx, prod, f.Component)
-	switch {
-	case err != nil:
-		return in, err
-	case in.noFix:
+	in.noFix = patch.Action(f.Level, fx.Patchable(f)) == patch.ActionNoFix
+	in.shield = fx.Shield(f)
+	if in.noFix {
 		in.reason = fx.Reason(f)
-	case bundled: // the fixed version is the upgrade
-	default:
-		if rel := fx.Release(f); rel != f.FixedIn {
-			in.upgradeTo = rel
-		}
+	} else if rel := fx.Release(f); rel != f.FixedIn {
+		in.upgradeTo = rel
 	}
 	return in, nil
 }
@@ -593,12 +569,14 @@ func (p *planner) push(ctx context.Context, al *store.Alert, in findingInput) er
 	return err
 }
 
-// markNoFix stores the no-fix marker, without a push, for an unmuted now or soon finding without a stable fix that
-// was told before (a push or a summary's covered rows) but has no marker: a finding told before the marker existed,
-// or pushed while a fix looked released. The user knows the finding already; the marker only makes fixAppeared push
-// once a stable release carries the fix. A finding without any row goes through the normal push instead.
-func (p *planner) markNoFix(ctx context.Context, prod store.Product, f store.Finding, muted bool) error {
-	if muted || f.Level != store.LevelNow && f.Level != store.LevelSoon {
+// markNoFix stores the no-fix marker, without a push, for a now or soon finding without a fix that was told before (a
+// push or a summary's covered rows) but has no marker: a finding told as patchable by an older rule, before the marker
+// existed, or while a fix looked released. The user knows the finding already; the marker only makes fixAppeared push
+// once there is a fix. A muted one gets it too, or a fix that appears during the mute would never be told. The marker
+// tells no level, so it carries the highest one told before: a rise during a mute must still push after it. A finding
+// without any row goes through the normal push instead.
+func (p *planner) markNoFix(ctx context.Context, prod store.Product, f store.Finding) error {
+	if f.Level != store.LevelNow && f.Level != store.LevelSoon {
 		return nil
 	}
 	action, err := p.action(ctx, prod, f)
@@ -613,22 +591,26 @@ func (p *planner) markNoFix(ctx context.Context, prod store.Product, f store.Fin
 	if slices.ContainsFunc(rows, func(r store.Alert) bool { return r.Dedup == d }) {
 		return nil
 	}
-	return p.covered(ctx, f, triggerNoFix, toldNoFix)
+	marker := p.coveredRow(f, triggerNoFix, toldNoFix)
+	marker.Level = slices.MaxFunc(rows, func(x, y store.Alert) int {
+		return store.LevelRank(x.Level) - store.LevelRank(y.Level)
+	}).Level
+	_, err = p.coverAlert(ctx, &marker)
+	return err
 }
 
-// fixAppeared pushes a finding that was pushed without a stable fix once a stable release carries it: once (dedup
-// "f<id>:fixed"), with the activity fix-available. Only a finding with the no-fix marker (told "no fix yet" by a
-// push, a summary or a sibling) gets it. A muted finding waits: nothing is stored, so the push follows once the mute
-// is lifted. One pushed in this plan already, or whose sibling got the fix push, records it as covered instead. An
-// own image's push is collected by vuln and queued with the others' after the finding loop (pushFixGroups).
+// fixAppeared pushes a finding that was told without a fix once there is one to install, a stable release or, for a
+// library, a fixed version of it (released): once (dedup "f<id>:fixed"), with the activity fix-available. Only a
+// finding with the no-fix marker (told "no fix yet" by a push, a summary or a sibling, or marked by markNoFix) gets it.
+// A muted finding waits: nothing is stored, so the push follows once the mute is lifted. One pushed in this plan
+// already, or whose sibling got the fix push, records it as covered instead. An own image's push is collected by vuln
+// and queued with the others' after the finding loop (pushFixGroups).
 func (p *planner) fixAppeared(ctx context.Context, prod store.Product, f store.Finding, muted bool,
 	siblings []store.Finding) error {
 	if f.Level != store.LevelNow && f.Level != store.LevelSoon {
 		return nil
 	}
-	// Only a stable release that carries the fix counts (on a bundled component: a known fixed version);
-	// undecidable (no self component, no release stored) waits for a later plan.
-	rel, err := p.release(ctx, prod, f)
+	rel, ofComponent, err := p.released(ctx, prod, f)
 	if err != nil || rel == "" {
 		return err
 	}
@@ -664,7 +646,7 @@ func (p *planner) fixAppeared(ctx context.Context, prod store.Product, f store.F
 		if ierr != nil {
 			return ierr
 		}
-		in.released = rel
+		in.released, in.ofComponent = rel, ofComponent
 		if prod.Origin == store.OriginImage {
 			// Told with every other own image whose fix of this vuln appeared in this plan (pushFixGroups), which
 			// writes the activity too.
@@ -684,6 +666,9 @@ func (p *planner) fixAppeared(ctx context.Context, prod store.Product, f store.F
 	}
 	if sibTold {
 		return nil // the sibling's push wrote the activity
+	}
+	if ofComponent {
+		rel = f.Component + " " + rel
 	}
 	text := fmt.Sprintf("%s on %s %s can now be patched: %s", f.VulnID, prod.Name, f.Running, rel)
 	return p.st.AddActivity(ctx, store.Activity{At: p.now, Kind: "fix-available", ProductID: f.ProductID,
@@ -734,16 +719,17 @@ func findingDedup(findingID int64, trigger string) string {
 	return fmt.Sprintf("f%d:%s", findingID, trigger)
 }
 
-// summarised is what a summary says about findings of prod: the counts per action and the `now` findings with a
-// stable fix it lists, and the covered rows of their triggers (and the no-fix marker of a finding without a stable
+// summarised is what a summary says about findings of prod: the counts per action, the findings it lists (`now` with a
+// fix, and those to shield), and the covered rows of their triggers (and the no-fix marker of a finding without a
 // fix).
 func (p *planner) summarised(ctx context.Context, prod store.Product, fs []store.Finding, title string) (
 	counts levelCounts, listed []listedFinding, cover []store.Alert, err error) {
+	fx, err := p.fix(ctx, prod)
+	if err != nil {
+		return levelCounts{}, nil, nil, err
+	}
 	for _, f := range fs {
-		action, err := p.action(ctx, prod, f)
-		if err != nil {
-			return levelCounts{}, nil, nil, err
-		}
+		action, shield := patch.Action(f.Level, fx.Patchable(f)), fx.Shield(f)
 		counts.add(action)
 		if f.Baseline {
 			for _, t := range f.Triggers {
@@ -754,14 +740,14 @@ func (p *planner) summarised(ctx context.Context, prod store.Product, fs []store
 				cover = append(cover, p.coveredRow(f, triggerNoFix, title))
 			}
 		}
-		if action != store.LevelNow {
+		if action != store.LevelNow && !shield {
 			continue
 		}
 		v, err := p.vuln(ctx, f.VulnID)
 		if err != nil {
 			return levelCounts{}, nil, nil, err
 		}
-		listed = append(listed, listedFinding{finding: f, summary: v.Summary})
+		listed = append(listed, listedFinding{finding: f, summary: v.Summary, shield: shield})
 	}
 	return counts, listed, cover, nil
 }
@@ -871,8 +857,9 @@ func (p *planner) finding(ctx context.Context, prod store.Product, f store.Findi
 		return err
 	}
 	// A sibling pushed without a stable fix told f the same: f gets the marker too, so the fix push still comes
-	// when that sibling is gone (rolling upgrade).
-	if d := findingDedup(f.ID, triggerNoFix); told[triggerNoFix] && !have[d] &&
+	// when that sibling is gone (rolling upgrade). Not when f has rows of its own: it was told as it is, and if that was
+	// with a fix, there is no news in it (markNoFix marks it otherwise).
+	if d := findingDedup(f.ID, triggerNoFix); len(rows) == 0 && told[triggerNoFix] && !have[d] &&
 		slices.ContainsFunc(f.Triggers, func(t string) bool { return told[t] }) {
 		if err := p.covered(ctx, f, triggerNoFix, coveredBySibling); err != nil {
 			return err

@@ -49,7 +49,9 @@ func TestPatchable(t *testing.T) {
 		// Nor is the clean version: its check leaves out the finding's own vuln.
 		{"fixed_in below running's line, clean newer stable", older, clean, false, ""},
 		{"non-self component", betas, finding("spring-framework", "1.6.2", "6.2.2"), true, ""},
+		{"non-self component, empty fixed_in", betas, finding("spring-framework", "1.6.2", ""), false, ""},
 		{"no releases known", nil, finding("bazarr", "1.6.2", "1.6.3"), true, ""},
+		{"no releases known, empty fixed_in", nil, finding("bazarr", "1.6.2", ""), false, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -61,6 +63,24 @@ func TestPatchable(t *testing.T) {
 				t.Errorf("Release = %q, want %q", got, tt.release)
 			}
 		})
+	}
+}
+
+func TestShield(t *testing.T) {
+	p := New(vercmp.Dotted, "bazarr", nil)
+	for _, tt := range []struct {
+		name string
+		f    store.Finding
+		want bool
+	}{
+		{"exploited, no fix", store.Finding{Level: store.LevelNow, Triggers: []string{"critical", "kev"}}, true},
+		{"exploited, fix known", store.Finding{Level: store.LevelNow, FixedIn: "2", Triggers: []string{"kev"}}, false},
+		{"not exploited", store.Finding{Level: store.LevelNow, Triggers: []string{"critical"}}, false},
+		{"soon", store.Finding{Level: store.LevelSoon, Triggers: []string{"exploit"}}, false},
+	} {
+		if got := p.Shield(tt.f); got != tt.want {
+			t.Errorf("%s: Shield = %v, want %v", tt.name, got, tt.want)
+		}
 	}
 }
 
