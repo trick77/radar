@@ -19,7 +19,7 @@ function NotFound() {
   return (
     <>
       <h1 className="title">Page not found</h1>
-      <p className="text-muted">
+      <p className="lead">
         <Link to="/">Back to the overview</Link>
       </p>
     </>
