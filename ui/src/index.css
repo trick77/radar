@@ -260,8 +260,8 @@ body {
     color: inherit;
   }
   .title {
-    max-width: 26ch;
-    font: 400 44px/1.1 var(--font-serif);
+    max-width: 30ch;
+    font: 400 38px/1.1 var(--font-serif);
     text-wrap: balance;
     overflow-wrap: anywhere;
   }
@@ -806,15 +806,15 @@ body {
     font-size: 11.5px;
   }
   .ico-lg {
-    width: 44px;
-    height: 44px;
+    width: 38px;
+    height: 38px;
   }
   .ico-lg img {
-    width: 24px;
-    height: 24px;
+    width: 21px;
+    height: 21px;
   }
   .ico-lg.ico-letter {
-    font-size: 20px;
+    font-size: 17px;
   }
 
   /* Tables: a line per row. */
