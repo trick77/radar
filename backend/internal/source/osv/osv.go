@@ -80,7 +80,8 @@ type queryResponse struct {
 }
 
 // Package returns every OSV record for pkg, all pages (POST {base}/v1/query with {"package":{"name","ecosystem"},
-// "page_token"}; follow "next_page_token" until empty, at most 50 pages).
+// "page_token"}; follow "next_page_token" until empty, at most 50 pages). A record Convert finds no entry of pkg in
+// comes without affected entries, Complete for pkg.
 // Only ecosystems OSV knows are valid here: PyPI, Maven, Packagist, Go, npm, Debian:<release>; anything else is an
 // error.
 func (c Client) Package(ctx context.Context, pkg source.PackageRef) ([]source.Advisory, error) {
@@ -112,9 +113,14 @@ func (c Client) Package(ctx context.Context, pkg source.PackageRef) ([]source.Ad
 			if err != nil {
 				return nil, err
 			}
-			if ok {
-				out = append(out, a)
+			if !ok {
+				// Named by the query, no entry left for pkg: an entry stored for it before goes.
+				if a, err = Header(raw); err != nil {
+					return nil, err
+				}
+				a.Complete = []source.PackageRef{pkg}
 			}
+			out = append(out, a)
 		}
 		if resp.NextPageToken == "" {
 			return out, nil
@@ -293,8 +299,19 @@ type affected struct {
 		Name      string `json:"name"`
 		Ecosystem string `json:"ecosystem"`
 	} `json:"package"`
-	Ranges   []osvRange `json:"ranges"`
-	Versions []string   `json:"versions"`
+	Ranges            []osvRange `json:"ranges"`
+	Versions          []string   `json:"versions"`
+	EcosystemSpecific struct {
+		Urgency string `json:"urgency"`
+	} `json:"ecosystem_specific"`
+}
+
+// unimportant reports whether Debian rates e as no issue for its package: the security tracker's urgency
+// "unimportant" marks a CVE that does not affect the Debian binary packages (code not built, another libc, no
+// security impact), yet the record lists every version as affected and never gets a fix.
+func (e affected) unimportant() bool {
+	_, debian := debianRelease(e.Package.Ecosystem)
+	return debian && strings.EqualFold(strings.TrimSpace(e.EcosystemSpecific.Urgency), "unimportant")
 }
 
 type osvRange struct {
@@ -309,7 +326,7 @@ type event struct {
 }
 
 // Convert turns one OSV record into an Advisory narrowed to pkg; ok is false when the record has no affected entry
-// for pkg.
+// for pkg, an entry Debian rates unimportant not counted.
 func Convert(raw json.RawMessage, pkg source.PackageRef) (a source.Advisory, ok bool, err error) {
 	var r record
 	if err := json.Unmarshal(raw, &r); err != nil {
@@ -320,7 +337,7 @@ func Convert(raw json.RawMessage, pkg source.PackageRef) (a source.Advisory, ok 
 	}
 	var affs []source.Affected
 	for _, e := range r.Affected {
-		if !samePackage(e.Package.Ecosystem, e.Package.Name, pkg) {
+		if !samePackage(e.Package.Ecosystem, e.Package.Name, pkg) || e.unimportant() {
 			continue
 		}
 		norm := func(v string) string { return v }

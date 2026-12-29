@@ -572,7 +572,9 @@ func (p *Poller) ingestBundled(ctx context.Context, ps *pass, images []store.Pro
 	return true, nil
 }
 
-// osvKnown is what the store holds of every OSV record, by OSV id, for BundledAdvisories.
+// osvKnown is what the store holds of every OSV record, by OSV id, for BundledAdvisories. A package whose stored
+// entry the stored record no longer converts to (osv.Convert's rules changed since) is Stale, so the record is read
+// again and the entry goes.
 func (p *Poller) osvKnown(ctx context.Context) (map[string]KnownRecord, error) {
 	ids, err := p.o.Store.VulnIDs(ctx)
 	if err != nil {
@@ -588,10 +590,14 @@ func (p *Poller) osvKnown(ctx context.Context) (map[string]KnownRecord, error) {
 			if r.Source != SrcOSV || r.TextOnly {
 				continue
 			}
-			k := KnownRecord{Modified: r.Modified, Packages: map[source.PackageRef]bool{}, Affected: r.Affected,
+			k := KnownRecord{Modified: r.Modified, Packages: map[source.PackageRef]bool{},
+				Stale: map[source.PackageRef]bool{}, Affected: r.Affected,
 				Withdrawn: r.Withdrawn}
 			for _, af := range r.Affected {
 				k.Packages[af.Package] = true
+				if _, ok, err := osv.Convert(r.Raw, af.Package); err == nil && !ok {
+					k.Stale[af.Package] = true
+				}
 			}
 			out[r.SourceID] = k
 		}
