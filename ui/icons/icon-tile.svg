@@ -1,0 +1,22 @@
+<!--
+  The home-screen tile: icon.svg's gradient and mark without the chip. Source
+  of apple-touch-icon.png and icon-maskable-512.png (scripts/gen-icons.sh).
+
+  Opaque and square: iOS flattens alpha onto black, and iOS and Android cut
+  their own shape out. The mark reaches 10.75 of 18 units from the centre,
+  inside the 14.4 (80 %) a maskable icon is guaranteed to keep.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" width="36" height="36">
+  <linearGradient id="og" x1="0" y1="0" x2="0.72" y2="1">
+    <stop offset="0" stop-color="#e08a68"/>
+    <stop offset="1" stop-color="#c25f34"/>
+  </linearGradient>
+  <rect width="36" height="36" fill="url(#og)"/>
+  <g transform="translate(6 6)">
+    <g fill="none" stroke="#1f1f1e" stroke-width="2.5">
+      <circle cx="12" cy="12" r="9.5"/>
+      <circle cx="12" cy="12" r="4.25"/>
+    </g>
+    <path d="M12 12L12 2.5A9.5 9.5 0 0 1 18.72 5.28Z" fill="#1f1f1e"/>
+  </g>
+</svg>
