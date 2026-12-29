@@ -37,6 +37,9 @@ func (f *fakeChat) Complete(_ context.Context, system, user string, _ int) (stri
 	if strings.Contains(system, "12 words") {
 		kind = KindNeeds
 	}
+	if strings.Contains(system, "noun phrase") {
+		kind = KindTitle
+	}
 	f.calls = append(f.calls, call{kind: kind, system: system, user: user})
 	if len(f.errs) > 0 {
 		err := f.errs[0]

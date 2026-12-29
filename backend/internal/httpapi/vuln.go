@@ -69,7 +69,7 @@ func (a *api) buildVuln(r *http.Request, rd *reader, v store.Vuln) (VulnDetail, 
 		}
 		fes = append(fes, fe)
 	}
-	d := VulnDetail{ID: v.ID, Aliases: list(vi.aliases), Summary: v.Summary, Details: v.Details,
+	d := VulnDetail{ID: v.ID, Aliases: list(vi.aliases), Title: vi.title, Summary: v.Summary, Details: v.Details,
 		Published: tsOrNull(v.Published), Modified: tsOrNull(v.Modified), CWEs: list(v.CWEs), Vector: v.CVSSVector,
 		Signals: vi.signals, Plain: textRow(plain, plainOK), Needs: textRow(needs, needsOK),
 		Records: make([]RecordRow, 0, len(recs)), Timeline: timeline(v, recs, sg, fes)}
