@@ -308,6 +308,7 @@ type Overview struct {
 	// Exposure is each product's open and recently closed findings over time, by product id.
 	Exposure map[string][]ExposureRow `json:"exposure"`
 	Network  NetworkCounts            `json:"network"`
+	Figures  Figures                  `json:"figures"`
 }
 
 // NetworkCounts is how the watched entries stand.
