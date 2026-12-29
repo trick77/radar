@@ -1,10 +1,11 @@
 {
   // Solution file: `tsc -b` (npm run build) type-checks every project below.
   // tsconfig.app.json is src, tests included; tsconfig.node.json is ship's,
-  // for vite.config.ts.
+  // for vite.config.ts; tsconfig.screenshots.json is screenshots/.
   "files": [],
   "references": [
     { "path": "./tsconfig.app.json" },
-    { "path": "./tsconfig.node.json" }
+    { "path": "./tsconfig.node.json" },
+    { "path": "./tsconfig.screenshots.json" }
   ]
 }

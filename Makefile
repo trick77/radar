@@ -1,4 +1,4 @@
-.PHONY: build fe-build run test test-setup-agent tidy
+.PHONY: build fe-build run screenshots test test-setup-agent tidy
 
 tidy:
 	cd backend && go mod tidy
@@ -26,6 +26,11 @@ build: fe-build
 
 run:
 	cd backend && go run ./cmd/radar
+
+# The README's screenshots (docs/img), with invented data and no hub. Needs the Chromium of ui's playwright version:
+# once per version, cd ui && npx playwright install chromium
+screenshots:
+	cd ui && npm ci && npm run screenshots
 
 # ship:begin (owned by ship init)
 # The gate: everything CI checks, configured in ship.yaml. ship's branch stable (the newest master its CI passed), as
