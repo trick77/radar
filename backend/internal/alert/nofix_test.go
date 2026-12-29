@@ -172,32 +172,335 @@ func TestPlan_fixAppearsOnceForOpenSiblings(t *testing.T) {
 	}
 }
 
-// A finding marked "no fix yet" whose patchability cannot be decided (its component is no longer the self one, or
-// no release is stored) gets no fix push and no fixed row: there is no release behind it.
-func TestPlan_noFixPushWithoutAStableRelease(t *testing.T) {
-	e := newEnv(t)
-	e.releases("1.82.0", "1.83.7")
+// lib is the library of LiteLLM the library tests use.
+const lib = "webp"
+
+// library baselines LiteLLM with its library lib, a stable release above the running one stored.
+func (e *env) library() {
+	e.t.Helper()
+	e.releases("1.82.0", "1.84.0")
 	e.baselined("litellm")
+	if err := e.st.SetComponentBaseline(e.t.Context(), "litellm", lib, e.now); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// libFinding saves (or updates) a finding of vuln on lib of LiteLLM at running, fixed in fixedIn ("" for no fix).
+func (e *env) libFinding(running, vulnID, lvl, fixedIn string, triggers ...string) store.Finding {
+	e.t.Helper()
+	f := &store.Finding{VulnID: vulnID, ProductID: "litellm", Component: lib, Running: running, Version: "1.2.0",
+		Verdict: store.VerdictAffected, FixedIn: fixedIn, Level: lvl, Triggers: triggers, LastSeen: e.now}
+	if _, _, err := e.st.SaveFinding(e.t.Context(), f); err != nil {
+		e.t.Fatal(err)
+	}
+	return *f
+}
+
+// has reports whether f has a row of trigger.
+func (e *env) has(f store.Finding, trigger string) bool {
+	e.t.Helper()
+	return slices.Contains(dedups(e.rows(f.ID)), findingDedup(f.ID, trigger))
+}
+
+// A library's finding without a fixed version is told as "no fix yet" however new the product's releases are, and gets
+// one fix push naming the library once the advisory gains a fixed version.
+func TestPlan_libraryNoFixThenFixAppearsOnce(t *testing.T) {
+	for _, tc := range []struct {
+		lvl, trigger, patch string
+		severity            notify.Severity
+	}{
+		{store.LevelNow, "critical", "Patch now: ", notify.High},
+		{store.LevelSoon, "high", "Patch soon: ", notify.Normal},
+	} {
+		t.Run(tc.lvl, func(t *testing.T) {
+			e := newEnv(t)
+			e.a.o.Hook = true
+			e.library()
+			e.vuln("CVE-2026-1", "Heap overflow")
+			f := e.libFinding("1.82.0", "CVE-2026-1", tc.lvl, "", tc.trigger)
+			e.run()
+			e.run()
+			e.wantPushes(1)
+			m := e.snd.sent[0]
+			if !strings.HasPrefix(m.Title, "No fix yet: LiteLLM 1.82.0") || m.Severity != tc.severity ||
+				!strings.Contains(m.Body, "No fixed version known yet") {
+				t.Errorf("push = %+v", m)
+			}
+			if !e.has(f, triggerNoFix) {
+				t.Errorf("rows = %q", dedups(e.rows(f.ID)))
+			}
+
+			// A product release says nothing about the library.
+			e.releases("1.85.0")
+			e.run()
+			e.wantPushes(1)
+
+			e.restart()
+			e.libFinding("1.82.0", "CVE-2026-1", tc.lvl, "1.3.2", tc.trigger)
+			e.run()
+			e.run()
+			e.wantPushes(2)
+			m = e.snd.sent[1]
+			if !strings.HasPrefix(m.Title, tc.patch+"LiteLLM 1.82.0") || m.Severity != tc.severity ||
+				!strings.HasPrefix(m.Body, "Fix released: webp "+plain("1.3.2")+"\n") ||
+				!strings.Contains(m.Body, "Fix: upgrade webp to "+plain("1.3.2")+" or later") {
+				t.Errorf("fix push = %+v", m)
+			}
+			if acts := e.activity("fix-available"); len(acts) != 1 ||
+				acts[0].Text != "CVE-2026-1 on LiteLLM 1.82.0 can now be patched: webp 1.3.2" {
+				t.Errorf("fix-available activity = %+v", acts)
+			}
+			// The fixed version goes and comes back: told once.
+			e.libFinding("1.82.0", "CVE-2026-1", tc.lvl, "", tc.trigger)
+			e.run()
+			e.libFinding("1.82.0", "CVE-2026-1", tc.lvl, "1.3.2", tc.trigger)
+			e.run()
+			e.wantPushes(2)
+			e.wantHooks(0) // not an own image
+		})
+	}
+}
+
+// The same for the product's own component while no release of the product is stored.
+func TestPlan_noFixWithoutStoredReleases(t *testing.T) {
+	e := newEnv(t)
 	e.baselined("php")
 	e.vuln("CVE-2026-1", "x")
-	renamed := e.findingOn("litellm", "litellm-old", "1.82.0", "CVE-2026-1", store.LevelNow)
-	noReleases := e.findingOn("php", "php", "8.3.1", "CVE-2026-1", store.LevelNow)
-	for _, f := range []store.Finding{renamed, noReleases} {
-		if _, err := e.st.CoverAlert(t.Context(), &store.Alert{FindingID: f.ID, ProductID: f.ProductID,
-			Dedup: fmt.Sprintf("f%d:nofix", f.ID), Level: f.Level, Title: pushedNoFix, CreatedAt: e.now}); err != nil {
+	f := &store.Finding{VulnID: "CVE-2026-1", ProductID: "php", Component: "php", Running: "8.3.1", Version: "8.3.1",
+		Verdict: store.VerdictAffected, Level: store.LevelNow, Triggers: []string{"critical"}, LastSeen: e.now}
+	save := func() {
+		t.Helper()
+		if _, _, err := e.st.SaveFinding(t.Context(), f); err != nil {
 			t.Fatal(err)
 		}
+		e.run()
 	}
+	save()
+	e.wantPushes(1)
+	if m := e.snd.sent[0]; !strings.HasPrefix(m.Title, "No fix yet: PHP 8.3.1") {
+		t.Errorf("push = %+v", m)
+	}
+	f.FixedIn = "8.3.2"
+	save()
+	e.wantPushes(2)
+	if m := e.snd.sent[1]; !strings.HasPrefix(m.Title, "Patch now: PHP 8.3.1") ||
+		!strings.HasPrefix(m.Body, "Fix released: php "+plain("8.3.2")+"\n") {
+		t.Errorf("fix push = %+v", m)
+	}
+}
+
+// The first-check summary counts library findings without a fix as such and lists an exploited one to shield.
+func TestPlan_libraryNoFixInSummary(t *testing.T) {
+	e := newEnv(t)
+	e.releases("1.82.0", "1.84.0")
+	for _, id := range []string{"CVE-2026-1", "CVE-2026-2", "CVE-2026-3", "CVE-2026-4"} {
+		e.vuln(id, "x")
+	}
+	var fs []store.Finding
+	for _, f := range []store.Finding{
+		{VulnID: "CVE-2026-1", Level: store.LevelNow, Triggers: []string{"critical"}},
+		{VulnID: "CVE-2026-2", Level: store.LevelSoon, Triggers: []string{"high"}},
+		{VulnID: "CVE-2026-3", Level: store.LevelNow, Triggers: []string{"kev"}},
+		{VulnID: "CVE-2026-4", Level: store.LevelNow, Triggers: []string{"kev"}, FixedIn: "1.3.2"},
+	} {
+		f.ProductID, f.Component, f.Running, f.Version = "litellm", lib, "1.82.0", "1.2.0"
+		f.Verdict, f.Baseline, f.LastSeen = store.VerdictAffected, true, e.now
+		if _, _, err := e.st.SaveFinding(t.Context(), &f); err != nil {
+			t.Fatal(err)
+		}
+		fs = append(fs, f)
+	}
+	if err := e.st.SetBaseline(t.Context(), "litellm", e.now); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.SetComponentBaseline(t.Context(), "litellm", lib, e.now); err != nil {
+		t.Fatal(err)
+	}
+	e.run()
+	e.run()
+	e.wantPushes(1)
+	want := "Open findings: 1 now, 0 soon, 3 no fix yet, 0 watch\nPatch now:\n- CVE-2026-4 x\n" +
+		"No fix yet, take offline or shield:\n- CVE-2026-3 x"
+	if m := e.snd.sent[0]; m.Body != want {
+		t.Errorf("summary =\n%s\nwant\n%s", m.Body, want)
+	}
+	for i, f := range fs {
+		if got := e.has(f, triggerNoFix); got != (i < 3) {
+			t.Errorf("%s has marker = %v", f.VulnID, got)
+		}
+	}
+}
+
+// What is exploited without a fix keeps the priority of "Patch now" and asks for what can be done, on a library, on
+// an own image and when the exploit comes later.
+func TestPlan_exploitedWithoutFix(t *testing.T) {
+	const prefix = "Take offline or shield: "
+	for _, trigger := range []string{"kev", "exploit", "compromised"} {
+		t.Run(trigger, func(t *testing.T) {
+			e := newEnv(t)
+			e.library()
+			own := e.ownImage("radar")
+			e.vuln("CVE-2026-1", "x")
+			e.vuln("CVE-2026-2", "x")
+			e.libFinding("1.82.0", "CVE-2026-1", store.LevelNow, "", trigger)
+			e.ownFinding(own, "CVE-2026-2", store.LevelNow, "", trigger)
+			e.run()
+			e.wantPushes(2)
+			for _, m := range e.snd.sent {
+				if !strings.HasPrefix(m.Title, prefix) || m.Severity != notify.High ||
+					!strings.Contains(strings.ToLower(m.Body), "no fix") {
+					t.Errorf("push = %+v", m)
+				}
+			}
+		})
+	}
+	t.Run("later", func(t *testing.T) {
+		e := newEnv(t)
+		e.library()
+		e.vuln("CVE-2026-1", "x")
+		e.libFinding("1.82.0", "CVE-2026-1", store.LevelNow, "", "critical")
+		e.run()
+		e.libFinding("1.82.0", "CVE-2026-1", store.LevelNow, "", "critical", "kev")
+		e.run()
+		e.run()
+		e.wantPushes(2)
+		if m := e.snd.sent[1]; !strings.HasPrefix(m.Title, prefix) || m.Severity != notify.High ||
+			!strings.HasPrefix(m.Body, "Escalated: exploited in the wild") {
+			t.Errorf("push = %+v", m)
+		}
+	})
+}
+
+// oldPush stores what the rule without the fixed-version check left for f: a sent "Patch now" push of its first
+// trigger, the others covered by it, no marker.
+func (e *env) oldPush(f store.Finding) {
+	e.t.Helper()
+	ctx := e.t.Context()
+	al := &store.Alert{FindingID: f.ID, ProductID: f.ProductID, Dedup: findingDedup(f.ID, f.Triggers[0]), Level: f.Level,
+		Title: "Patch now: LiteLLM " + f.Running, Body: "No fixed version known yet", CreatedAt: e.now}
+	if _, err := e.st.QueueAlert(ctx, al); err != nil {
+		e.t.Fatal(err)
+	}
+	if err := e.st.MarkAlertSent(ctx, al.ID, e.now); err != nil {
+		e.t.Fatal(err)
+	}
+	for _, t := range f.Triggers[1:] {
+		if _, err := e.st.CoverAlert(ctx, &store.Alert{FindingID: f.ID, ProductID: f.ProductID,
+			Dedup: findingDedup(f.ID, t), Level: f.Level, Title: fmt.Sprintf(coveredByPush, f.Triggers[0]),
+			CreatedAt: e.now}); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+}
+
+// The first plan after the update over findings the old rule pushed as "Patch now" or "Patch soon": no push at all,
+// a marker each, and the fix push still comes, once.
+func TestPlan_libraryToldPatchNowByTheOldRule(t *testing.T) {
+	e := newEnv(t)
+	e.library()
+	const n = 25 // more than one run may send
+	var fs []store.Finding
+	save := func(i int, fixedIn string) store.Finding {
+		lvl, triggers := store.LevelNow, []string{"kev", "critical"}
+		if i%2 == 1 {
+			lvl, triggers = store.LevelSoon, []string{"high"}
+		}
+		return e.libFinding("1.82.0", fmt.Sprintf("CVE-2026-%d", i), lvl, fixedIn, triggers...)
+	}
+	for i := range n {
+		e.vuln(fmt.Sprintf("CVE-2026-%d", i), "x")
+		f := save(i, "")
+		e.oldPush(f)
+		fs = append(fs, f)
+	}
+	before := e.pending()
 	e.run()
 	e.run()
 	e.wantPushes(0)
-	for _, f := range []store.Finding{renamed, noReleases} {
-		if got := dedups(e.rows(f.ID)); slices.Contains(got, fmt.Sprintf("f%d:fixed", f.ID)) {
-			t.Errorf("rows of %s = %q", f.Component, got)
+	if after := e.pending(); len(before) != 0 || len(after) != 0 {
+		t.Fatalf("pending = %d before, %d after", len(before), len(after))
+	}
+	for _, f := range fs {
+		rows := e.rows(f.ID)
+		i := slices.IndexFunc(rows, func(r store.Alert) bool { return r.Dedup == findingDedup(f.ID, triggerNoFix) })
+		if len(rows) != len(f.Triggers)+1 || i < 0 || !rows[i].Covered || rows[i].Body != "" || rows[i].Title != toldNoFix {
+			t.Fatalf("rows of %s = %+v", f.VulnID, rows)
 		}
 	}
-	if acts := e.activity("fix-available"); len(acts) != 0 {
-		t.Errorf("fix-available activity = %+v", acts)
+	save(0, "1.3.2")
+	e.run()
+	e.run()
+	e.wantPushes(1)
+	if m := e.snd.sent[0]; !strings.HasPrefix(m.Title, "Patch now: LiteLLM 1.82.0") ||
+		!strings.HasPrefix(m.Body, "Fix released: webp "+plain("1.3.2")) {
+		t.Errorf("fix push = %+v", m)
+	}
+}
+
+// A finding the old rule pushed and the user then muted: silent while muted also when its fix appears, told once the
+// mute is lifted.
+func TestPlan_oldRuleMutedKeepsItsFixPush(t *testing.T) {
+	e := newEnv(t)
+	e.library()
+	e.vuln("CVE-2026-1", "x")
+	f := e.libFinding("1.82.0", "CVE-2026-1", store.LevelNow, "", "critical")
+	e.oldPush(f)
+	e.mute(f.ID, store.LevelNow)
+	e.run()
+	e.libFinding("1.82.0", "CVE-2026-1", store.LevelNow, "1.3.2", "critical")
+	e.run()
+	e.wantPushes(0)
+	if _, err := e.st.ClearMuteGroup(t.Context(), f.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.run()
+	e.run()
+	e.wantPushes(1)
+	if m := e.snd.sent[0]; !strings.HasPrefix(m.Body, "Fix released: webp") {
+		t.Errorf("fix push = %+v", m)
+	}
+}
+
+// The marker of a muted finding does not count as telling its level: a rise during the mute still pushes after it.
+func TestPlan_markerWhileMutedKeepsTheLevelRise(t *testing.T) {
+	e := newEnv(t)
+	e.library()
+	e.vuln("CVE-2026-1", "x")
+	f := e.libFinding("1.82.0", "CVE-2026-1", store.LevelSoon, "", "high")
+	e.oldPush(f)
+	e.mute(f.ID, store.LevelNow)
+	e.libFinding("1.82.0", "CVE-2026-1", store.LevelNow, "", "high", "critical")
+	e.run()
+	e.wantPushes(0)
+	if !e.has(f, triggerNoFix) {
+		t.Fatalf("rows = %q", dedups(e.rows(f.ID)))
+	}
+	if _, err := e.st.ClearMuteGroup(t.Context(), f.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.run()
+	e.run()
+	e.wantPushes(1)
+	if m := e.snd.sent[0]; !strings.HasPrefix(m.Title, "No fix yet: LiteLLM") || m.Severity != notify.High {
+		t.Errorf("push = %+v", m)
+	}
+}
+
+// Two running versions told by the old rule, only one of them without a fix: the marker of that one brings no "fix
+// released" push for the other, which was told with its fix.
+func TestPlan_oldRuleSiblingWithFixIsNoNews(t *testing.T) {
+	e := newEnv(t)
+	e.library()
+	e.vuln("CVE-2026-1", "x")
+	noFix := e.libFinding("1.82.0", "CVE-2026-1", store.LevelNow, "", "critical")
+	fixed := e.libFinding("1.81.0", "CVE-2026-1", store.LevelNow, "1.3.2", "critical")
+	e.oldPush(noFix)
+	e.oldPush(fixed)
+	e.run()
+	e.run()
+	e.wantPushes(0)
+	if !e.has(noFix, triggerNoFix) || e.has(fixed, triggerNoFix) || e.has(fixed, triggerFixed) {
+		t.Errorf("rows = %q, %q", dedups(e.rows(noFix.ID)), dedups(e.rows(fixed.ID)))
 	}
 }
 

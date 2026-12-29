@@ -61,7 +61,7 @@ func (r *reader) upgrade(p store.Product, pf *productFacts, running string, open
 			continue
 		}
 		out.Open++
-		if !pf.fixable(f) {
+		if !pf.fix.Patchable(f) {
 			continue
 		}
 		t := target{vuln: f.VulnID, component: f.Component, level: f.Level}
