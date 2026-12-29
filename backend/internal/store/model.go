@@ -515,7 +515,7 @@ type Snapshot struct {
 // Table: llm_output
 type LLMOutput struct {
 	VulnID string
-	// Kind is "plain" or "needs".
+	// Kind is "plain", "needs" or "title"; a title's Output is "" when the advisory names no flaw.
 	Kind      string
 	Model     string
 	InputHash string

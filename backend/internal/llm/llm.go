@@ -1,5 +1,5 @@
-// Package llm writes a language model's short texts about vulns with open findings: "in plain words" and "what an
-// attacker needs". The texts are for display only; nothing reads them to decide levels, alerts or matches.
+// Package llm writes a language model's short texts about vulns with open findings: "in plain words", "what an
+// attacker needs" and a title for a vuln whose sources give none. The texts are for display only; nothing reads them to decide levels, alerts or matches.
 package llm
 
 import (
@@ -39,6 +39,8 @@ type Options struct {
 	Now func() time.Time
 	// MaxPerRun caps the vulns one Run writes texts for; DefaultMaxPerRun when 0 or less.
 	MaxPerRun int
+	// MaxTitles caps the titles one Run asks for, failures included; DefaultMaxTitles when 0 or less.
+	MaxTitles int
 	// OnChange is called at the end of a Run that wrote a text; may be nil.
 	OnChange func()
 }
@@ -52,7 +54,7 @@ const attemptsPerSlot = 3
 // Summariser writes the texts; see Run.
 type Summariser struct {
 	o Options
-	// failed maps a vuln whose texts failed to when; in memory, a restart tries it again.
+	// failed maps a vuln whose texts failed (its titleKey: its title) to when; in memory, a restart tries it again.
 	mu     sync.Mutex
 	failed map[string]time.Time
 }
@@ -68,10 +70,14 @@ func New(o Options) *Summariser {
 	if o.MaxPerRun <= 0 {
 		o.MaxPerRun = DefaultMaxPerRun
 	}
+	if o.MaxTitles <= 0 {
+		o.MaxTitles = DefaultMaxTitles
+	}
 	return &Summariser{o: o, failed: map[string]time.Time{}}
 }
 
-// Run writes the missing or outdated texts for vulnerabilities with open findings, at most MaxPerRun
+// Run writes the missing or outdated titles (titles, with a budget of their own), then the
+// missing or outdated texts for vulnerabilities with open findings, at most MaxPerRun
 // vulnerabilities per call, most urgent level first. A text is outdated when the hash of its input differs from the
 // stored one. A failed or empty answer stores nothing, is logged once per vuln and does not count against
 // MaxPerRun; the vuln is then skipped for six hours so the next ones are reached. At most 3×MaxPerRun vulns are
@@ -87,6 +93,9 @@ func (s *Summariser) Run(ctx context.Context) error {
 			s.o.OnChange()
 		}
 	}()
+	if written, err = s.titles(ctx, ids); err != nil {
+		return err
+	}
 	for _, id := range ids {
 		if worked >= s.o.MaxPerRun || attempts >= attemptsPerSlot*s.o.MaxPerRun {
 			break

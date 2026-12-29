@@ -594,8 +594,10 @@ type TextRow struct {
 
 // VulnDetail is a vuln's page.
 type VulnDetail struct {
-	ID        string        `json:"id"`
-	Aliases   []string      `json:"aliases"`
+	ID      string   `json:"id"`
+	Aliases []string `json:"aliases"`
+	// Title is the language model's, "" unless Summary is empty and there are Details.
+	Title     string        `json:"title"`
 	Summary   string        `json:"summary"`
 	Details   string        `json:"details"`
 	Published *string       `json:"published"`
@@ -817,12 +819,15 @@ func (r *reader) highest(fs []store.Finding) (*store.Finding, string, error) {
 // rowSummaryRunes bounds a row's summary made from an advisory's details.
 const rowSummaryRunes = 200
 
-// rowSummary is v's summary in a row: the source's own as it is, else the first sentence of the details on one line,
-// cut at a word; "" when v has neither.
-func rowSummary(v store.Vuln) string {
+// rowSummary is v's summary in a row: the source's own as it is, else title (reader.title), else the first sentence of
+// the details on one line, cut at a word; "" when v has none of them.
+func rowSummary(v store.Vuln, title string) string {
 	text := v.Text()
 	if text == v.Summary {
 		return text
+	}
+	if title != "" {
+		return title
 	}
 	text = firstSentence(strings.Join(strings.Fields(text), " "))
 	cut := mcpserver.OneLine(text, rowSummaryRunes)
@@ -852,7 +857,9 @@ func firstSentence(s string) string {
 
 // vulnInfo is what a FindingRow needs of its vuln.
 type vulnInfo struct {
-	vuln    store.Vuln
+	vuln store.Vuln
+	// title is the language model's, for the UI only: MCP answers take the vuln's own summary.
+	title   string
 	signals Signals
 	needs   string
 	aliases []string
@@ -985,9 +992,23 @@ func (r *reader) vuln(id string) (*vulnInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	vi := &vulnInfo{vuln: v, signals: signals(v, sg), needs: needs.Output, aliases: aliases}
+	title, err := r.title(v)
+	if err != nil {
+		return nil, err
+	}
+	vi := &vulnInfo{vuln: v, title: title, signals: signals(v, sg), needs: needs.Output, aliases: aliases}
 	r.vulns[id] = vi
 	return vi, nil
+}
+
+// title is the language model's title of a vuln with details but no summary; "" when it has a summary, no text at
+// all or no title yet.
+func (r *reader) title(v store.Vuln) (string, error) {
+	if strings.TrimSpace(v.Summary) != "" || strings.TrimSpace(v.Details) == "" {
+		return "", nil
+	}
+	o, _, err := r.st.LLMOutput(r.ctx, v.ID, "title")
+	return o.Output, err
 }
 
 // watchedPackages is the set of every package a component of the current watchlist is known by.
@@ -1073,7 +1094,7 @@ func (r *reader) findingRow(f store.Finding) (FindingRow, error) {
 	}
 	_, muted := r.mutes[f.ID]
 	return FindingRow{
-		ID: f.ID, VulnID: f.VulnID, Summary: rowSummary(vi.vuln), ProductID: f.ProductID,
+		ID: f.ID, VulnID: f.VulnID, Summary: rowSummary(vi.vuln, vi.title), ProductID: f.ProductID,
 		ProductName: r.byID[f.ProductID].Name, Component: f.Component, Ecosystem: pkg.Ecosystem, Package: pkg.Name,
 		Version: f.Version, Running: f.Running,
 		Verdict: f.Verdict, FixedIn: f.FixedIn, CleanIn: f.CleanIn, FixKnown: f.FixKnown, Level: f.Level,
@@ -1104,7 +1125,7 @@ func (r *reader) matches(f store.Finding, q string) (bool, error) {
 		return false, err
 	}
 	in := func(s string) bool { return strings.Contains(strings.ToLower(s), q) }
-	if in(f.VulnID) || in(rowSummary(vi.vuln)) || in(r.byID[f.ProductID].Name) || in(f.Component) {
+	if in(f.VulnID) || in(rowSummary(vi.vuln, vi.title)) || in(r.byID[f.ProductID].Name) || in(f.Component) {
 		return true, nil
 	}
 	return slices.ContainsFunc(vi.aliases, in), nil
@@ -1349,7 +1370,7 @@ func (r *reader) newest(open []store.Finding) (*NewestFinding, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &NewestFinding{VulnID: top.VulnID, Summary: rowSummary(vi.vuln), Level: action, Verdict: top.Verdict,
+	return &NewestFinding{VulnID: top.VulnID, Summary: rowSummary(vi.vuln, vi.title), Level: action, Verdict: top.Verdict,
 		FirstSeen: ts(top.FirstSeen), Triggers: list(top.Triggers), FixedIn: top.FixedIn, NoFixReason: reason,
 		NoFixRelease: release}, nil
 }
@@ -1479,13 +1500,19 @@ func (r *reader) versionRows(p store.Product) ([]VersionRow, map[string]VulnRef,
 	if err != nil {
 		return nil, nil, err
 	}
-	refs := map[string]VulnRef{}
+	refs := make(map[string]VulnRef, len(vulns))
+	for id, v := range vulns {
+		title, err := r.title(v)
+		if err != nil {
+			return nil, nil, err
+		}
+		refs[id] = VulnRef{ID: id, Summary: rowSummary(v, title), Severity: v.Severity.String()}
+	}
 	known := func(ids []string) []string {
 		out := []string{}
 		for _, id := range ids {
-			if v, ok := vulns[id]; ok {
+			if _, ok := refs[id]; ok {
 				out = append(out, id)
-				refs[id] = VulnRef{ID: id, Summary: rowSummary(v), Severity: v.Severity.String()}
 			}
 		}
 		slices.Sort(out)
