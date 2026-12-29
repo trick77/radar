@@ -84,7 +84,8 @@ func (c *Client) authorize(ctx context.Context, r repo, challenge string) (strin
 		// The challenge comes from the registry itself: only a login configured for exactly that host and port.
 		l, viaAlias, ok := c.loginFor(r.host)
 		if !ok || viaAlias {
-			return "", fmt.Errorf("registry %s: %s: basic login required, none configured", r.host, r.path)
+			return "", &loginRequiredError{msg: fmt.Sprintf("registry %s: %s: basic login required, none configured",
+				r.host, r.path)}
 		}
 		if c.scheme != "https" {
 			return "", fmt.Errorf("registry %s: %s: basic login refused over plain http", r.host, r.path)
@@ -139,7 +140,19 @@ func (c *Client) fetchToken(ctx context.Context, r repo, params map[string]strin
 	return tok, err
 }
 
-// loginRejectedError is a token endpoint answering 401 or 403.
+// ErrLoginRequired is in the chain of an error saying that a repository is not served anonymously and no configured
+// login opens it: the token endpoint refused the anonymous request, or the registry wants a Basic login and none is
+// configured. The registry itself answers, so other repositories on it may be fine.
+var ErrLoginRequired = errors.New("registry login required")
+
+// loginRequiredError is an ErrLoginRequired with the text of what was refused.
+type loginRequiredError struct{ msg string }
+
+func (e *loginRequiredError) Error() string { return e.msg }
+
+func (e *loginRequiredError) Unwrap() error { return ErrLoginRequired }
+
+// loginRejectedError is a token endpoint answering 401 or 403 to a login.
 type loginRejectedError struct{ msg string }
 
 func (e *loginRejectedError) Error() string { return e.msg }
@@ -159,7 +172,7 @@ func (c *Client) warnRejected(host string) {
 }
 
 // requestToken asks the token endpoint once, with auth as Authorization unless "". A 401 or 403 is a
-// *loginRejectedError.
+// *loginRejectedError, to an anonymous request a *loginRequiredError.
 func (c *Client) requestToken(ctx context.Context, r repo, realm *url.URL, realmHost, auth string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, realm.String(), nil)
 	if err != nil {
@@ -179,6 +192,9 @@ func (c *Client) requestToken(ctx context.Context, r repo, realm *url.URL, realm
 	if resp.StatusCode != http.StatusOK {
 		msg := fmt.Sprintf("registry %s: %s: token endpoint %s: status %d", r.host, r.path, realmHost, resp.StatusCode)
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			if auth == "" {
+				return "", &loginRequiredError{msg: msg}
+			}
 			return "", &loginRejectedError{msg: msg}
 		}
 		return "", errors.New(msg)

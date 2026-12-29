@@ -773,6 +773,52 @@ func TestParseCredsNeverEchoesRightOfEquals(t *testing.T) {
 	}
 }
 
+// A repository nobody may read without a login is ErrLoginRequired on its way out of Inspect, and only that: a broken
+// token endpoint or a registry refusing the token it asked for is not.
+func TestLoginRequired(t *testing.T) {
+	creds := Creds{"ghcr.io": {User: "bot", Token: secretToken}}
+	digest := "sha256:" + strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		name    string
+		status  int // the token endpoint's answer, 0 a token the registry does not accept
+		creds   Creds
+		want    bool
+		wantErr string
+		asked   int // token requests
+	}{
+		{"anonymous 401", 401, nil, true, "registry ghcr.io: team/app: token endpoint ghcr.io: status 401", 1},
+		{"anonymous 403", 403, nil, true, "registry ghcr.io: team/app: token endpoint ghcr.io: status 403", 1},
+		{"login rejected, then anonymous", 401, creds, true,
+			"registry ghcr.io: team/app: token endpoint ghcr.io: status 401", 2},
+		{"token endpoint down", 500, nil, false, "registry ghcr.io: team/app: token endpoint ghcr.io: status 500", 1},
+		{"manifest 401", 0, nil, false, "registry ghcr.io: team/app: status 401", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tok := &fakeToken{state: &tokenState{tok: secretBearer}, status: tc.status}
+			n, _, realm := tokenSetup(t, "ghcr.io", "ghcr.io", tok)
+			n.route("ghcr.io", "80", serve(t, &fakeRegistry{realm: realm, token: &tokenState{tok: "other"}}))
+			c := n.client(t, tc.creds)
+			c.SetLogger(slog.New(slog.DiscardHandler))
+			_, err := c.Inspect(t.Context(), "ghcr.io/team/app", digest, "")
+			if err == nil || err.Error() != tc.wantErr || errors.Is(err, ErrLoginRequired) != tc.want {
+				t.Errorf("err = %v, login required %v; want %q, %v", err, errors.Is(err, ErrLoginRequired), tc.wantErr, tc.want)
+			}
+			if tok.hits() != tc.asked {
+				t.Errorf("token endpoint asked %d times, want %d", tok.hits(), tc.asked)
+			}
+		})
+	}
+	t.Run("basic, none configured", func(t *testing.T) {
+		n := newFakeNet()
+		n.route("harbor.corp", "80", serve(t, &fakeRegistry{basic: true}))
+		_, err := n.client(t, nil).Inspect(t.Context(), "harbor.corp/team/app", digest, "")
+		if !errors.Is(err, ErrLoginRequired) ||
+			err.Error() != "registry harbor.corp: team/app: basic login required, none configured" {
+			t.Errorf("err = %v, want login required", err)
+		}
+	})
+}
+
 func TestRejectedLoginFallsBackToAnonymous(t *testing.T) {
 	login := Login{User: "bot", Token: secretToken}
 	tok := &fakeToken{state: &tokenState{tok: secretBearer}, rejectLogin: http.StatusUnauthorized}

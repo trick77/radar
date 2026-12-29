@@ -115,6 +115,12 @@ type Poller struct {
 	kickFull bool
 	// announced is the last read of the archive of announced networks (network.go).
 	announced announced
+	// loginWarned, under loginMu, holds the own-image repositories whose missing registry login was logged
+	// (ownimage.go): the scan is retried every slow pass, the warning is not repeated. A repository goes once an
+	// inspect of it succeeds; one no host reports any more stays, so the set is bounded by the own images seen. In
+	// memory, a restart warns once more.
+	loginMu     sync.Mutex
+	loginWarned map[string]bool
 }
 
 // New returns a Poller with o's zero fields defaulted.
@@ -141,7 +147,8 @@ func New(o Options) *Poller {
 		o.Resolver = net.DefaultResolver
 	}
 	return &Poller{o: o, fastOK: map[string]bool{}, slowOK: map[string]bool{}, ingestAt: map[string]int64{},
-		imageOK: map[string]bool{}, textNext: map[string]time.Time{}, kick: make(chan struct{}, 1)}
+		imageOK: map[string]bool{}, textNext: map[string]time.Time{}, kick: make(chan struct{}, 1),
+		loginWarned: map[string]bool{}}
 }
 
 // Kick asks for an early pass because a running version changed outside a pass: a fast pass, or all three when
