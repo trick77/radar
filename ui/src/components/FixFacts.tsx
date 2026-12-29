@@ -1,11 +1,7 @@
 // Where a finding stands, in three labelled facts: what runs, that it is
-// affected, and the release that fixes it. Only a stable fix ahead is drawn as
-// a ray as well, each part of it carrying its own words; its marks sit at
-// fixed places, only their order means something.
+// affected, and the release that fixes it.
 import type { FindingRow, NofixReason } from "../api/types";
 import { isWaiting, nofixReason, noFixWords, upgradeFor } from "./Upgrade";
-
-const fixAt = 62;
 
 // alsoHit is what else is affected beside the running version, as far as the
 // fix tells.
@@ -30,7 +26,7 @@ export function FixFacts({
 }) {
   const reason = nofixReason(f);
   // A fix that is no upgrade target (a prerelease, an older line, no image)
-  // is said in words, never drawn ahead of the version.
+  // is said in words, never named as the version to go to.
   const stable = f.fixedIn !== "" && !isWaiting(f) && reason !== "older-line";
   const words = noFixWords(reason, f.fixedIn, f.nofixRelease);
   const up = upgradeFor(f.fixedIn, f.cleanIn, f.fixKnown, f.fixRelease);
@@ -88,24 +84,6 @@ export function FixFacts({
           <dd className="l2">{stable ? fixNote : waitNote}</dd>
         </div>
       </dl>
-      {stable && (
-        <div
-          className="ray"
-          aria-hidden="true"
-          style={{ gridTemplateColumns: `${fixAt}% minmax(0, 1fr)` }}
-        >
-          <span className="ray-hit">affected versions</span>
-          <span className="ray-ok">fixed versions</span>
-          <span className="ray-mark ray-you">
-            you run this
-            <span className="ver">{f.version}</span>
-          </span>
-          <span className="ray-mark">
-            {fixNote}
-            <span className="ver">{up.target}</span>
-          </span>
-        </div>
-      )}
     </div>
   );
 }

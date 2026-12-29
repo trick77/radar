@@ -188,6 +188,16 @@ test("byPackage merges and runningFor ties versions to packages", () => {
   expect(
     runningFor(pkgs, [finding({ component: "java", version: "10.5" })]),
   ).toEqual([[], ["10.5"]]);
+  // The package a finding names ties it, whatever the component is called.
+  expect(
+    runningFor(pkgs, [
+      finding({
+        component: "npm:netty",
+        package: "io.netty:netty-common",
+        version: "4.1",
+      }),
+    ]),
+  ).toEqual([[], ["4.1"]]);
 });
 
 test("renders the vulnerability page", async () => {
@@ -218,9 +228,8 @@ test("renders the vulnerability page", async () => {
       "Affectedyour versionand every release between it and the fix" +
       "Fixed in25.0.5.1first fixed",
   );
-  expect(slate.querySelector(".ray")).toHaveTextContent(
-    "affected versionsfixed versionsyou run this25.0.4first fixed25.0.5.1",
-  );
+  // The facts say it; nothing is drawn.
+  expect(slate.querySelector("dl")?.nextElementSibling).toBeNull();
   // One plain finding is said in full above: no table repeats it.
   expect(screen.queryByRole("heading", { name: "What you run" })).toBeNull();
   expect(
@@ -244,7 +253,21 @@ test("renders the vulnerability page", async () => {
     /^Java4Shell: remote code execution in Base64 decoding\s+Line one\./,
   );
 
-  expect(screen.getByText("your 25.0.4 is affected")).toBeInTheDocument();
+  // Affected versions: the source's range, with the version in use placed.
+  const affected = screen.getByRole("table");
+  expect(affected.closest(".range-rec")).toHaveTextContent(
+    /^openjdkCVE-2026-114938/,
+  );
+  expect(
+    within(within(affected).getAllByRole("row")[1])
+      .getAllByRole("cell")
+      .map((c) => c.textContent),
+  ).toEqual([
+    "temurin-25 JDK",
+    "from 25 through 25.0.5",
+    "after 25.0.5",
+    "25.0.4 affected",
+  ]);
 
   // Sources: external links only for web addresses.
   const ext = screen.getByRole("link", { name: "CVE-2026-114938" });
@@ -318,7 +341,7 @@ test("several findings: facts for each, and a table", async () => {
   );
   expect(slate).not.toHaveTextContent("Old");
   // What is open stands in the table, what is resolved folded under it.
-  const table = screen.getByRole("table");
+  const [table] = screen.getAllByRole("table");
   expect(within(table).getAllByRole("row")).toHaveLength(4);
   expect(within(table).getByText("Action")).toBeInTheDocument();
   expect(within(table).queryByText("Old")).toBeNull();
@@ -436,7 +459,6 @@ test.each<[string, Partial<FindingRow>, string]>([
     await screen.findByRole("heading", { name: `No fix yet: ${sub}` }),
   ).toBeInTheDocument();
   expect(screen.queryByText(/upgrade/i)).toBeNull();
-  expect(document.querySelector(".ray")).toBeNull();
   expect(document.querySelector(".fixfacts dl")).toHaveTextContent(
     `Fixed inno image yet${sub}`,
   );

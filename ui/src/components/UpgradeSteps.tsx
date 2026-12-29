@@ -12,7 +12,7 @@ import type {
 import { actions, findingAction } from "./LevelBadge";
 import { ReplaceRunning } from "./SetRunning";
 import { supportLine } from "./Support";
-import { compareVersions } from "./VersionBar";
+import { compareVersions } from "./versions";
 
 // A block is a finding that stays open, or one the step may or may not close:
 // a library's, or one the version's advisory data does not settle.

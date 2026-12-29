@@ -23,7 +23,7 @@ import { ReplaceRunning } from "../components/SetRunning";
 import { Count, supportWarning, SupportText } from "../components/Support";
 import { knownCount } from "../components/Upgrade";
 import { UpgradeSteps } from "../components/UpgradeSteps";
-import { compareVersions } from "../components/VersionBar";
+import { compareVersions } from "../components/versions";
 import { hostsOn, VersionsTable } from "../components/VersionsTable";
 import { useApi } from "../data";
 import { Link, usePageTitle } from "../router";
