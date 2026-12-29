@@ -28,6 +28,17 @@ const (
 	maxDomainLabel = 63
 )
 
+// The standings of a watched entry.
+const (
+	standingListed    = "listed"
+	standingMuted     = "muted"
+	standingUnchecked = "unchecked"
+	standingClean     = "clean"
+)
+
+// standings is the order the overview shows them in.
+var standings = []string{standingListed, standingMuted, standingUnchecked, standingClean}
+
 // nonPublic are the ranges nobody lists an own public address in. The poller leaves the same ones out of a domain's
 // addresses.
 var nonPublic = []netip.Prefix{
@@ -629,19 +640,55 @@ func (a *api) networkCounts(ctx context.Context) (NetworkCounts, error) {
 	if err != nil {
 		return NetworkCounts{}, err
 	}
-	out := NetworkCounts{Entries: len(n.entries), Listings: []ListingRow{}}
+	out := NetworkCounts{Entries: len(n.entries), Listings: []ListingRow{}, Watched: []WatchedRow{}}
 	out.Listings = append(out.Listings, n.open...)
 	var oldest *time.Time
 	for _, e := range n.entries {
 		if c := e.LastChecked; c != nil && (oldest == nil || c.Before(*oldest)) {
 			oldest = c
 		}
-		listed := slices.ContainsFunc(n.open, func(l ListingRow) bool { return slices.Contains(l.EntryIDs, e.ID) })
-		// A domain that leads nowhere has nothing that could be clean.
-		if !listed && (e.LastChecked == nil || e.Error != "" && len(e.Addresses) == 0) {
+		row := WatchedRow{ID: e.ID, Value: e.Value}
+		row.Standing, row.Feeds = standing(e, n.open)
+		if row.Standing == standingUnchecked {
 			out.Unchecked++
 		}
+		out.Watched = append(out.Watched, row)
 	}
+	slices.SortFunc(out.Watched, func(a, b WatchedRow) int {
+		return cmp.Or(cmp.Compare(slices.Index(standings, a.Standing), slices.Index(standings, b.Standing)),
+			v4First(a.Value, b.Value))
+	})
 	out.LastChecked = tsPtr(oldest)
 	return out, nil
+}
+
+// standing is how e stands given the open listings, and how many feeds still list it when it is listed.
+func standing(e store.NetEntry, open []ListingRow) (string, int) {
+	listed, muted := false, false
+	feeds := map[string]bool{}
+	for _, l := range open {
+		if !slices.Contains(l.EntryIDs, e.ID) {
+			continue
+		}
+		if l.Muted {
+			muted = true
+			continue
+		}
+		listed = true
+		for _, f := range l.Feeds {
+			if f.GoneAt == nil {
+				feeds[f.Feed] = true
+			}
+		}
+	}
+	switch {
+	case listed:
+		return standingListed, len(feeds)
+	case muted:
+		return standingMuted, 0
+	// A domain that leads nowhere has nothing that could be clean.
+	case e.LastChecked == nil || e.Error != "" && len(e.Addresses) == 0:
+		return standingUnchecked, 0
+	}
+	return standingClean, 0
 }

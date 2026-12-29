@@ -311,6 +311,18 @@ type NetworkCounts struct {
 	LastChecked *string `json:"lastChecked"`
 	// Listings are the open ones, muted ones included, newest first.
 	Listings []ListingRow `json:"listings"`
+	// Watched are the entries, listed first, then muted, unchecked, clean, each IPv4 first, then IPv6, then domains.
+	Watched []WatchedRow `json:"watched"`
+}
+
+// WatchedRow is how one watched entry stands.
+type WatchedRow struct {
+	ID    int64  `json:"id"`
+	Value string `json:"value"`
+	// Standing is listed, muted (only muted listings), unchecked or clean.
+	Standing string `json:"standing"`
+	// Feeds is how many distinct feeds still list it, 0 unless listed.
+	Feeds int `json:"feeds"`
 }
 
 // FindingList is the findings route's answer.
