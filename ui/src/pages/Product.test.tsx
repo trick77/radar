@@ -296,6 +296,16 @@ test("an unknown product shows Not found", async () => {
   );
 });
 
+test("the title stands in the same row before and after the load", async () => {
+  getProductMock.mockResolvedValue(detail());
+  render(<ProductPage id="spring-boot" />);
+  const row = (name: string) =>
+    screen.getByRole("heading", { level: 1, name }).closest(".phead")!;
+  expect(row("spring-boot").querySelector(".ico-lg")).not.toBeNull();
+  await screen.findByRole("heading", { level: 1, name: "Spring Boot" });
+  expect(row("Spring Boot").querySelector(".ico-lg")).not.toBeNull();
+});
+
 test("a failed load offers a retry", async () => {
   getProductMock.mockRejectedValue(new Error("offline"));
   render(<ProductPage id="php" />);

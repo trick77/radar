@@ -462,7 +462,12 @@ export function ProductPage({ id }: { id: string }) {
         <Body d={data} reload={reload} />
       ) : (
         <>
-          <h1 className="title">{id}</h1>
+          {/* The header's row with an empty icon: the title stays where it is
+              when the name comes. */}
+          <div className="phead">
+            <span className="ico ico-lg" aria-hidden="true" />
+            <h1 className="title">{id}</h1>
+          </div>
           {!error &&
             [1, 2].map((i) => (
               <span key={i} className="skeleton skeleton-block" />
