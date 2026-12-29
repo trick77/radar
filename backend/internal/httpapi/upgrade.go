@@ -126,14 +126,9 @@ func (r *reader) upgrade(p store.Product, pf *productFacts, running string, open
 
 // productTarget is the product release that closes f, a finding of the product itself; "" when none is known.
 func productTarget(pf *productFacts, f store.Finding) string {
-	v := pf.fix.Release(f)
+	v := pf.fix.Target(f, pf.scheme)
 	if v == "" {
-		// Without a stored release list only the advisory names a version, and it may be a pre-release or on an
-		// older line.
-		if vercmp.Prerelease(pf.scheme, f.FixedIn) || pf.fix.FixedBelow(f) {
-			return ""
-		}
-		v = f.FixedIn
+		return ""
 	}
 	if f.FixKnown != nil && *f.FixKnown > 0 && f.CleanIn != "" {
 		v = f.CleanIn

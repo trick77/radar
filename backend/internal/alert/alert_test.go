@@ -105,7 +105,15 @@ func (e *env) finding(productID, vulnID, lvl string, baseline bool, triggers ...
 	return *f
 }
 
+// rows is what a finding was told: its alert rows without the marker that it was told with a fix.
 func (e *env) rows(findingID int64) []store.Alert {
+	e.t.Helper()
+	return slices.DeleteFunc(e.allRows(findingID), func(r store.Alert) bool {
+		return r.Dedup == findingDedup(findingID, triggerPatchable)
+	})
+}
+
+func (e *env) allRows(findingID int64) []store.Alert {
 	e.t.Helper()
 	rows, err := e.st.AlertsFor(e.t.Context(), findingID)
 	if err != nil {

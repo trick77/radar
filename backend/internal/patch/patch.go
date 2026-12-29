@@ -194,6 +194,30 @@ func (p Product) Patchable(f store.Finding) bool {
 	return p.Release(f) != ""
 }
 
+// Target is the version of f's component to install for f: Release, else, when no release list decides, the fixed
+// version the advisory names; that one may be a pre-release or on an older line and is no target then, nor when it
+// does not parse. sc is the scheme of the component's versions, the product's own for the self component. "" when there
+// is none.
+func (p Product) Target(f store.Finding, sc vercmp.Scheme) string {
+	if !p.Patchable(f) {
+		return ""
+	}
+	if v := p.Release(f); v != "" {
+		return v
+	}
+	if !vercmp.Valid(sc, f.FixedIn) || vercmp.Prerelease(sc, f.FixedIn) {
+		return ""
+	}
+	if f.Component == p.Self {
+		if p.FixedBelow(f) {
+			return ""
+		}
+	} else if c, err := vercmp.Compare(sc, f.FixedIn, f.Version); err == nil && c <= 0 {
+		return ""
+	}
+	return f.FixedIn
+}
+
 // Shield reports whether f's product is to be taken offline or shielded: f is now, there is evidence of exploitation
 // and nothing to install.
 func (p Product) Shield(f store.Finding) bool {

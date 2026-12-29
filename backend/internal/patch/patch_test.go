@@ -66,6 +66,38 @@ func TestPatchable(t *testing.T) {
 	}
 }
 
+func TestTarget(t *testing.T) {
+	stored := New(vercmp.Dotted, "php", []store.Release{rel("8.4.0", false, false)})
+	none := New(vercmp.Dotted, "php", nil)
+	f := func(component, running, version, fixed string) store.Finding {
+		return store.Finding{Component: component, Running: running, Version: version, FixedIn: fixed}
+	}
+	for _, tt := range []struct {
+		name string
+		p    Product
+		sc   vercmp.Scheme
+		f    store.Finding
+		want string
+	}{
+		{"stored release", stored, vercmp.Dotted, f("php", "8.3.1", "8.3.1", "8.4.0RC1"), "8.4.0"},
+		{"release list without the fix", stored, vercmp.Dotted, f("php", "8.3.1", "8.3.1", "8.4.1"), ""},
+		{"no releases", none, vercmp.Dotted, f("php", "8.3.1", "8.3.1", "8.4.0"), "8.4.0"},
+		{"no releases, pre-release", none, vercmp.Dotted, f("php", "8.3.1", "8.3.1", "8.4.0RC1"), ""},
+		{"no releases, older line", none, vercmp.Dotted, f("php", "8.3.1", "8.3.1", "8.2.9"), ""},
+		{"no fixed version", none, vercmp.Dotted, f("php", "8.3.1", "8.3.1", ""), ""},
+		// A library goes by its own version, not by the product's.
+		{"library", stored, vercmp.Maven, f("tomcat", "80.0", "10.1.1", "10.1.2"), "10.1.2"},
+		{"library pre-release", stored, vercmp.Maven, f("tomcat", "3.0", "10.1.1", "11.0.0-M1"), ""},
+		{"library older line", stored, vercmp.Maven, f("tomcat", "3.0", "10.1.1", "9.0.9"), ""},
+		{"library of an unknown scheme", stored, "", f("tomcat", "3.0", "10.1.1", "10.1.2"), ""},
+		{"bundled", Product{Scheme: vercmp.Semver, Bundled: true}, "", f("x", "1.0", "1:2-3", "1:2-4"), "1:2-4"},
+	} {
+		if got := tt.p.Target(tt.f, tt.sc); got != tt.want {
+			t.Errorf("%s: Target = %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
 func TestShield(t *testing.T) {
 	p := New(vercmp.Dotted, "bazarr", nil)
 	for _, tt := range []struct {
