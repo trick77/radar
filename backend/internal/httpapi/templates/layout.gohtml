@@ -4,8 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Radar&ensp;·&ensp;{{.Title}}</title>
-<!-- No icon on purpose: an empty data URL keeps the browser from asking for /favicon.ico, which the UI mount gates. -->
-<link rel="icon" href="data:,">
+<!-- The UI's icons, served outside the sign-in gate (web.PublicAssetPaths). -->
+<link rel="icon" href="/icon-192.png" sizes="192x192" type="image/png">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>
 /* The palette is the UI's (ui/src/index.css @theme), copied rather than imported: this page is served by the Go
    binary and must render before a byte of the bundle exists. Copied means it can drift: change a token there, change

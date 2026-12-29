@@ -38,3 +38,17 @@ func Handler(d fs.FS) http.Handler {
 
 // SPAHandler serves the embedded UI (Handler on Dist).
 func SPAHandler() http.Handler { return Handler(Dist()) }
+
+// PublicAssetPaths are the files of the build a browser needs without a session, relative to dist. A fixed list: a new
+// file in ui/public stays behind the sign-in until it is named here.
+var PublicAssetPaths = []string{
+	"icon.svg",
+	"icon-192.png",
+	"icon-512.png",
+	"icon-maskable-512.png",
+	"apple-touch-icon.png",
+	"site.webmanifest",
+}
+
+// PublicAssets serves exactly PublicAssetPaths from d and answers 404 on anything else.
+func PublicAssets(d fs.FS) http.Handler { return spa.Files(d, PublicAssetPaths...) }
