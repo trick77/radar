@@ -161,6 +161,46 @@ func TestNoFix_shield(t *testing.T) {
 	}
 }
 
+// TestNoFix_shieldWithoutFixedVersion: a now finding nobody knows a fixed version for is one to shield from, also
+// where patchability cannot be told; it is not due beside that, so what can be installed shows.
+func TestNoFix_shieldWithoutFixedVersion(t *testing.T) {
+	fx := newFixture(t)
+	save := func(f store.Finding) {
+		t.Helper()
+		_, _, err := fx.st.SaveFinding(ctx, &f)
+		must(t, err)
+	}
+	check := func(id, shield, due string) {
+		t.Helper()
+		row := fx.overviewRow(t, id)
+		if row.Shield == nil || row.Shield.VulnID != shield {
+			t.Errorf("%s shield = %+v, want %s", id, row.Shield, shield)
+		}
+		if got := row.Due; due == "" && got != nil || due != "" && (got == nil || got.VulnID != due) {
+			t.Errorf("%s due = %+v, want %q", id, got, due)
+		}
+	}
+
+	// No release of litellm is stored.
+	f1 := fx.f1
+	f1.FixedIn = ""
+	save(f1)
+	check("litellm", fx.f1.VulnID, fx.f2.VulnID)
+
+	// spring-framework is a library of boot, whose releases are stored.
+	f3 := fx.f3
+	f3.Level, f3.FixedIn, f3.CleanIn, f3.FixKnown = store.LevelNow, "", "", nil
+	save(f3)
+	check("boot", fx.f3.VulnID, "")
+	other := fx.f3
+	other.ID, other.VulnID = 0, fx.f1.VulnID
+	save(other)
+	check("boot", fx.f3.VulnID, fx.f1.VulnID)
+	if row := fx.overviewRow(t, "boot"); row.Due.Level != store.LevelSoon || row.Running[0].Upgrade == nil {
+		t.Errorf("due = %+v, upgrade = %+v, want the soon upgrade", row.Due, row.Running[0].Upgrade)
+	}
+}
+
 // TestNoFix_noImage: f1 whose fix release has no image yet is nofix for reason noimage and names that release; once
 // the image is out it is now again.
 func TestNoFix_noImage(t *testing.T) {

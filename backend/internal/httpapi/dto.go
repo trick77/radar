@@ -177,10 +177,10 @@ type ProductRow struct {
 	// Level is the highest action of the open findings (now, soon, nofix, watch), clear when none is open.
 	Level  string         `json:"level"`
 	Newest *NewestFinding `json:"newest"`
-	// Due is Newest without the muted findings; nil when nothing unmuted is open.
+	// Due is Newest without the muted findings and those Shield is for; nil when no other is open.
 	Due *NewestFinding `json:"due"`
-	// Shield is the newest unmuted finding of level now without a stable fix: with nothing to install the product
-	// has to go offline or be shielded. Due can hide it behind an upgrade. Nil when there is none.
+	// Shield is the newest unmuted finding of level now without a stable fix or any known fixed version: with nothing
+	// to install the product has to go offline or be shielded. Nil when there is none.
 	Shield    *NewestFinding `json:"shield"`
 	Baselined bool           `json:"baselined"`
 	// LatestCheck is the check of Latest; nil when it was not checked.
@@ -1238,16 +1238,23 @@ func (r *reader) productRow(p store.Product, open []store.Finding) (ProductRow, 
 	if row.Newest != nil {
 		row.Level = row.Newest.Level
 	}
-	unmuted := slices.DeleteFunc(slices.Clone(open), func(f store.Finding) bool {
-		_, muted := r.mutes[f.ID]
-		return muted
-	})
-	if row.Due, err = r.newest(unmuted); err != nil {
+	var due, shield []store.Finding
+	for _, f := range open {
+		if _, muted := r.mutes[f.ID]; muted {
+			continue
+		}
+		// Patchable gives a library's finding the benefit of the doubt, and one of a product without stored releases:
+		// without a fixed version there is still nothing to install.
+		if f.Level == store.LevelNow && (f.FixedIn == "" || !pf.fix.Patchable(f)) {
+			shield = append(shield, f)
+		} else {
+			due = append(due, f)
+		}
+	}
+	if row.Due, err = r.newest(due); err != nil {
 		return ProductRow{}, err
 	}
-	row.Shield, err = r.newest(slices.DeleteFunc(unmuted, func(f store.Finding) bool {
-		return f.Level != store.LevelNow || pf.fix.Patchable(f)
-	}))
+	row.Shield, err = r.newest(shield)
 	return row, err
 }
 
