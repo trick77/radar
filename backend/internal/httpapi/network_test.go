@@ -515,6 +515,36 @@ func TestNetworkOverview_watched(t *testing.T) {
 	wantEqual(t, "unchecked", ov.Network.Unchecked, 2)
 }
 
+func TestNetworkOverview_ended(t *testing.T) {
+	fx := newFixture(t)
+	fx.addEntry(t, "203.0.113.0/24", "")
+	fx.listed(t, "203.0.113.1", now, ipfeed.CINS)
+	if rec := fx.do(http.MethodGet, "/api/v1/overview", nil); !strings.Contains(rec.Body.String(), `"ended":[]`) {
+		t.Errorf("only an open listing = %s, want an empty list", rec.Body.String())
+	}
+
+	ended := func(subject string, days int) {
+		t.Helper()
+		l := fx.listed(t, subject, now.AddDate(0, 0, -days-1), ipfeed.CINS)
+		must(t, fx.st.ResolveNetListing(ctx, l.ID, now.AddDate(0, 0, -days)))
+	}
+	// The one that ended last is neither the first nor the last stored; two ended at the same time.
+	ended("203.0.113.2", 10)
+	ended("203.0.113.3", 3)
+	ended("203.0.113.4", 10)
+	ended("203.0.113.5", 26*7)
+	ended("203.0.113.6", 27*7)
+
+	var ov Overview
+	fx.getJSON(t, "/api/v1/overview", &ov)
+	wantEqual(t, "ended", subjects(ov.Network.Ended),
+		[]string{"203.0.113.3", "203.0.113.4", "203.0.113.2", "203.0.113.5"})
+	wantEqual(t, "open", subjects(ov.Network.Listings), []string{"203.0.113.1"})
+	if at := ov.Network.Ended[0].ResolvedAt; at == nil || *at != ts(now.AddDate(0, 0, -3)) {
+		t.Errorf("resolvedAt = %v, want %s", at, ts(now.AddDate(0, 0, -3)))
+	}
+}
+
 func TestNetworkMute(t *testing.T) {
 	fx := newFixture(t)
 	fx.addEntry(t, "203.0.113.10", "Mail")

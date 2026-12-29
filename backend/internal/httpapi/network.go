@@ -640,8 +640,23 @@ func (a *api) networkCounts(ctx context.Context) (NetworkCounts, error) {
 	if err != nil {
 		return NetworkCounts{}, err
 	}
-	out := NetworkCounts{Entries: len(n.entries), Listings: []ListingRow{}, Watched: []WatchedRow{}}
+	out := NetworkCounts{Entries: len(n.entries), Listings: []ListingRow{}, Ended: []ListingRow{},
+		Watched: []WatchedRow{}}
 	out.Listings = append(out.Listings, n.open...)
+	ended, err := a.d.Store.NetListings(ctx, store.NetListingQuery{IncludeResolved: true})
+	if err != nil {
+		return NetworkCounts{}, err
+	}
+	now := a.now()
+	ended = slices.DeleteFunc(ended, func(l store.NetListing) bool {
+		return l.ResolvedAt == nil || now.Sub(*l.ResolvedAt) > exposureWindow
+	})
+	slices.SortFunc(ended, func(a, b store.NetListing) int {
+		return cmp.Or(b.ResolvedAt.Compare(*a.ResolvedAt), cmp.Compare(b.ID, a.ID))
+	})
+	for _, l := range ended {
+		out.Ended = append(out.Ended, n.listingRow(l))
+	}
 	var oldest *time.Time
 	for _, e := range n.entries {
 		if c := e.LastChecked; c != nil && (oldest == nil || c.Before(*oldest)) {

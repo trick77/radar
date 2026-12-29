@@ -38,6 +38,8 @@ type ExposureRow struct {
 	Action string  `json:"action"`
 	From   string  `json:"from"`
 	To     *string `json:"to"`
+	// Muted is set when the finding is muted.
+	Muted bool `json:"muted"`
 }
 
 // upgrade is the RunningUpgrade of version running from the product's open findings, nil when nothing can be
@@ -207,8 +209,9 @@ func (r *reader) exposure(all []store.Finding) (map[string][]ExposureRow, error)
 			return nil, err
 		}
 		from := start(f)
-		it := item{row: ExposureRow{VulnID: f.VulnID, Action: action, From: ts(from), To: tsPtr(f.ResolvedAt)},
-			from: from}
+		_, muted := r.mutes[f.ID]
+		it := item{row: ExposureRow{VulnID: f.VulnID, Action: action, From: ts(from), To: tsPtr(f.ResolvedAt),
+			Muted: muted}, from: from}
 		if f.ResolvedAt == nil {
 			it.rank = patch.ActionRank(action)
 		}
