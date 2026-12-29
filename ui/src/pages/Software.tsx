@@ -7,6 +7,7 @@ import type {
   Action,
   ActivityRow,
   ExposureRow,
+  NewestFinding,
   Overview as OverviewData,
   ProductRow,
   RunningRow,
@@ -118,6 +119,15 @@ const numbers = [
 ];
 const inWords = (n: number) => numbers[n] ?? String(n);
 
+// shieldTitle is what is left to do when no release fixes what is exploited.
+// In a package bundled in an own image that is a check: Radar does not know
+// whether the image uses it.
+export function shieldTitle(p: ProductRow, f: NewestFinding): string {
+  return f.component
+    ? `Check whether ${p.name} uses ${f.component}`
+    : `Take ${p.name} offline or shield it`;
+}
+
 // closesText is what an upgrade does for the open findings of its version.
 export function closesText(u: RunningUpgrade): string {
   if (u.closes === 0) return `Closes none of ${u.open} for certain`;
@@ -160,14 +170,23 @@ export function headline(
   const title = `${inWords(n)} ${n === 1 ? "upgrade" : "upgrades"} to do ${level}`;
   // What is exploited and has no fix goes before any upgrade.
   const exposed = o.products.filter((p) => p.shield && !findingsStale(p));
-  if (exposed.length > 0)
+  // Those hit themselves go first: of a bundled package Radar only asks for a
+  // check.
+  const hit = exposed.filter((p) => !p.shield?.component);
+  const first = hit.length > 0 ? hit : exposed;
+  if (first.length > 0) {
+    const n = inWords(first.length).toLowerCase();
+    const [p] = first;
     return {
       title:
-        exposed.length === 1
-          ? `Take ${exposed[0].name} offline or shield it`
-          : `Take ${inWords(exposed.length).toLowerCase()} products offline or shield them`,
+        first.length === 1 && p.shield
+          ? shieldTitle(p, p.shield)
+          : hit.length > 0
+            ? `Take ${n} products offline or shield them`
+            : `Check ${n} images for exploited packages`,
       sub: level ? `${title}. ${openText}` : openText,
     };
+  }
   if (level) {
     // What is most urgent goes first, also when nothing can be installed.
     const stuck = o.products.filter(

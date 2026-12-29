@@ -149,6 +149,9 @@ test.each<[string, Partial<Overview>, string]>([
 const exposed = (name = "Bazarr", over: Partial<ProductRow> = {}) =>
   bazarr({ id: name, name, shield: bazarr().newest, ...over });
 const openFor = "3 findings are open. It has been open for 43 days.";
+// inside is a product whose exploited finding is in one of its components.
+const inside = (name: string, component = "openssh") =>
+  exposed(name, { shield: { ...bazarr().newest!, component } });
 
 test.each<[string, ProductRow[], string, string]>([
   ["alone", [exposed()], "Take Bazarr offline or shield it", openFor],
@@ -169,6 +172,24 @@ test.each<[string, ProductRow[], string, string]>([
     [exposed(), product(), exposed("Radarr")],
     "Take two products offline or shield them",
     `One upgrade to do now. ${openFor}`,
+  ],
+  [
+    "in a component, whose use Radar does not know",
+    [inside("Rongo")],
+    "Check whether Rongo uses openssh",
+    openFor,
+  ],
+  [
+    "in components of several",
+    [inside("Rongo"), inside("Almanach", "git")],
+    "Check two images for exploited packages",
+    openFor,
+  ],
+  [
+    "one hit itself beside one hit in a component",
+    [inside("Rongo"), exposed()],
+    "Take Bazarr offline or shield it",
+    openFor,
   ],
   [
     "of a version just replaced",

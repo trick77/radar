@@ -312,6 +312,24 @@ test("what has no fix but an exploit is to be taken offline", () => {
   expect(rowsOf("Software")[0]).toHaveTextContent("1needs action nowBazarr");
 });
 
+test("what is exploited in a component asks whether the product uses it", () => {
+  const p = exposed();
+  show({
+    products: [
+      {
+        ...p,
+        shield: { ...p.shield!, nofixReason: "unknown", component: "openssh" },
+      },
+    ],
+  });
+  expectHead("1 thing needs action", "It cannot wait");
+  const [row] = rowsOf("Needs action");
+  expect(row).toHaveTextContent(
+    "No fixCheck whether Bazarr uses opensshRuns 1.6.2 on 1 host. No release fixes it yet",
+  );
+  expect(row).not.toHaveTextContent("offline");
+});
+
 test.each<[string, Partial<NewestFinding>, string]>([
   ["none is known", { nofixReason: "unknown" }, "No release fixes it yet"],
   [

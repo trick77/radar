@@ -48,6 +48,7 @@ import {
   findingsStale,
   names,
   scanIncomplete,
+  shieldTitle,
 } from "./Software";
 
 // The other pages and components import these from here.
@@ -193,7 +194,10 @@ function upgrades(p: ProductRow, level: Action): What[] {
 function inShort(i: Item): string {
   if ("listing" in i) return `${i.listing.subject}, check the host`;
   const { name } = i.product;
-  if ("shield" in i) return `${name}, take offline or shield`;
+  if ("shield" in i)
+    return i.shield.component
+      ? `${name}, check whether it uses ${i.shield.component}`
+      : `${name}, take offline or shield`;
   const [first] = dueUpgrades(i.product, i.due.level);
   if (!first) return `${name}, no upgrade known yet`;
   return first.libs
@@ -211,7 +215,7 @@ function oldestOf(items: Item[]): Oldest | undefined {
 function shielding(p: ProductRow, f: NewestFinding): What {
   const why = f.nofixReason && f.nofixReason !== "unknown";
   return {
-    main: `Take ${p.name} offline or shield it`,
+    main: shieldTitle(p, f),
     sub: (
       <>
         <Runs rows={p.running} />
