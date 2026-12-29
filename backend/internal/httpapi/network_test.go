@@ -560,18 +560,53 @@ func TestNetworkOverview_watched(t *testing.T) {
 
 	var ov Overview
 	fx.getJSON(t, "/api/v1/overview", &ov)
+	none := []WatchedAddress{}
 	wantEqual(t, "watched", ov.Network.Watched, []WatchedRow{
-		{ID: address.ID, Value: "203.0.113.12", Standing: "listed", Feeds: 1},
-		{ID: domain.ID, Value: "www.example.org", Standing: "listed", Feeds: 2},
-		{ID: muted.ID, Value: "198.51.100.7", Standing: "muted"},
-		{ID: unchecked.ID, Value: "203.0.113.20", Standing: "unchecked"},
-		{ID: nowhere.ID, Value: "gone.example.org", Standing: "unchecked"},
-		{ID: clean9.ID, Value: "203.0.113.9", Standing: "clean"},
-		{ID: clean10.ID, Value: "203.0.113.10", Standing: "clean"},
-		{ID: cleanV6.ID, Value: "2001:db8:41::/48", Standing: "clean"},
-		{ID: cleanDomain.ID, Value: "clean.example.org", Standing: "clean"},
+		{ID: address.ID, Value: "203.0.113.12", Standing: "listed", Feeds: 1, Addresses: none},
+		// Never checked, yet known to be listed.
+		{ID: domain.ID, Value: "www.example.org", Standing: "listed", Feeds: 2, Addresses: []WatchedAddress{
+			{Address: "198.51.100.7", Standing: "muted"},
+			{Address: "203.0.113.11", Standing: "listed", Feeds: 2},
+			{Address: "203.0.113.12", Standing: "listed", Feeds: 1},
+		}},
+		{ID: muted.ID, Value: "198.51.100.7", Standing: "muted", Addresses: none},
+		{ID: unchecked.ID, Value: "203.0.113.20", Standing: "unchecked", Addresses: none},
+		{ID: nowhere.ID, Value: "gone.example.org", Standing: "unchecked", Addresses: none},
+		{ID: clean9.ID, Value: "203.0.113.9", Standing: "clean", Addresses: none},
+		{ID: clean10.ID, Value: "203.0.113.10", Standing: "clean", Addresses: none},
+		{ID: cleanV6.ID, Value: "2001:db8:41::/48", Standing: "clean", Addresses: none},
+		{ID: cleanDomain.ID, Value: "clean.example.org", Standing: "clean", Addresses: none},
 	})
 	wantEqual(t, "unchecked", ov.Network.Unchecked, 2)
+}
+
+// The addresses of a watched domain: IPv4 above IPv6, each with its own standing.
+func TestNetworkOverview_addressesOfADomain(t *testing.T) {
+	fx := newFixture(t)
+	domain := fx.addEntry(t, "www.example.org", "")
+	addresses := func() []WatchedAddress {
+		t.Helper()
+		var ov Overview
+		fx.getJSON(t, "/api/v1/overview", &ov)
+		return ov.Network.Watched[0].Addresses
+	}
+	wantEqual(t, "not resolved yet", addresses(), []WatchedAddress{})
+
+	checked := now.Add(-time.Hour)
+	fx.leadsTo(t, domain, checked, "2001:db8::1", "203.0.113.10", "2001:db8::", "198.51.100.7")
+	wantEqual(t, "not checked yet", addresses()[0], WatchedAddress{Address: "198.51.100.7", Standing: "unchecked"})
+
+	must(t, fx.st.SetNetEntriesChecked(ctx, []int64{domain.ID}, checked))
+	fx.listed(t, "203.0.113.10", checked, ipfeed.CINS)
+	// This one turned up after the check.
+	fx.leadsTo(t, domain, now, "203.0.113.11")
+	wantEqual(t, "addresses", addresses(), []WatchedAddress{
+		{Address: "198.51.100.7", Standing: "clean"},
+		{Address: "203.0.113.10", Standing: "listed", Feeds: 1},
+		{Address: "203.0.113.11", Standing: "unchecked"},
+		{Address: "2001:db8::", Standing: "clean"},
+		{Address: "2001:db8::1", Standing: "clean"},
+	})
 }
 
 func TestNetworkOverview_ended(t *testing.T) {
