@@ -86,6 +86,8 @@ type Sources interface {
 	// (OSV narrowed or fixed it): its entries of those packages are replaced, a record OSV no longer has comes back
 	// withdrawn. Advisories got before a failure come with the error.
 	BundledAdvisories(ctx context.Context, qs []osv.Query, have map[string]KnownRecord) ([]source.Advisory, error)
+	// CVEText is the text of OSV's own record of one CVE; ok is false when OSV has none, or none with a text.
+	CVEText(ctx context.Context, cve string) (text CVEText, ok bool, err error)
 }
 
 // ErrNotOwnImage refuses an image repository the operator's own_images do not cover: its registry host comes from
@@ -595,6 +597,26 @@ func groupHits(qs []osv.Query, res [][]osv.Hit) (ids []string, hits map[string]*
 		}
 	}
 	return ids, hits
+}
+
+// CVEText implements Sources. A withdrawn record is none: its text says why the id was rejected.
+func (s *realSources) CVEText(ctx context.Context, cve string) (CVEText, bool, error) {
+	raw, err := s.osv.Vuln(ctx, cve)
+	var se *source.StatusError
+	if errors.As(err, &se) && se.Code == http.StatusNotFound {
+		return CVEText{}, false, nil
+	}
+	if err != nil {
+		return CVEText{}, false, s.scrub(err)
+	}
+	a, err := osv.Header(raw)
+	if err != nil {
+		return CVEText{}, false, err
+	}
+	if a.Withdrawn || !strings.EqualFold(a.ID, cve) || strings.TrimSpace(a.Summary+a.Details) == "" {
+		return CVEText{}, false, nil
+	}
+	return CVEText{Summary: a.Summary, Details: a.Details, URL: a.URL}, true, nil
 }
 
 // needDetails reports whether the record of id must be fetched: the store does not hold it, the batch names a later

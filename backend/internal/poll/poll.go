@@ -105,6 +105,9 @@ type Poller struct {
 	imageOK map[string]bool
 	// bundledOK is whether the latest bundled-advisory batch succeeded.
 	bundledOK bool
+	// textNext is when a CVE whose text lookup gave nothing is asked about again (text.go); in memory, a restart
+	// asks once more.
+	textNext map[string]time.Time
 	// kick wakes Run for a kicked pass; one slot, so kicks coalesce. kickFull, under kickMu, asks for all three
 	// passes and stays set until a kicked pass serves it.
 	kick     chan struct{}
@@ -138,7 +141,7 @@ func New(o Options) *Poller {
 		o.Resolver = net.DefaultResolver
 	}
 	return &Poller{o: o, fastOK: map[string]bool{}, slowOK: map[string]bool{}, ingestAt: map[string]int64{},
-		imageOK: map[string]bool{}, kick: make(chan struct{}, 1)}
+		imageOK: map[string]bool{}, textNext: map[string]time.Time{}, kick: make(chan struct{}, 1)}
 }
 
 // Kick asks for an early pass because a running version changed outside a pass: a fast pass, or all three when
@@ -334,7 +337,7 @@ func (ps *pass) finish(ctx context.Context) error {
 // PassFast scans the own images not read yet and fetches their bundled advisories, fetches the fast advisory
 // sources and the releases of every product (and the Boot BOMs), then judges and marks the running versions it
 // ingested as judged, except those whose Boot BOM fetch failed. No other pass marks: the per-version sources are
-// fetched only here. Last it resolves the network entries and checks them against the threat feeds already cached.
+// fetched only here. Then it looks up the text of CVEs nothing describes. Last it resolves the network entries and checks them against the threat feeds already cached.
 func (p *Poller) PassFast(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -392,6 +395,10 @@ func (p *Poller) PassFast(ctx context.Context) error {
 			return err
 		}
 		ps.changed = true
+	}
+	// After the judge, which opens the findings, and before the alerts, which carry the text.
+	if err := p.ingestTexts(ctx, ps); err != nil {
+		return err
 	}
 	if err := p.network(ctx, ps, fetchNone); err != nil {
 		return err
