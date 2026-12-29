@@ -616,6 +616,75 @@ test("many addresses are cut short, a listed one never behind a clean one", () =
   expect(screen.queryByText(/ more$/)).toBeNull();
 });
 
+const v4s = (n: number, standing?: WatchedRow["standing"]) =>
+  Array.from({ length: n }, (_, i) => leadsTo(`203.0.113.${i + 1}`, standing));
+const v6s = (n: number, standing?: WatchedRow["standing"]) =>
+  Array.from({ length: n }, (_, i) => leadsTo(`2001:db8::${i + 1}`, standing));
+
+test.each<[string, WatchedAddress[], string[]]>([
+  [
+    "many IPv4 and some IPv6",
+    [...v4s(6), ...v6s(2)],
+    ["203.0.113.1", "203.0.113.2", "203.0.113.3", "2001:db8::1", "and 4 more"],
+  ],
+  [
+    "a listed IPv6 behind a clean one",
+    [...v4s(6), leadsTo("2001:db8::1"), leadsTo("2001:db8::2", "listed")],
+    [
+      "203.0.113.1",
+      "203.0.113.2",
+      "203.0.113.3",
+      "2001:db8::2on 2 feeds",
+      "and 4 more",
+    ],
+  ],
+  [
+    "a clean IPv6 behind listed IPv4",
+    [...v4s(4, "listed"), ...v6s(2)],
+    [
+      "203.0.113.1on 2 feeds",
+      "203.0.113.2on 2 feeds",
+      "203.0.113.3on 2 feeds",
+      "203.0.113.4on 2 feeds",
+      "and 2 more",
+    ],
+  ],
+  [
+    "a listed IPv6 behind listed IPv4",
+    [...v4s(5, "listed"), ...v6s(1, "listed")],
+    [
+      "203.0.113.1on 2 feeds",
+      "203.0.113.2on 2 feeds",
+      "203.0.113.3on 2 feeds",
+      "2001:db8::1on 2 feeds",
+      "and 2 more",
+    ],
+  ],
+  [
+    "only IPv4",
+    v4s(6),
+    ["203.0.113.1", "203.0.113.2", "203.0.113.3", "203.0.113.4", "and 2 more"],
+  ],
+  [
+    "only IPv6",
+    v6s(6),
+    ["2001:db8::1", "2001:db8::2", "2001:db8::3", "2001:db8::4", "and 2 more"],
+  ],
+  [
+    "five, which need no cut",
+    [...v4s(4), ...v6s(1)],
+    ["203.0.113.1", "203.0.113.2", "203.0.113.3", "203.0.113.4", "2001:db8::1"],
+  ],
+])("the cut shows both families: %s", (_, addresses, want) => {
+  const listed = addresses.some((a) => a.standing === "listed");
+  const { container } = show({
+    network: network({
+      watched: [domain(addresses, listed ? "listed" : "clean")],
+    }),
+  });
+  expect(ips(container)).toEqual(want);
+});
+
 test("the placeholder has a line per address, at any width", () => {
   show({
     network: network({
