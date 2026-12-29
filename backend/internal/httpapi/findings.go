@@ -1,9 +1,7 @@
 package httpapi
 
 import (
-	"cmp"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/trick77/ship/kit/httpx"
@@ -19,7 +17,7 @@ const (
 )
 
 // findings answers GET /api/v1/findings?product=&level=&type=&q=&resolved=1: the open findings (resolved ones too with
-// resolved=1), by action rank (now, soon, nofix, watch), then newest first, and the listings, newest first. level
+// resolved=1), by urgency, then newest first, and the listings, newest first. level
 // filters by action; a listing is always now and belongs to no product. type narrows to one of the two.
 func (a *api) findings(w http.ResponseWriter, r *http.Request) {
 	qs := r.URL.Query()
@@ -70,11 +68,7 @@ func (a *api) findingList(r *http.Request, product, lvl, q string, resolved bool
 	if err != nil {
 		return nil, err
 	}
-	type kept struct {
-		f      store.Finding
-		action string
-	}
-	var keep []kept
+	var keep []store.Finding
 	for _, f := range fs {
 		action, err := rd.action(f)
 		if err != nil {
@@ -92,15 +86,10 @@ func (a *api) findingList(r *http.Request, product, lvl, q string, resolved bool
 				continue
 			}
 		}
-		keep = append(keep, kept{f, action})
+		keep = append(keep, f)
 	}
-	slices.SortStableFunc(keep, func(x, y kept) int {
-		return cmp.Or(cmp.Compare(patch.ActionRank(y.action), patch.ActionRank(x.action)),
-			y.f.FirstSeen.Compare(x.f.FirstSeen), cmp.Compare(y.f.ID, x.f.ID))
-	})
-	ordered := make([]store.Finding, 0, len(keep))
-	for _, k := range keep {
-		ordered = append(ordered, k.f)
+	if err := rd.sortByUrgency(keep); err != nil {
+		return nil, err
 	}
-	return rd.findingRows(ordered)
+	return rd.findingRows(keep)
 }

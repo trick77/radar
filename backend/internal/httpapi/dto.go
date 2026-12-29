@@ -179,7 +179,8 @@ type ProductRow struct {
 	Latest   string       `json:"latest"`
 	LatestAt *string      `json:"latestAt"`
 	Counts   Counts       `json:"counts"`
-	// Level is the highest action of the open findings (now, soon, nofix, watch), clear when none is open.
+	// Level is the action of the most urgent open finding (now, soon, nofix, watch), clear when none is open; nofix
+	// goes before soon when that finding is exploited.
 	Level  string         `json:"level"`
 	Newest *NewestFinding `json:"newest"`
 	// Due is Newest without the muted findings and those Shield is for; nil when no other is open.
@@ -764,8 +765,32 @@ func trend(snaps []store.Snapshot, now time.Time) []TrendPoint {
 	return out
 }
 
-// highest is the open finding of the highest action (now > soon > nofix > watch), the latest first seen among those,
-// and its action; nil when none is open.
+// urgency ranks f, whose action is action: now, then what is exploited without a fix, soon, any other nofix, watch.
+func urgency(action string, f store.Finding) int {
+	if action == patch.ActionNoFix && slices.ContainsFunc(f.Triggers, level.Exploited) {
+		return 2*patch.ActionRank(store.LevelSoon) + 1
+	}
+	return 2 * patch.ActionRank(action)
+}
+
+// sortByUrgency orders fs by urgency, the latest first seen first among equals.
+func (r *reader) sortByUrgency(fs []store.Finding) error {
+	rank := make(map[int64]int, len(fs))
+	for _, f := range fs {
+		action, err := r.action(f)
+		if err != nil {
+			return err
+		}
+		rank[f.ID] = urgency(action, f)
+	}
+	slices.SortStableFunc(fs, func(x, y store.Finding) int {
+		return cmp.Or(cmp.Compare(rank[y.ID], rank[x.ID]), y.FirstSeen.Compare(x.FirstSeen), cmp.Compare(y.ID, x.ID))
+	})
+	return nil
+}
+
+// highest is the most urgent open finding (urgency), the latest first seen among equals, and its action; nil when
+// none is open.
 func (r *reader) highest(fs []store.Finding) (*store.Finding, string, error) {
 	var (
 		best       *store.Finding
@@ -780,7 +805,7 @@ func (r *reader) highest(fs []store.Finding) (*store.Finding, string, error) {
 		if err != nil {
 			return nil, "", err
 		}
-		if best == nil || cmp.Or(cmp.Compare(patch.ActionRank(action), patch.ActionRank(bestAction)),
+		if best == nil || cmp.Or(cmp.Compare(urgency(action, *f), urgency(bestAction, *best)),
 			f.FirstSeen.Compare(best.FirstSeen)) > 0 {
 			best, bestAction = f, action
 		}
