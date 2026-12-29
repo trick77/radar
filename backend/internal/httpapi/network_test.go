@@ -250,7 +250,7 @@ func TestNetworkList(t *testing.T) {
 		LastSeen: ts(now), MuteToken: alert.ListingToken(secret, l.ID),
 		Network: &ListingNetwork{Prefix: "203.0.112.0/22", ASN: 64500, ASName: "EXAMPLE"}}
 	checked := ts(now)
-	wantEqual(t, "domain entry", got.Entries[1], EntryRow{ID: domain.ID, Kind: "domain", Value: "www.example.org",
+	wantEqual(t, "domain entry", got.Entries[2], EntryRow{ID: domain.ID, Kind: "domain", Value: "www.example.org",
 		Addresses: []EntryAddress{{Address: "203.0.113.10", Since: ts(now.Add(-time.Hour)), Drop: "SBL1",
 			Network: "203.0.112.0/22", Near: new(4), Hood: "203.0.113.0/24"}},
 		Earlier: []EarlierAddress{{Address: "198.51.100.1", From: ts(earlier), Until: ts(earlier)}},
@@ -262,14 +262,14 @@ func TestNetworkList(t *testing.T) {
 	wantEqual(t, "subnet listings", subjects(got.Entries[0].Listings), []string{"203.0.113.10", "203.0.113.128/25"})
 	wantEqual(t, "subnet past", got.Entries[0].Past, []PastListing{{From: ts(now.Add(-time.Hour))}, {From: ts(now)}})
 	wantEqual(t, "subnet address", got.Entries[0].Addresses[0].Hood, "203.0.113.0/24")
-	wantEqual(t, "other listings", got.Entries[2].Listings, []ListingRow{})
-	if got.Entries[2].ID != other.ID {
+	wantEqual(t, "other listings", got.Entries[1].Listings, []ListingRow{})
+	if got.Entries[1].ID != other.ID {
 		t.Errorf("order = %+v", got.Entries)
 	}
-	wantEqual(t, "other past", got.Entries[2].Past, []PastListing{{From: ts(day(10)), Until: new(ts(day(9)))}})
-	wantEqual(t, "other clean since", got.Entries[2].CleanSince, new(ts(day(9))))
+	wantEqual(t, "other past", got.Entries[1].Past, []PastListing{{From: ts(day(10)), Until: new(ts(day(9)))}})
+	wantEqual(t, "other clean since", got.Entries[1].CleanSince, new(ts(day(9))))
 	// No announced network is known around it, so it has a neighbourhood but no block.
-	wantEqual(t, "other address", got.Entries[2].Addresses, []EntryAddress{{Address: "2001:db8::1", Since: ts(day(200)),
+	wantEqual(t, "other address", got.Entries[1].Addresses, []EntryAddress{{Address: "2001:db8::1", Since: ts(day(200)),
 		Near: new(0), Hood: "2001:db8::/48"}})
 	// Both networks contain the two entries: they stand in the narrowest only, and so do their marks: the subnet,
 	// the domain's address in it, and the two listings.
@@ -320,15 +320,15 @@ func TestNetworkList_pastOfAnEarlierAddress(t *testing.T) {
 
 	var got NetworkList
 	fx.getJSON(t, "/api/v1/network", &got)
-	e := got.Entries[0]
+	e := got.Entries[1]
 	wantEqual(t, "listings", e.Listings, []ListingRow{})
 	wantEqual(t, "past", e.Past, []PastListing{{From: ts(day(30)), Until: new(ts(day(21)))}})
 	wantEqual(t, "clean since", e.CleanSince, new(ts(day(21))))
 	// The address itself is listed now, and was while the domain led to it.
-	wantEqual(t, "past of the address", got.Entries[1].Past, []PastListing{{From: ts(day(30)),
+	wantEqual(t, "past of the address", got.Entries[0].Past, []PastListing{{From: ts(day(30)),
 		Until: new(ts(day(20)))}, {From: ts(day(5))}})
-	if got.Entries[1].CleanSince != nil {
-		t.Errorf("address clean since %s, want nil: it is listed", *got.Entries[1].CleanSince)
+	if got.Entries[0].CleanSince != nil {
+		t.Errorf("address clean since %s, want nil: it is listed", *got.Entries[0].CleanSince)
 	}
 }
 
@@ -355,6 +355,65 @@ func TestNetworkList_v4First(t *testing.T) {
 	if v4First("203.0.113.1", "nonsense") >= 0 || v4First("nonsense", "2001:db8::1") <= 0 || v4First("b", "a") <= 0 {
 		t.Error("what does not parse comes last, by its text")
 	}
+}
+
+func TestNetworkList_entriesV4First(t *testing.T) {
+	fx := newFixture(t)
+	for _, v := range []string{"www.example.org", "2001:db8:41::/48", "203.0.113.10", "2001:db8::1", "a.example.org",
+		"203.0.113.9", "203.0.113.0/24", "198.51.100.7"} {
+		fx.addEntry(t, v, "")
+	}
+	var got NetworkList
+	fx.getJSON(t, "/api/v1/network", &got)
+	var values []string
+	for _, e := range got.Entries {
+		values = append(values, e.Value)
+	}
+	wantEqual(t, "entries", values, []string{"198.51.100.7", "203.0.113.0/24", "203.0.113.9", "203.0.113.10",
+		"2001:db8::1", "2001:db8:41::/48", "a.example.org", "www.example.org"})
+}
+
+// Lists by time keep the newest first; what one pass found together has IPv4 before IPv6, whichever it stored first.
+func TestNetworkListings_v4FirstAtOneTime(t *testing.T) {
+	fx := newFixture(t)
+	domain := fx.addEntry(t, "www.example.org", "")
+	all := []string{"198.51.100.7", "2001:db8::/64", "2001:db8::1", "203.0.113.10"}
+	fx.leadsTo(t, domain, now.AddDate(0, 0, -9), "2001:db8:9::9", "203.0.113.99")
+	fx.leadsTo(t, domain, now.AddDate(0, 0, -5), append(all, "2001:db8:5::5")...)
+	for _, subject := range all {
+		fx.listed(t, subject, now.AddDate(0, 0, -3), ipfeed.CINS)
+	}
+	fx.listed(t, "2001:db8:5::5", now.AddDate(0, 0, -2), ipfeed.CINS)
+
+	want := []string{"2001:db8:5::5", "198.51.100.7", "203.0.113.10", "2001:db8::/64", "2001:db8::1"}
+	var net NetworkList
+	fx.getJSON(t, "/api/v1/network", &net)
+	wantEqual(t, "of the entry", subjects(net.Entries[0].Listings), want)
+	var earlier []string
+	for _, a := range net.Entries[0].Earlier {
+		earlier = append(earlier, a.Address)
+	}
+	wantEqual(t, "earlier addresses", earlier, []string{"203.0.113.99", "2001:db8:9::9"})
+	var ov Overview
+	fx.getJSON(t, "/api/v1/overview", &ov)
+	wantEqual(t, "on the overview", subjects(ov.Network.Listings), want)
+	var fl FindingList
+	fx.getJSON(t, "/api/v1/findings", &fl)
+	wantEqual(t, "among the findings", subjects(fl.Listings), want)
+
+	open, err := fx.st.NetListings(ctx, store.NetListingQuery{})
+	must(t, err)
+	for _, l := range open {
+		at := now.AddDate(0, 0, -1)
+		if l.Subject == "2001:db8:5::5" {
+			at = now
+		}
+		must(t, fx.st.ResolveNetListing(ctx, l.ID, at))
+	}
+	fx.getJSON(t, "/api/v1/overview", &ov)
+	wantEqual(t, "ended", subjects(ov.Network.Ended), want)
+	fx.getJSON(t, "/api/v1/findings?resolved=1", &fl)
+	wantEqual(t, "resolved", subjects(fl.Listings), want)
 }
 
 // With nested announced networks each address counts for its narrowest one; a domain can still lead into several.
@@ -538,7 +597,7 @@ func TestNetworkOverview_ended(t *testing.T) {
 	var ov Overview
 	fx.getJSON(t, "/api/v1/overview", &ov)
 	wantEqual(t, "ended", subjects(ov.Network.Ended),
-		[]string{"203.0.113.3", "203.0.113.4", "203.0.113.2", "203.0.113.5"})
+		[]string{"203.0.113.3", "203.0.113.2", "203.0.113.4", "203.0.113.5"})
 	wantEqual(t, "open", subjects(ov.Network.Listings), []string{"203.0.113.1"})
 	if at := ov.Network.Ended[0].ResolvedAt; at == nil || *at != ts(now.AddDate(0, 0, -3)) {
 		t.Errorf("resolvedAt = %v, want %s", at, ts(now.AddDate(0, 0, -3)))
@@ -561,7 +620,7 @@ func TestNetworkOverview_endedWithoutEntry(t *testing.T) {
 		fx.getJSON(t, "/api/v1/overview", &ov)
 		return subjects(ov.Network.Ended)
 	}
-	wantEqual(t, "ended", ended(), []string{"198.51.100.8", "198.51.100.7"})
+	wantEqual(t, "ended", ended(), []string{"198.51.100.7", "198.51.100.8"})
 
 	// The domain moves away from one address, the entry of the other listing is deleted.
 	fx.leadsTo(t, domain, now, "198.51.100.8")

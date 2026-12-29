@@ -214,9 +214,8 @@ export function FindingsTable({
   // The findings come sorted by action, "now" first.
   const later = findings?.findIndex((f) => findingAction(f) !== "now") ?? -1;
   const split = later < 0 ? findings?.length : later;
-  const listed = [...(listings ?? [])].sort(
-    (a, b) => Date.parse(b.firstSeen) - Date.parse(a.firstSeen) || b.id - a.id,
-  );
+  // The hub sends the listings in their order.
+  const listed = listings ?? [];
   return (
     <div className="panel">
       <table className="t t-cards">

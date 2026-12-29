@@ -149,15 +149,15 @@ test("no fix yet filters by action and badges each row by action", async () => {
   expect(screen.queryByText("Patch now", { selector: ".do" })).toBeNull();
 });
 
-test("listings stand after the now findings, newest first", async () => {
+test("listings stand after the now findings, as the hub sorts them", async () => {
   getFindingsMock.mockResolvedValue({
     findings: [
       finding(),
       finding({ id: 9, summary: "Later one", level: "soon", action: "soon" }),
     ],
     listings: [
-      listing({ id: 1, subject: "203.0.113.128/25", firstSeen: hoursAgo(90) }),
-      listing({ id: 2 }),
+      listing({ id: 1 }),
+      listing({ id: 2, subject: "203.0.113.128/25" }),
     ],
   });
   render(<FindingsPage query={new URLSearchParams()} overview={ov()} />);

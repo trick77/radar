@@ -73,10 +73,8 @@ type entryRequest struct {
 	Label string `json:"label"`
 }
 
-// parseSubject reads an address or CIDR as a prefix without host bits, an address as one of its full length.
-// IPv4 in IPv6 becomes IPv4; a zone is refused.
-// v4First orders two addresses or networks for the page: IPv4 before IPv6 (the owner's rule; as text 2001:… sorts
-// before 203.…), then by address, the wider first. What does not parse comes last.
+// v4First orders two addresses, networks or domains for the page: IPv4 before IPv6 (the owner's rule; as text 2001:…
+// sorts before 203.…), then by address, the wider first. What does not parse, a domain, comes last, by name.
 func v4First(x, y string) int {
 	xp, xok := parseSubject(x)
 	yp, yok := parseSubject(y)
@@ -93,6 +91,16 @@ func btoi(b bool) int {
 	return 0
 }
 
+// sortListings puts the listings that opened last first, of those that opened together IPv4 before IPv6: one pass
+// opens all it finds at the same time.
+func sortListings(ls []store.NetListing) {
+	slices.SortStableFunc(ls, func(x, y store.NetListing) int {
+		return cmp.Or(y.FirstSeen.Compare(x.FirstSeen), v4First(x.Subject, y.Subject))
+	})
+}
+
+// parseSubject reads an address or CIDR as a prefix without host bits, an address as one of its full length.
+// IPv4 in IPv6 becomes IPv4; a zone is refused.
 func parseSubject(text string) (netip.Prefix, bool) {
 	if !strings.Contains(text, "/") {
 		ip, err := netip.ParseAddr(text)
@@ -289,6 +297,7 @@ func (a *api) netReader(ctx context.Context) (*netReader, error) {
 	if err != nil {
 		return nil, err
 	}
+	sortListings(open)
 	for _, l := range open {
 		n.open = append(n.open, n.listingRow(l))
 	}
@@ -419,7 +428,11 @@ func (n *netReader) entryRow(e store.NetEntry) EntryRow {
 	}
 	slices.SortStableFunc(row.Addresses, func(x, y EntryAddress) int { return v4First(x.Address, y.Address) })
 	n.past(e, &row)
-	for _, a := range e.Earlier {
+	earlier := slices.Clone(e.Earlier)
+	slices.SortStableFunc(earlier, func(x, y store.NetEntryAddress) int {
+		return cmp.Or(y.Until.Compare(*x.Until), v4First(x.Address, y.Address))
+	})
+	for _, a := range earlier {
 		row.Earlier = append(row.Earlier, EarlierAddress{Address: a.Address, From: ts(a.FirstSeen), Until: ts(*a.Until)})
 	}
 	for _, l := range n.open {
@@ -502,6 +515,7 @@ func (n *netReader) networkRow(nn announcedNet) NetworkRow {
 func (n *netReader) listings(ls []store.NetListing, q string) []ListingRow {
 	in := func(s string) bool { return strings.Contains(strings.ToLower(s), q) }
 	out := []ListingRow{}
+	sortListings(ls)
 	for _, l := range ls {
 		row := n.listingRow(l)
 		if in(row.Subject) || slices.ContainsFunc(row.Names, in) ||
@@ -529,6 +543,8 @@ func (a *api) network(w http.ResponseWriter, r *http.Request) {
 	for _, nn := range n.networks {
 		out.Networks = append(out.Networks, n.networkRow(nn))
 	}
+	// The page puts the listed ones first and keeps this order within each group.
+	slices.SortFunc(out.Entries, func(x, y EntryRow) int { return v4First(x.Value, y.Value) })
 	slices.SortFunc(out.Networks, func(x, y NetworkRow) int { return v4First(x.Prefix, y.Prefix) })
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
@@ -652,7 +668,7 @@ func (a *api) networkCounts(ctx context.Context) (NetworkCounts, error) {
 		return l.ResolvedAt == nil || now.Sub(*l.ResolvedAt) > exposureWindow
 	})
 	slices.SortFunc(ended, func(a, b store.NetListing) int {
-		return cmp.Or(b.ResolvedAt.Compare(*a.ResolvedAt), cmp.Compare(b.ID, a.ID))
+		return cmp.Or(b.ResolvedAt.Compare(*a.ResolvedAt), v4First(a.Subject, b.Subject), cmp.Compare(b.ID, a.ID))
 	})
 	for _, l := range ended {
 		// Without an entry it ended because nothing watches it any more, not because the feeds dropped it.
