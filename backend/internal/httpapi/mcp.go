@@ -63,7 +63,7 @@ func (a *api) mcp() http.Handler {
 			{
 				Name:  "list_findings",
 				Title: "List open findings",
-				Description: "Open, unmuted findings, most urgent first (now, exploited nofix, soon, other nofix, watch, then newest). " +
+				Description: "Open, unmuted findings, most urgent first (now, exploited nofix, soon, exploited but unverified nofix, other nofix, watch, then newest). " +
 					"Filter by repo (GitHub owner/name), product id, level (the action) or own images only.",
 				Schema: mcpserver.ObjectSchema(map[string]any{
 					"repo":    map[string]any{"type": "string", "description": "GitHub owner/name, e.g. trick77/radar"},

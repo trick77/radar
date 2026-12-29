@@ -12,7 +12,6 @@ import (
 
 	"github.com/trick77/toolkit/mcpserver"
 
-	"github.com/trick77/radar/internal/level"
 	"github.com/trick77/radar/internal/patch"
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
@@ -180,14 +179,14 @@ type ProductRow struct {
 	LatestAt *string      `json:"latestAt"`
 	Counts   Counts       `json:"counts"`
 	// Level is the action of the most urgent open finding (now, soon, nofix, watch), clear when none is open; nofix
-	// goes before soon when that finding is exploited.
+	// goes before soon when that finding is one Shield is for.
 	Level  string         `json:"level"`
 	Newest *NewestFinding `json:"newest"`
 	// Due is Newest without the muted findings and those Shield is for; nil when no other is open.
 	Due *NewestFinding `json:"due"`
 	// Shield is the newest unmuted finding of level now that is exploited or has a public exploit, without a stable fix
-	// or any known fixed version: with nothing to install the product has to go offline or be shielded. Nil when there
-	// is none.
+	// or any known fixed version: with nothing to install the product has to go offline or be shielded. One whose
+	// verdict is unknown is not among them. Nil when there is none.
 	Shield    *NewestFinding `json:"shield"`
 	Baselined bool           `json:"baselined"`
 	// LatestCheck is the check of Latest; nil when it was not checked.
@@ -765,15 +764,7 @@ func trend(snaps []store.Snapshot, now time.Time) []TrendPoint {
 	return out
 }
 
-// urgency ranks f, whose action is action: now, then what is exploited without a fix, soon, any other nofix, watch.
-func urgency(action string, f store.Finding) int {
-	if action == patch.ActionNoFix && slices.ContainsFunc(f.Triggers, level.Exploited) {
-		return 2*patch.ActionRank(store.LevelSoon) + 1
-	}
-	return 2 * patch.ActionRank(action)
-}
-
-// sortByUrgency orders fs by urgency, the latest first seen first among equals.
+// sortByUrgency orders fs by patch.Urgency, the latest first seen first among equals.
 func (r *reader) sortByUrgency(fs []store.Finding) error {
 	rank := make(map[int64]int, len(fs))
 	for _, f := range fs {
@@ -781,7 +772,7 @@ func (r *reader) sortByUrgency(fs []store.Finding) error {
 		if err != nil {
 			return err
 		}
-		rank[f.ID] = urgency(action, f)
+		rank[f.ID] = patch.Urgency(action, f)
 	}
 	slices.SortStableFunc(fs, func(x, y store.Finding) int {
 		return cmp.Or(cmp.Compare(rank[y.ID], rank[x.ID]), y.FirstSeen.Compare(x.FirstSeen), cmp.Compare(y.ID, x.ID))
@@ -789,7 +780,7 @@ func (r *reader) sortByUrgency(fs []store.Finding) error {
 	return nil
 }
 
-// highest is the most urgent open finding (urgency), the latest first seen among equals, and its action; nil when
+// highest is the most urgent open finding (patch.Urgency), the latest first seen among equals, and its action; nil when
 // none is open.
 func (r *reader) highest(fs []store.Finding) (*store.Finding, string, error) {
 	var (
@@ -805,7 +796,7 @@ func (r *reader) highest(fs []store.Finding) (*store.Finding, string, error) {
 		if err != nil {
 			return nil, "", err
 		}
-		if best == nil || cmp.Or(cmp.Compare(urgency(action, *f), urgency(bestAction, *best)),
+		if best == nil || cmp.Or(cmp.Compare(patch.Urgency(action, *f), patch.Urgency(bestAction, *best)),
 			f.FirstSeen.Compare(best.FirstSeen)) > 0 {
 			best, bestAction = f, action
 		}
@@ -881,7 +872,7 @@ type productFacts struct {
 	// checks is the self component's release checks by version, read by releaseChecks; a version without one was
 	// not checked.
 	checks map[string]store.ReleaseCheck
-	// pkgs is every component's packages by component name, read by packages; an own image has hundreds.
+	// pkgs is every component's packages by component name; those of an own image, hundreds, are read by packages.
 	pkgs map[string][]store.ComponentPackage
 	// scan is an own image's scan state, read by scanState; nil before.
 	scan *ScanState
@@ -1174,6 +1165,12 @@ func (r *reader) productFacts(p store.Product) (*productFacts, error) {
 		pf.stable = pf.fix.Stable
 		pf.self = c.Name
 		break
+	}
+	if !pf.fix.Bundled { // an own image's hundreds of packages decide nothing here
+		if pf.pkgs, err = r.st.ProductPackages(r.ctx, p.ID); err != nil {
+			return nil, err
+		}
+		pf.fix.Libs = patch.LibSchemes(pf.pkgs)
 	}
 	r.facts[p.ID] = pf
 	return pf, nil

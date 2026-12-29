@@ -572,6 +572,148 @@ func TestPlan_fixLostOncePerVuln(t *testing.T) {
 	})
 }
 
+// One image loses its fix in the plan another gets a new finding to patch: the push asks to shield and names the image
+// whose fix is gone, whichever of the two sorts first, and its image lines tell the two apart.
+func TestPlan_fixLostBesideAPatchableImage(t *testing.T) {
+	for _, names := range [][2]string{{"aaa", "bbb"}, {"bbb", "aaa"}} {
+		e := newEnv(t)
+		lost, fresh := e.ownImage(names[0]), e.ownImage(names[1])
+		e.vuln("GHSA-1", "x")
+		e.ownFinding(lost, "GHSA-1", store.LevelNow, "0.23.0", "kev")
+		e.run()
+		e.wantPushes(1)
+		f := e.ownFinding(lost, "GHSA-1", store.LevelNow, "", "kev")
+		e.ownFinding(fresh, "GHSA-1", store.LevelNow, "0.23.0", "kev")
+		e.run()
+		e.run()
+		e.wantPushes(2)
+		m := e.snd.sent[1]
+		if m.Title != "Take offline or shield: GHSA-1"+titleSep+"2 images" ||
+			!strings.HasPrefix(m.Body, fixLostLine+" for "+names[0]+" 1.4.2\n") ||
+			!strings.Contains(m.Body, "\n- "+names[0]+" 1.4.2: golang.org/x/net "+plain("v0.20.0")+
+				" → no fix yet, take offline or shield\n- "+names[1]+" 1.4.2: golang.org/x/net "+plain("v0.20.0")+
+				" → "+plain("0.23.0")+"\n") {
+			t.Errorf("push = %q\n%s", m.Title, m.Body)
+		}
+		if !e.has(f, triggerShield) {
+			t.Errorf("rows = %q", dedups(e.allRows(f.ID)))
+		}
+	}
+}
+
+// A library told with a fix whose advisory then names only a pre-release is one to shield, in the pushes too.
+func TestPlan_libraryFixTurnsPrerelease(t *testing.T) {
+	e := newEnv(t)
+	e.library()
+	e.vuln("CVE-2026-1", "x")
+	for i, step := range []struct{ fixedIn, prefix string }{
+		{"", "Take offline or shield: "}, {"1.3.2-rc1", ""}, {"1.3.2", "Patch now: "},
+		{"1.4.0-rc1", "Take offline or shield: "}, {"", ""}, {"1.4.0", "Patch now: "},
+	} {
+		before := len(e.snd.sent)
+		e.libFinding("1.82.0", "CVE-2026-1", store.LevelNow, step.fixedIn, "kev")
+		e.run()
+		e.run()
+		got := e.snd.sent[before:]
+		if step.prefix == "" && len(got) != 0 ||
+			step.prefix != "" && (len(got) != 1 || !strings.HasPrefix(got[0].Title, step.prefix)) {
+			t.Errorf("step %d, fixed in %q: %+v, want %q", i, step.fixedIn, got, step.prefix)
+		}
+	}
+}
+
+// Findings of a library the old rule told as "Patch now" for a pre-release: silent, and the real fix is still told.
+func TestPlan_oldPrereleaseFindingsStaySilent(t *testing.T) {
+	e := newEnv(t)
+	e.library()
+	e.vuln("CVE-2026-1", "x")
+	f := e.libFinding("1.82.0", "CVE-2026-1", store.LevelNow, "1.3.2-rc1", "kev")
+	e.oldPush(f)
+	e.run()
+	e.run()
+	e.wantPushes(0)
+	if !e.has(f, triggerNoFix) || e.has(f, triggerPatchable) {
+		t.Errorf("rows = %q", dedups(e.allRows(f.ID)))
+	}
+	e.libFinding("1.82.0", "CVE-2026-1", store.LevelNow, "1.3.2", "kev")
+	e.run()
+	e.wantPushes(1)
+}
+
+// The fix push comes also where the version scheme is not known (no such component) and for a Debian package.
+func TestPlan_fixAppearsWithoutAKnownScheme(t *testing.T) {
+	e := newEnv(t)
+	e.library()
+	deb := store.Bundled{Component: "deb:openssl", Ecosystem: "Debian:13", Name: "openssl", Version: "3.5.1-1"}
+	own := e.ownProduct("radar", deb)
+	e.scan(own, "ok", "", "none", "")
+	e.baselined(own)
+	e.vuln("CVE-2026-1", "x")
+	e.vuln("CVE-2026-2", "x")
+	if err := e.st.SetComponentBaseline(t.Context(), "litellm", "ghost", e.now); err != nil {
+		t.Fatal(err)
+	}
+	save := func(ghostFix, debFix string) {
+		f := &store.Finding{VulnID: "CVE-2026-1", ProductID: "litellm", Component: "ghost", Running: "1.82.0",
+			Version: "r7", FixedIn: ghostFix, Verdict: store.VerdictAffected, Level: store.LevelNow,
+			Triggers: []string{"critical"}, LastSeen: e.now}
+		if _, _, err := e.st.SaveFinding(t.Context(), f); err != nil {
+			t.Fatal(err)
+		}
+		e.ownFindingOn(own, deb.Component, deb.Version, "CVE-2026-2", store.LevelNow, debFix, "critical")
+		e.run()
+		e.run()
+	}
+	save("", "")
+	e.wantPushes(2)
+	save("r8", "3.5.1-1+deb13u1")
+	e.wantPushes(4)
+	for _, m := range e.snd.sent[2:] {
+		if !strings.HasPrefix(m.Title, "Patch now: ") {
+			t.Errorf("fix push = %+v", m)
+		}
+	}
+}
+
+// Exploited, but nobody verified that the running version is affected: no call to take anything offline, by push, by
+// group or by summary.
+func TestPlan_unverifiedIsNotToBeShielded(t *testing.T) {
+	e := newEnv(t)
+	e.library()
+	own := e.ownImage("radar")
+	e.vuln("CVE-2026-1", "x")
+	e.vuln("CVE-2026-2", "x")
+	save := func(e *env, productID, component, running, vulnID string, baseline bool) {
+		f := &store.Finding{VulnID: vulnID, ProductID: productID, Component: component, Running: running,
+			Version: "1.2.0", Verdict: store.VerdictUnknown, Level: store.LevelNow, Triggers: []string{"kev"},
+			Baseline: baseline, LastSeen: e.now}
+		if _, _, err := e.st.SaveFinding(t.Context(), f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(e, "litellm", lib, "1.82.0", "CVE-2026-1", false)
+	save(e, own, xnet.Component, ownRunning, "CVE-2026-2", false)
+	e.run()
+	e.wantPushes(2)
+	for _, m := range e.snd.sent {
+		if !strings.HasPrefix(m.Title, "No fix yet: ") || strings.Contains(m.Body, "shield") ||
+			!strings.Contains(m.Body, "not be verified") && !strings.Contains(m.Body, "not verified") {
+			t.Errorf("push = %+v", m)
+		}
+	}
+	e = newEnv(t)
+	e.vuln("CVE-2026-3", "x")
+	save(e, "php", "php", "8.3.1", "CVE-2026-3", true)
+	if err := e.st.SetBaseline(t.Context(), "php", e.now); err != nil {
+		t.Fatal(err)
+	}
+	e.run()
+	e.wantPushes(1)
+	if m := e.snd.sent[0]; !strings.Contains(m.Body, "1 no fix yet") || strings.Contains(m.Body, "shield") {
+		t.Errorf("summary = %+v", m)
+	}
+}
+
 // A finding that turns exploited in the same plan its fix is lost gets one push.
 func TestPlan_fixLostWithFreshExploit(t *testing.T) {
 	e := newEnv(t)

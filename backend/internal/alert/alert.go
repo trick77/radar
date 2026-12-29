@@ -22,7 +22,6 @@ import (
 	"github.com/trick77/radar/internal/level"
 	"github.com/trick77/radar/internal/patch"
 	"github.com/trick77/radar/internal/store"
-	"github.com/trick77/radar/internal/vercmp"
 )
 
 // MaxAge is how long an alert may stay unsent: older, it is given up (activity alert-failed once). Retries are spaced
@@ -319,28 +318,8 @@ func (p *planner) released(ctx context.Context, prod store.Product, f store.Find
 	if err != nil {
 		return "", false, err
 	}
-	sc := fx.Scheme
-	if !fx.Bundled && f.Component != fx.Self {
-		if sc, err = p.componentScheme(ctx, prod, f.Component); err != nil {
-			return "", false, err
-		}
-	}
-	version = fx.Target(f, sc)
+	version = fx.Target(f)
 	return version, version != "" && fx.Release(f) == "", nil
-}
-
-// componentScheme is the version scheme of a library of prod, by its first package; "" when it is not known.
-func (p *planner) componentScheme(ctx context.Context, prod store.Product, name string) (vercmp.Scheme, error) {
-	c, ok, err := p.component(ctx, prod, name)
-	if err != nil || !ok {
-		return "", err
-	}
-	pkgs, err := p.st.Packages(ctx, c.ID)
-	if err != nil || len(pkgs) == 0 {
-		return "", err
-	}
-	sc, _ := vercmp.ForEcosystem(pkgs[0].Ecosystem)
-	return sc, nil
 }
 
 // hookFinding is one finding of a hook payload: identifiers and versions only, never advisory or LLM text.
