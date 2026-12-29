@@ -219,7 +219,8 @@ body {
 
   /* What belongs together stands under one line. A wide table scrolls inside;
      the clip edge lies 4px outside the content, so a focus ring at the edge
-     stays whole, and the line is drawn at the content's width. */
+     stays whole, and the line is drawn at the content's width. A class beside
+     .panel must leave the inline margin and padding alone: the two cancel out. */
   .panel {
     overflow-x: auto;
     margin-inline: -4px;
@@ -228,7 +229,7 @@ body {
       calc(100% - 8px) 1px no-repeat;
   }
   .pad {
-    padding: 16px 0;
+    padding-block: 16px;
   }
   .sr-only + .error-note + .panel {
     margin-top: 32px;
@@ -600,7 +601,6 @@ body {
   .tile {
     display: block;
     padding: 16px 24px 4px;
-    border-top: 0;
     border-left: 1px solid var(--color-border);
   }
   .tile:first-child {
@@ -735,8 +735,6 @@ body {
 
   /* Lists, a line per row. */
   .plainlist {
-    margin: 0;
-    padding: 0;
     list-style: none;
   }
   .rows > li {
@@ -997,8 +995,6 @@ body {
   /* A product: what is left open after each upgrade, a column per step. */
   .steps {
     display: flex;
-    margin: 0;
-    padding: 0;
     list-style: none;
   }
   .steps + .steps {
@@ -1179,7 +1175,7 @@ body {
   /* A vulnerability. */
   .slate {
     margin-top: 32px;
-    padding: 24px 0 8px;
+    padding-block: 24px 8px;
   }
   .slate-head {
     display: flex;
@@ -1917,6 +1913,9 @@ body {
   .tile:nth-child(odd) {
     padding-left: 0;
     border-left: 0;
+  }
+  .tile:nth-child(n + 3) {
+    border-top: 1px solid var(--color-line);
   }
   .lane,
   .lane-head {
