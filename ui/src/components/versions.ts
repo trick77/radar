@@ -45,13 +45,13 @@ export function lowestVersion(versions: string[]): string {
 }
 
 // isVersion is a version that can be compared: it starts with a number (git
-// commit hashes and dates in words cannot), after a Debian epoch ("1:") if
-// it has one.
+// commit hashes and dates in words cannot). The length is capped because the
+// pattern backtracks, and a version comes from an advisory, which anyone can
+// write.
 export function isVersion(v: string): boolean {
-  return /^(\d+:)?v?\d+(\.\d+)*([.+_-]?[0-9a-z]+)*$/i.test(v.trim());
+  const s = v.trim();
+  return s.length <= 64 && /^v?\d+(\.\d+)*([.+_-]?[0-9a-z]+)*$/i.test(s);
 }
-
-const hasEpoch = (v: string) => /^\d+:/.test(v.trim());
 
 // isStart is a range's beginning that names no version: from the first one.
 export const isStart = (v: string) => v === "" || v === "0";
@@ -68,18 +68,18 @@ export function inRange(version: string, r: Range): boolean {
 
 // comparable says whether every boundary of the ranges and every running
 // version is a version: only then can a running version be placed in a range.
-// An epoch outranks everything after it, which compareVersions does not know:
-// versions compare only when all of them carry one or none does.
+// A Debian version with an epoch ("1:10.0p1-7") is none: its order is not
+// the one compareVersions knows.
 export function comparable(ranges: Range[], running: string[]): boolean {
   if (ranges.length === 0) return false;
-  const all = [
+  return [
     ...ranges.flatMap((r) => [
       isStart(r.introduced) ? "" : r.introduced,
       r.fixed,
       r.lastAffected,
     ]),
     ...running,
-  ].filter((v) => v !== "");
-  const epochs = all.filter(hasEpoch).length;
-  return all.every(isVersion) && (epochs === 0 || epochs === all.length);
+  ]
+    .filter((v) => v !== "")
+    .every(isVersion);
 }
