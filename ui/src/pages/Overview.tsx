@@ -479,7 +479,7 @@ function Software({ products }: { products: ProductRow[] }) {
   );
 }
 
-function watchedText(w: WatchedRow): string {
+function watchedText(w: Pick<WatchedRow, "standing" | "feeds">): string {
   switch (w.standing) {
     case "listed":
       return `on ${count(w.feeds, "feed", "feeds")}`;
@@ -488,6 +488,45 @@ function watchedText(w: WatchedRow): string {
     default:
       return w.standing;
   }
+}
+
+// linesMax is how many lines the addresses of a domain take at most.
+const linesMax = 5;
+
+// Addresses are what a domain leads to, in the hub's order. Of too many the last
+// line says how many more there are, none of them listed while a clean one shows.
+// Only what the domain's own line does not say is said of an address.
+function Addresses({ w }: { w: WatchedRow }) {
+  const all = w.addresses;
+  if (all.length === 0) return null;
+  const room = all.length > linesMax ? linesMax - 1 : all.length;
+  const loudFirst = [
+    ...all.filter((a) => a.standing === "listed"),
+    ...all.filter((a) => a.standing !== "listed"),
+  ];
+  const kept = new Set(loudFirst.slice(0, room));
+  return (
+    <ul className="plainlist addr-ips">
+      {all
+        .filter((a) => kept.has(a))
+        .map((a) => (
+          <li key={a.address}>
+            <span className="ver">{a.address}</span>
+            {a.standing !== "clean" &&
+              !(a.standing === "unchecked" && w.standing === "unchecked") && (
+                <span className={a.standing === "listed" ? "bad-t" : undefined}>
+                  {watchedText(a)}
+                </span>
+              )}
+          </li>
+        ))}
+      {all.length > room && (
+        <li>
+          <Link to="/network">and {all.length - room} more</Link>
+        </li>
+      )}
+    </ul>
+  );
 }
 
 // verdict is how the watched entries stand, in one sentence.
@@ -562,9 +601,14 @@ function Network({ network: n }: { network: Overview["network"] }) {
                 <Link to="/network" className="ver">
                   {w.value}
                 </Link>
-                <span className={w.standing === "listed" ? "bad-t" : undefined}>
+                <span
+                  className={
+                    w.standing === "listed" ? "addr-st bad-t" : "addr-st"
+                  }
+                >
                   {watchedText(w)}
                 </span>
+                <Addresses w={w} />
               </li>
             ))}
           </ul>
@@ -799,6 +843,15 @@ function Loading() {
                   <span>
                     <Bone w={130} />
                   </span>
+                  {m.addrIps[i] > 0 && (
+                    <ul className="plainlist addr-ips">
+                      {nth(m.addrIps[i]).map((j) => (
+                        <li key={j}>
+                          <Bone w={110} />
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </li>
               ))}
             </ul>

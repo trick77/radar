@@ -259,6 +259,13 @@ export type WatchedRow = {
   value: string;
   standing: "listed" | "muted" | "unchecked" | "clean";
   feeds: number;
+  // addresses are what a domain leads to now, IPv4 before IPv6, each with a
+  // standing of its own; empty for an address or a subnet.
+  addresses: WatchedAddress[];
+};
+
+export type WatchedAddress = Pick<WatchedRow, "standing" | "feeds"> & {
+  address: string;
 };
 
 // FindingList: listings is unset from a hub that does not watch addresses yet.

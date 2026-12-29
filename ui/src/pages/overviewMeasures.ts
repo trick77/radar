@@ -20,6 +20,8 @@ export type Measures = {
   unread: number | null;
   state: number;
   addr: number[];
+  // addrIps is how many lines of addresses each of them has, no height.
+  addrIps: number[];
   feeds: number | null;
   changes: number[];
 };
@@ -39,6 +41,7 @@ const defaults: Measures = {
   unread: null,
   state: 0,
   addr: rows(8),
+  addrIps: rows(8),
   feeds: 0,
   changes: rows(8),
 };
@@ -61,6 +64,7 @@ const checks: Record<keyof Measures, (v: unknown) => boolean> = {
   unread: (v) => v === null || isSize(v),
   state: isSize,
   addr: isSizes,
+  addrIps: (v) => isSizes(v) && (v as number[]).every(Number.isInteger),
   feeds: (v) => v === null || isSize(v),
   changes: isSizes,
 };
@@ -102,6 +106,9 @@ export function saveMeasures(page: HTMLElement) {
     unread: one(`${software} .stand-note`),
     state: one(`${network} .state`) ?? 0,
     addr: all(".addr > li"),
+    addrIps: [...page.querySelectorAll(".addr > li")].map(
+      (li) => li.querySelectorAll(".addr-ips > li").length,
+    ),
     feeds: one(`${network} .stand-note`),
     changes: all(".changes > li"),
   };
