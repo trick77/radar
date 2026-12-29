@@ -1,7 +1,14 @@
 // The overview is a briefing: what to do first, then how every product and every
 // watched address stands, then what changed. All of it comes with one answer,
 // and the placeholder has its measures, so nothing moves once the page is there.
-import { Fragment, type ReactNode } from "react";
+import {
+  type CSSProperties,
+  Fragment,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import type {
   Action,
@@ -29,6 +36,7 @@ import { triggerText } from "../components/SignalChips";
 import { noFixWords } from "../components/Upgrade";
 import type { ApiState } from "../data";
 import { Link, usePageTitle } from "../router";
+import { readMeasures, saveMeasures } from "./overviewMeasures";
 import {
   beingChecked,
   clip,
@@ -198,16 +206,18 @@ function ActionRow({
   what,
   why,
   since,
+  style,
 }: {
   tone?: "now" | "soon";
   mark: ReactNode;
   what: ReactNode;
   why: ReactNode;
   since?: string;
+  style?: CSSProperties;
 }) {
   const now = useNow();
   return (
-    <li>
+    <li style={style}>
       <div className={tone ? `act-mark act-${tone}` : "act-mark"}>{mark}</div>
       <div className="act-do">{what}</div>
       <div className="act-why">{why}</div>
@@ -620,46 +630,67 @@ function CellBones({ n }: { n: number }) {
   );
 }
 
-// Loading has the measures of what replaces it.
+// Loading has the measures the page had at the last visit.
 function Loading() {
+  const [{ m, exact }] = useState(readMeasures);
+  const tall = (height: number) => (exact ? { height } : undefined);
   return (
     <div aria-hidden="true">
-      <p className="lead say lead-line">
+      {/* With something to do the sentence usually takes two lines. */}
+      <p
+        className="lead say lead-line"
+        style={
+          tall(m.lead) ?? { height: m.none === null ? "2.08em" : "1.04em" }
+        }
+      >
         <Bone w={230} />
       </p>
-      <ul className="plainlist actions">
-        {nth(3).map((i) => (
-          <ActionRow
-            key={i}
-            mark={<Bone w={40} />}
-            what={
-              <>
-                <Bone w={210} />
-                <span className="l2">
-                  <Bone w={170} />
-                </span>
-              </>
-            }
-            why={
-              <>
-                <Bone w={260} />
-                <span className="l2">
-                  <Bone w={120} />
-                </span>
-              </>
-            }
-          />
-        ))}
-      </ul>
+      {m.none !== null && (
+        <p className="actions-none" style={tall(m.none)}>
+          <Bone w={300} />
+        </p>
+      )}
+      {m.actions.length > 0 && (
+        <ul className="plainlist actions">
+          {m.actions.map((h, i) => (
+            <ActionRow
+              key={i}
+              style={tall(h)}
+              mark={<Bone w={40} />}
+              what={
+                <>
+                  <Bone w={210} />
+                  <span className="l2">
+                    <Bone w={170} />
+                  </span>
+                </>
+              }
+              why={
+                <>
+                  <Bone w={260} />
+                  <span className="l2">
+                    <Bone w={120} />
+                  </span>
+                </>
+              }
+            />
+          ))}
+        </ul>
+      )}
       <div className="brief">
         <div>
           <div className="h2 h2-line">
             Software <Bone w={70} />
           </div>
-          <CellBones n={24} />
+          {m.products === 0 && (
+            <p className="state">
+              <Bone w={170} />
+            </p>
+          )}
+          <CellBones n={m.products} />
           <ul className="plainlist stand">
-            {nth(5).map((i) => (
-              <li key={i}>
+            {m.stand.map((h, i) => (
+              <li key={i} style={tall(h)}>
                 <i className="sq" />
                 <b />
                 <span>
@@ -671,43 +702,78 @@ function Loading() {
               </li>
             ))}
           </ul>
+          {m.unread !== null && (
+            <p className="stand-note" style={tall(m.unread)}>
+              <Bone w={220} />
+            </p>
+          )}
         </div>
         <div>
           <div className="h2 h2-line">
             Network <Bone w={130} />
           </div>
-          <CellBones n={8} />
-          <p className="state">
+          {m.addr.length > 0 && <CellBones n={m.addr.length} />}
+          <p className="state" style={tall(m.state)}>
             <Bone w={200} />
           </p>
-          <ul className="plainlist addr">
-            {nth(8).map((i) => (
-              <li key={i}>
-                <i className="sq" />
-                <span>
-                  <Bone w={130} />
-                </span>
-              </li>
-            ))}
-          </ul>
+          {m.addr.length > 0 && (
+            <ul className="plainlist addr">
+              {m.addr.map((h, i) => (
+                <li key={i} style={tall(h)}>
+                  <i className="sq" />
+                  <span>
+                    <Bone w={130} />
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {m.feeds !== null && (
+            <p className="stand-note" style={tall(m.feeds)}>
+              <Bone w={240} />
+            </p>
+          )}
         </div>
       </div>
       {changesTitle}
-      <ol className="plainlist changes">
-        {nth(changesMax).map((i) => (
-          <li key={i}>
-            <span>
-              <Bone w={60} />
-            </span>
-            <Dot />
-            <span>
-              <Bone w={320} />
-            </span>
-          </li>
-        ))}
-      </ol>
+      {m.changes.length === 0 ? (
+        <Empty>
+          <Bone w={220} />
+        </Empty>
+      ) : (
+        <ol className="plainlist changes">
+          {m.changes.map((h, i) => (
+            <li key={i} style={tall(h)}>
+              <span>
+                <Bone w={60} />
+              </span>
+              <Dot />
+              <span>
+                <Bone w={320} />
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
     </div>
   );
+}
+
+// useMeasured keeps the measures of the page for the next visit: after every
+// answer, and when a font or another width wraps its text anew.
+function useMeasured(data: Overview) {
+  const page = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (page.current) saveMeasures(page.current);
+  }, [data]);
+  useEffect(() => {
+    const el = page.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const seen = new ResizeObserver(() => saveMeasures(el));
+    seen.observe(el);
+    return () => seen.disconnect();
+  }, []);
+  return page;
 }
 
 function Loaded({ data }: { data: Overview }) {
@@ -716,8 +782,9 @@ function Loaded({ data }: { data: Overview }) {
   const now = items.filter((i) => i.urgent).length;
   // Nothing found is an all-clear only once everything was looked at.
   const unread = products.some(halfChecked) || network.unchecked > 0;
+  const page = useMeasured(data);
   return (
-    <>
+    <div ref={page}>
       <p className="lead say lead-line">
         {items.length === 0
           ? unread
@@ -745,7 +812,7 @@ function Loaded({ data }: { data: Overview }) {
         <Network network={network} />
       </div>
       <Changes data={data} />
-    </>
+    </div>
   );
 }
 

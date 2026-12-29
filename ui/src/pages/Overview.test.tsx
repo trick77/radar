@@ -20,6 +20,9 @@ import {
 } from "../test/fixtures";
 import { OverviewPage } from "./Overview";
 
+// The page remembers its measures.
+beforeEach(() => localStorage.clear());
+
 function feed(name: string): ListingFeed {
   return {
     feed: name,
@@ -515,6 +518,109 @@ test("the placeholder has the page's parts and claims nothing", () => {
   expect(
     screen.getByRole("heading", { level: 1, name: "Overview" }),
   ).toBeInTheDocument();
+});
+
+const measuresKey = "radar.overview";
+
+const bones = (container: HTMLElement) =>
+  [".actions > li", ".cells > .sq", ".stand > li", ".addr > li"]
+    .concat(".stand-note", ".changes > li", ".actions-none")
+    .map((s) => container.querySelectorAll(s).length);
+
+// 24 squares are the products', 8 the addresses'.
+const defaultBones = [3, 24 + 8, 5, 8, 1, 8, 0];
+
+test("the placeholder has the rows and heights of the last visit", () => {
+  const rect = vi
+    .spyOn(Element.prototype, "getBoundingClientRect")
+    .mockReturnValue(new DOMRect(0, 0, 100, 61.5));
+  show({
+    products: [product(), quiet("Immich", { baselined: false })],
+    activity: [change("kev", "one"), change("kev", "two")],
+  }).unmount();
+  const { container, unmount } = show({}, { data: undefined });
+  expect(bones(container)).toEqual([1, 2 + 2, 2, 2, 2, 2, 0]);
+  for (const part of [".lead", ".actions > li", ".stand > li", ".changes > li"])
+    expect(container.querySelector(part)).toHaveStyle({ height: "61.5px" });
+  unmount();
+
+  // At another width the text wraps elsewhere: only the numbers hold.
+  const width = vi
+    .spyOn(document.documentElement, "clientWidth", "get")
+    .mockReturnValue(390);
+  const narrow = show({}, { data: undefined }).container;
+  expect(bones(narrow)).toEqual([1, 2 + 2, 2, 2, 2, 2, 0]);
+  expect(narrow.querySelector(".actions > li")).not.toHaveAttribute("style");
+  width.mockRestore();
+  rect.mockRestore();
+});
+
+test("the placeholder keeps the shape of a visit with nothing to show", () => {
+  show({
+    products: [],
+    activity: [],
+    network: network({ watched: [] }),
+  }).unmount();
+  const { container } = show({}, { data: undefined });
+  expect(bones(container)).toEqual([0, 0, 0, 0, 0, 0, 1]);
+  expect(container.querySelectorAll(".state .skeleton")).toHaveLength(2);
+  expect(container.querySelector(".empty .skeleton")).not.toBeNull();
+});
+
+test("measures again when the text wraps anew", () => {
+  let resized = () => {};
+  const disconnect = vi.fn();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(cb: () => void) {
+        resized = cb;
+      }
+      observe() {}
+      disconnect = disconnect;
+    },
+  );
+  const { unmount } = show();
+  localStorage.removeItem(measuresKey);
+  resized();
+  expect(localStorage.getItem(measuresKey)).toContain('"actions":[0]');
+  unmount();
+  expect(disconnect).toHaveBeenCalled();
+  vi.unstubAllGlobals();
+});
+
+test.each([
+  ["missing", null],
+  ["no JSON", "{"],
+  ["another shape", '{"actions":3}'],
+  ["null", "null"],
+])("the placeholder has its defaults when the measures are %s", (_, stored) => {
+  if (stored !== null) localStorage.setItem(measuresKey, stored);
+  const { container } = show({}, { data: undefined });
+  expect(bones(container)).toEqual(defaultBones);
+});
+
+test("a measure out of bounds gives the defaults", () => {
+  show().unmount();
+  const m = JSON.parse(localStorage.getItem(measuresKey)!);
+  localStorage.setItem(measuresKey, JSON.stringify({ ...m, products: 1e9 }));
+  const { container } = show({}, { data: undefined });
+  expect(bones(container)).toEqual(defaultBones);
+});
+
+test("works without storage", () => {
+  const denied = () => {
+    throw new Error("denied");
+  };
+  const get = vi.spyOn(Storage.prototype, "getItem").mockImplementation(denied);
+  const set = vi.spyOn(Storage.prototype, "setItem").mockImplementation(denied);
+  const { container, unmount } = show({}, { data: undefined });
+  expect(bones(container)).toEqual(defaultBones);
+  unmount();
+  show();
+  expect(rowsOf("Needs action")).toHaveLength(1);
+  get.mockRestore();
+  set.mockRestore();
 });
 
 test("a failed load can be retried", () => {
