@@ -669,6 +669,15 @@ func recomputeVuln(ctx context.Context, tx *sql.Tx, id string) error {
 	return err
 }
 
+// Text is what the vuln is about: its summary, or its details when no source wrote one (OSV records of distributions
+// often have details only).
+func (v Vuln) Text() string {
+	if strings.TrimSpace(v.Summary) == "" {
+		return v.Details
+	}
+	return v.Summary
+}
+
 // vulnColumns are the vuln columns scanVuln reads, in its order, on table alias v.
 const vulnColumns = `v.id, v.summary, v.details, v.published, v.modified, v.severity, v.cvss_score, v.cvss_vector,
 	v.cwes, v.first_seen`
