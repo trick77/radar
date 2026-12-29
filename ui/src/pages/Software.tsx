@@ -552,7 +552,7 @@ function Tiles({ data }: { data: OverviewData }) {
           <Link
             key={lv}
             to={`/findings?level=${lv}`}
-            className={n > 0 ? `panel tile tile-${lv}` : "panel tile"}
+            className={n > 0 ? `tile tile-${lv}` : "tile"}
           >
             <div className="tile-k">{levelLabel[lv]}</div>
             <div className="tile-v">
