@@ -469,6 +469,52 @@ func TestNetworkOverview(t *testing.T) {
 	}
 }
 
+func TestNetworkOverview_watched(t *testing.T) {
+	fx := newFixture(t)
+	if rec := fx.do(http.MethodGet, "/api/v1/overview", nil); !strings.Contains(rec.Body.String(), `"watched":[]`) {
+		t.Errorf("no entries = %s, want an empty list", rec.Body.String())
+	}
+
+	// Added in the reverse of the expected order.
+	cleanDomain := fx.addEntry(t, "clean.example.org", "")
+	cleanV6 := fx.addEntry(t, "2001:db8:41::/48", "")
+	clean10 := fx.addEntry(t, "203.0.113.10", "")
+	clean9 := fx.addEntry(t, "203.0.113.9", "")
+	unchecked := fx.addEntry(t, "203.0.113.20", "")
+	nowhere := fx.addEntry(t, "gone.example.org", "")
+	muted := fx.addEntry(t, "198.51.100.7", "")
+	domain := fx.addEntry(t, "www.example.org", "")
+	address := fx.addEntry(t, "203.0.113.12", "")
+	must(t, fx.st.SetNetEntriesChecked(ctx,
+		[]int64{cleanDomain.ID, cleanV6.ID, clean10.ID, clean9.ID, nowhere.ID}, now))
+	must(t, fx.st.SetNetEntryError(ctx, nowhere.ID, nowhere.Value, "no such host"))
+
+	// CINS lists two addresses of the domain, IPsum left the second; the muted address adds no feed.
+	fx.leadsTo(t, domain, now, "203.0.113.12", "203.0.113.11", "198.51.100.7")
+	fx.listed(t, "203.0.113.12", now, ipfeed.CINS)
+	second := fx.listed(t, "203.0.113.11", now, ipfeed.CINS, ipfeed.BlocklistDE, ipfeed.IPsum)
+	_, err := fx.st.DropNetListingFeed(ctx, second.ID, ipfeed.IPsum, now)
+	must(t, err)
+	fx.listed(t, "198.51.100.7", now, ipfeed.ETCompromised)
+	must(t, fx.st.SetNetMute(ctx, store.NetMute{Subject: "198.51.100.7", MutedAt: now,
+		Feeds: []string{ipfeed.ETCompromised}}))
+
+	var ov Overview
+	fx.getJSON(t, "/api/v1/overview", &ov)
+	wantEqual(t, "watched", ov.Network.Watched, []WatchedRow{
+		{ID: address.ID, Value: "203.0.113.12", Standing: "listed", Feeds: 1},
+		{ID: domain.ID, Value: "www.example.org", Standing: "listed", Feeds: 2},
+		{ID: muted.ID, Value: "198.51.100.7", Standing: "muted"},
+		{ID: unchecked.ID, Value: "203.0.113.20", Standing: "unchecked"},
+		{ID: nowhere.ID, Value: "gone.example.org", Standing: "unchecked"},
+		{ID: clean9.ID, Value: "203.0.113.9", Standing: "clean"},
+		{ID: clean10.ID, Value: "203.0.113.10", Standing: "clean"},
+		{ID: cleanV6.ID, Value: "2001:db8:41::/48", Standing: "clean"},
+		{ID: cleanDomain.ID, Value: "clean.example.org", Standing: "clean"},
+	})
+	wantEqual(t, "unchecked", ov.Network.Unchecked, 2)
+}
+
 func TestNetworkMute(t *testing.T) {
 	fx := newFixture(t)
 	fx.addEntry(t, "203.0.113.10", "Mail")
