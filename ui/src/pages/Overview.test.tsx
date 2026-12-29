@@ -1,9 +1,10 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 
 import type {
-  ExposureRow,
+  ActivityRow,
   ListingFeed,
   ListingRow,
+  NewestFinding,
   Overview,
   WatchedRow,
 } from "../api/types";
@@ -14,6 +15,7 @@ import {
   overview,
   product,
   running,
+  scanNpmError,
   upgrade,
 } from "../test/fixtures";
 import { OverviewPage } from "./Overview";
@@ -45,14 +47,25 @@ function listing(over: Partial<ListingRow> = {}): ListingRow {
   };
 }
 
+const entry = (
+  id: number,
+  standing: WatchedRow["standing"] = "clean",
+): WatchedRow => ({
+  id,
+  value: `203.0.113.${id}`,
+  standing,
+  feeds: standing === "listed" ? id : 0,
+});
+
 function network(over: Partial<Overview["network"]> = {}): Overview["network"] {
+  const watched = over.watched ?? [entry(1), entry(2)];
   return {
-    entries: 5,
+    entries: watched.length,
     unchecked: 0,
     lastChecked: hoursAgo(2.5),
     listings: [],
     ended: [],
-    watched: [],
+    watched,
     ...over,
   };
 }
@@ -62,6 +75,30 @@ const clear = {
   counts: { now: 0, soon: 0, nofix: 0, watch: 0 },
   newest: null,
 } as const;
+
+const quiet = (name: string, over = {}) =>
+  product({ ...clear, id: name.toLowerCase(), name, ...over });
+
+const found = (over: Partial<NewestFinding> = {}): NewestFinding => ({
+  ...product().newest!,
+  ...over,
+});
+
+const soonProduct = (name: string) =>
+  product({
+    id: name.toLowerCase(),
+    name,
+    running: [running({ upgrade: upgrade({ level: "soon" }) })],
+    level: "soon",
+    newest: found({ vulnId: "CVE-2026-2", level: "soon", triggers: ["high"] }),
+  });
+
+// exposed is Bazarr with its critical at level now: nothing to install, so it
+// has to be shielded.
+const exposed = (over = {}) => {
+  const p = bazarr(over);
+  return { ...p, shield: p.newest };
+};
 
 function show(
   over: Partial<Overview> = {},
@@ -78,28 +115,11 @@ function show(
 }
 
 const region = (name: string) => within(screen.getByRole("region", { name }));
-
-const title = "Open over the last 30 days";
-
-// watched is n entries without a listing.
-const watched = (n: number, over: Partial<WatchedRow> = {}): WatchedRow[] =>
-  Array.from({ length: n }, (_, i) => ({
-    id: i + 1,
-    value: `203.0.113.${i + 1}`,
-    standing: "clean",
-    feeds: 0,
-    ...over,
-  }));
-
-const closing = (container: HTMLElement) =>
-  container.querySelector(".hist-closing")!.textContent.trim();
+const rowsOf = (name: string) => region(name).getAllByRole("listitem");
 
 test("lists a row per product and listing, now before soon, newest first", () => {
-  const soon = product({ id: "java", name: "Java", level: "soon" });
-  soon.running = [running({ upgrade: upgrade({ level: "soon" }) })];
-  soon.due = { ...soon.newest!, vulnId: "CVE-2026-2", level: "soon" };
   show({
-    products: [soon, bazarr(), product()],
+    products: [soonProduct("Java"), bazarr(), product()],
     network: network({
       listings: [listing(), listing({ id: 2, muted: true })],
     }),
@@ -107,21 +127,24 @@ test("lists a row per product and listing, now before soon, newest first", () =>
   expect(
     screen.getByText("3 things need action, 2 of them now"),
   ).toBeInTheDocument();
-  const rows = region("Needs action").getAllByRole("listitem");
+  const rows = rowsOf("Needs action");
   expect(rows).toHaveLength(3);
 
-  expect(rows[0]).toHaveTextContent("Act now");
-  expect(rows[0]).toHaveTextContent("mail.example.net, example.net");
+  expect(rows[0]).toHaveTextContent(
+    "ListedCheck the host behind 198.51.100.80mail.example.net, example.net",
+  );
   expect(rows[0]).toHaveTextContent("On 2 feeds: blocklist.de, CINS Army");
+  expect(rows[0]).toHaveTextContent("open 2 days");
   expect(
     within(rows[0]).getByRole("link", { name: "198.51.100.80" }),
   ).toHaveAttribute("href", "/network");
 
-  expect(rows[1]).toHaveTextContent("Patch now");
-  expect(rows[1]).toHaveTextContent("Upgrade to 8.3.37");
-  expect(rows[1]).toHaveTextContent("Closes all 3 findings");
+  expect(rows[1]).toHaveTextContent(
+    "NowUpgrade PHP to 8.3.37Runs 8.3.30 on 1 host, closes all 3 findings",
+  );
+  expect(rows[1]).toHaveTextContent("CVE-2026-1, exploited in the wild");
   // Since the finding of an earlier version, not since the newest one.
-  expect(rows[1]).toHaveTextContent("43 days");
+  expect(rows[1]).toHaveTextContent("open 43 days");
   expect(within(rows[1]).getByRole("link", { name: "PHP" })).toHaveAttribute(
     "href",
     "/p/php",
@@ -130,8 +153,8 @@ test("lists a row per product and listing, now before soon, newest first", () =>
     within(rows[1]).getByRole("link", { name: "CVE-2026-1" }),
   ).toHaveAttribute("href", "/v/CVE-2026-1");
 
-  expect(rows[2]).toHaveTextContent("Patch soon");
-  expect(rows[2]).toHaveTextContent("CVE-2026-2");
+  expect(rows[2]).toHaveTextContent("SoonUpgrade Java");
+  expect(rows[2]).toHaveTextContent("CVE-2026-2, high severity");
 });
 
 test("says what to do for several versions, libraries and no upgrade", () => {
@@ -139,8 +162,12 @@ test("says what to do for several versions, libraries and no upgrade", () => {
     products: [
       product({
         running: [
-          running({ version: "8.4.1", upgrade: upgrade({ version: "8.4.9" }) }),
-          running({ version: "8.3.30", upgrade: upgrade() }),
+          running({
+            version: "8.4.1",
+            hosts: 2,
+            upgrade: upgrade({ version: "8.4.9" }),
+          }),
+          running({ version: "8.3.30", hosts: 0, upgrade: upgrade() }),
           running({ version: "8.2.1", upgrade: upgrade({ level: "watch" }) }),
         ],
       }),
@@ -160,191 +187,304 @@ test("says what to do for several versions, libraries and no upgrade", () => {
     ],
   });
   const row = (name: string) =>
-    region("Needs action").getByRole("link", { name }).closest("li")!;
+    region("Needs action").getAllByRole("link", { name })[0].closest("li")!;
   expect(row("PHP")).toHaveTextContent(
-    "Upgrade to 8.4.9From 8.4.1, closes the finding",
+    "Upgrade PHP to 8.4.9Runs 8.4.1 on 2 hosts, closes the finding",
   );
   expect(row("PHP")).toHaveTextContent(
-    "Upgrade to 8.3.37From 8.3.30, closes the finding",
+    "Upgrade PHP to 8.3.37Runs 8.3.30, closes the finding",
   );
-  expect(row("PHP")).not.toHaveTextContent("From 8.2.1");
-  expect(row("Lib")).toHaveTextContent("Update zlib");
-  expect(row("None")).toHaveTextContent("No release with the fix known");
+  expect(row("PHP")).not.toHaveTextContent("8.2.1");
+  expect(row("Lib")).toHaveTextContent(
+    "Update zlib in LibRuns 8.3.30 on 1 host",
+  );
+  expect(row("None")).toHaveTextContent(
+    "No upgrade known yet for NoneNo release with the fix known",
+  );
   expect(row("New")).toHaveTextContent("The running version is being checked");
   expect(
     screen.getByText("4 things need action, all of them now"),
   ).toBeInTheDocument();
 });
 
-test("the history stands above what needs action", () => {
-  show();
-  expect(
-    screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent),
-  ).toEqual([title, "Needs action"]);
-  const history = region(title);
-  expect(history.getByRole("link", { name: "PHP" })).toHaveAttribute(
-    "href",
-    "/p/php",
+test("what has no fix and is urgent now is to be taken offline", () => {
+  show({ products: [exposed()] });
+  expect(screen.getByText("1 thing needs action, now")).toBeInTheDocument();
+  const [row] = rowsOf("Needs action");
+  expect(row).toHaveTextContent(
+    "No fixTake Bazarr offline or shield itRuns 1.6.2 on 1 host. No release fixes it yet: only in prerelease 1.6.3-beta.11",
   );
-  expect(
-    history.getByRole("img", { name: "PHP: now, open for 43 days" }),
-  ).toBeInTheDocument();
+  expect(row).toHaveTextContent("CVE-2026-7, critical severity");
+  expect(rowsOf("Software")[0]).toHaveTextContent("1needs action nowBazarr");
 });
 
-test("a listing's row is named by its address, not by the watched domain", () => {
-  show({
-    products: [],
-    network: network({
-      entries: 2,
-      listings: [listing()],
-      ended: [
-        listing({
-          id: 2,
-          subject: "2001:db8:40::/48",
-          names: ["example.org"],
-          entryIds: [2],
-          resolvedAt: hoursAgo(30),
-        }),
-      ],
-      watched: [
-        { id: 1, value: "example.net", standing: "listed", feeds: 2 },
-        { id: 2, value: "example.org", standing: "clean", feeds: 0 },
-      ],
-    }),
+test.each<[string, Partial<NewestFinding>, string]>([
+  ["none is known", { nofixReason: "unknown" }, "No release fixes it yet"],
+  [
+    "it has no image",
+    { nofixReason: "noimage", nofixRelease: "1.6.5" },
+    "No release fixes it yet: fixed in 1.6.5, no image yet",
+  ],
+])("a shield row says when %s", (_, over, want) => {
+  const p = exposed();
+  const { container } = show({
+    products: [{ ...p, shield: { ...p.shield!, ...over } }],
   });
-  const rows = region(title).getAllByRole("listitem");
-  expect(rows).toHaveLength(2);
-  ["198.51.100.80", "2001:db8:40::/48"].forEach((name, i) => {
-    const link = within(rows[i]).getByRole("link");
-    expect(link).toHaveAccessibleName(name);
-    expect(link).toHaveAttribute("href", "/network");
-  });
-  expect(region(title).queryByText(/example/)).toBeNull();
-  expect(region(title).queryByTitle(/example/)).toBeNull();
-});
-
-const quietProduct = (id: string, over = {}) =>
-  product({ ...clear, id, name: id, ...over });
-
-const closedExposure: ExposureRow = {
-  vulnId: "CVE-2026-9",
-  action: "now",
-  from: hoursAgo(240),
-  to: hoursAgo(48),
-  muted: false,
-};
-
-test.each<[string, Partial<Overview>, string]>([
-  [
-    "products and addresses, the unread by name",
-    {
-      products: [
-        product(),
-        quietProduct("Java"),
-        quietProduct("Immich", { baselined: false }),
-        quietProduct("Outline", { running: [running({ pending: true })] }),
-      ],
-      network: network({
-        watched: [
-          ...watched(1),
-          { id: 9, value: "example.net", standing: "unchecked", feeds: 0 },
-        ],
-      }),
-    },
-    "3 products and 2 addresses had nothing open in these 30 days. 3 are not fully checked yet: Immich, Outline, example.net.",
-  ],
-  [
-    "one of each",
-    {
-      products: [quietProduct("Immich", { baselined: false })],
-      network: network({ watched: watched(1) }),
-    },
-    "1 product and 1 address had nothing open in these 30 days. 1 is not fully checked yet: Immich.",
-  ],
-  [
-    "only addresses when every product has a row",
-    { network: network({ watched: watched(2) }) },
-    "2 addresses had nothing open in these 30 days.",
-  ],
-  [
-    "only products when every address has a row",
-    {
-      products: [quietProduct("Java"), quietProduct("zlib")],
-      network: network({ watched: watched(1), listings: [listing()] }),
-    },
-    "2 products had nothing open in these 30 days.",
-  ],
-  ["nothing when all have a row", {}, ""],
-  [
-    "nothing of the unread that has something open",
-    { products: [product({ baselined: false })] },
-    "",
-  ],
-  [
-    "the unread behind closed rows, without counting them",
-    {
-      products: [
-        quietProduct("Immich", { running: [running({ pending: true })] }),
-        quietProduct("Java"),
-      ],
-      exposure: { Immich: [closedExposure], Java: [closedExposure] },
-      network: network({
-        ended: [listing({ resolvedAt: hoursAgo(48) })],
-        watched: watched(1, { value: "example.net", standing: "unchecked" }),
-      }),
-    },
-    "2 are not fully checked yet: Immich, example.net.",
-  ],
-  [
-    "products, and offers an address when none is watched",
-    { products: [quietProduct("Java")], network: network({ entries: 0 }) },
-    "1 product had nothing open in these 30 days. No address is watched yet. Add an address",
-  ],
-  [
-    "addresses without a product",
-    { products: [], network: network({ watched: watched(1) }) },
-    "1 address had nothing open in these 30 days.",
-  ],
-  [
-    "that nothing is watched at all",
-    { products: [], network: network({ entries: 0 }) },
-    "Nothing on the watchlist. Add an address",
-  ],
-])("the closing sentence says %s", (_, over, want) => {
-  const { container } = show(over);
-  expect(closing(container)).toBe(want);
-});
-
-test("without a row the sentence stands in for the chart", () => {
-  const { container } = show({ products: [quietProduct("Java")] });
-  expect(
-    region(title).getByText("Nothing was open in these 30 days."),
-  ).toBeInTheDocument();
-  expect(container.querySelector(".axis")).toBeNull();
-  expect(closing(container)).toBe(
-    "1 product had nothing open in these 30 days.",
+  expect(container.querySelector(".act-do .l2")!.textContent).toBe(
+    `Runs 1.6.2 on 1 host. ${want}`,
   );
+});
+
+test("a shield row for a version just replaced says it is being checked", () => {
+  show({ products: [exposed({ running: [running({ pending: true })] })] });
+  expect(rowsOf("Needs action")[0]).toHaveTextContent(
+    "The running version is being checked",
+  );
+});
+
+test("a product can have an upgrade and need a shield", () => {
+  show({ products: [{ ...soonProduct("Java"), shield: exposed().shield }] });
+  expect(
+    screen.getByText("2 things need action, 1 of them now"),
+  ).toBeInTheDocument();
+  const rows = rowsOf("Needs action");
+  expect(rows[0]).toHaveTextContent("Take Java offline or shield it");
+  expect(rows[1]).toHaveTextContent("Upgrade Java to 8.3.37");
+  // It stands once, under the more urgent of the two.
+  expect(region("Software").getByText("1 product")).toBeInTheDocument();
+  expect(rowsOf("Software")).toHaveLength(1);
+  expect(rowsOf("Software")[0]).toHaveTextContent("needs action now");
 });
 
 test("what is muted needs no action", () => {
-  const php = product();
-  const soon = { ...php.newest!, vulnId: "CVE-2026-3", level: "soon" } as const;
   show({
     products: [
       product({ due: null }),
       // The upgrade is as urgent as the muted finding.
-      product({ id: "partly", name: "Partly", due: soon }),
+      product({
+        id: "partly",
+        name: "Partly",
+        due: found({ vulnId: "CVE-2026-3", level: "soon" }),
+      }),
     ],
   });
-  const rows = region("Needs action").getAllByRole("listitem");
+  const rows = rowsOf("Needs action");
   expect(rows).toHaveLength(1);
-  expect(rows[0]).toHaveTextContent("Patch soon");
-  expect(rows[0]).toHaveTextContent("Upgrade to 8.3.37");
+  expect(rows[0]).toHaveTextContent("SoonUpgrade Partly to 8.3.37");
   expect(rows[0]).toHaveTextContent("CVE-2026-3");
+  expect(
+    region("Software").getByRole("link", { name: "PHP: clear" }),
+  ).toBeInTheDocument();
+});
+
+test("the software stands in a row and a square per standing", () => {
+  const watch = (name: string) =>
+    quiet(name, { newest: found({ level: "watch" }), level: "watch" });
+  show({
+    products: [
+      quiet("Redis"),
+      watch("Loki"),
+      watch("Caddy"),
+      bazarr(),
+      soonProduct("Java"),
+      soonProduct("Boot"),
+      product(),
+      quiet("Immich", { baselined: false }),
+      quiet("Radarr", { scan: scanNpmError }),
+    ],
+  });
+  const software = region("Software");
+  expect(software.getByText("9 products")).toBeInTheDocument();
+  expect(rowsOf("Software").map((r) => r.textContent)).toEqual([
+    "1needs action nowPHP",
+    "2need action soonJava, Boot",
+    "1waits for a fix, no exploit knownBazarr",
+    "2to watchLoki, Caddy",
+    "3clearAll software",
+  ]);
+  expect(software.getByRole("link", { name: "All software" })).toHaveAttribute(
+    "href",
+    "/software",
+  );
+  expect(software.getByRole("link", { name: "Loki" })).toHaveAttribute(
+    "href",
+    "/p/loki",
+  );
+  const cell = software.getByRole("link", { name: "PHP: needs action now" });
+  expect(cell).toHaveAttribute("href", "/p/php");
+  expect(cell).toHaveAttribute("title", "PHP: needs action now");
+  expect(
+    software.getByRole("link", { name: "Redis: clear" }),
+  ).toBeInTheDocument();
+  // Not called clear before everything was looked at.
+  expect(
+    software.getByRole("link", { name: "Immich: nothing found so far" }),
+  ).toBeInTheDocument();
+  expect(software.getByText(/are not fully checked yet/).textContent).toBe(
+    "2 are not fully checked yet: Immich, Radarr",
+  );
+});
+
+test("nothing is said of checks when all are done", () => {
+  show();
+  expect(screen.queryByText(/not fully checked/)).toBeNull();
+});
+
+test("an empty watchlist says so", () => {
+  show({ products: [] });
+  expect(
+    region("Software").getByText("Nothing on the watchlist."),
+  ).toBeInTheDocument();
+});
+
+test.each<[WatchedRow["standing"][], string]>([
+  [["clean", "clean"], "None is listed on a threat feed"],
+  [["listed", "clean", "clean"], "1 is listed on a threat feed, 2 are clean"],
+  [["listed", "listed"], "2 are listed on a threat feed"],
+  [
+    ["listed", "muted", "unchecked", "clean"],
+    "1 is listed on a threat feed, 1 is listed but muted, 1 is not checked yet, 1 is clean",
+  ],
+  [
+    ["unchecked", "unchecked", "clean"],
+    "None is listed on a threat feed, 2 are not checked yet",
+  ],
+  [["unchecked"], "None is checked yet"],
+])("the network verdict for %j", (standings, want) => {
+  show({
+    network: network({ watched: standings.map((s, i) => entry(i + 1, s)) }),
+  });
+  expect(region("Network").getByText(want)).toBeInTheDocument();
+});
+
+test("every watched address has a row and a square with its standing", () => {
+  show({
+    network: network({
+      watched: [
+        entry(1, "listed"),
+        entry(2, "listed"),
+        entry(3, "muted"),
+        entry(4, "unchecked"),
+        entry(5),
+      ],
+      ended: [
+        listing({
+          subject: "2001:db8:40::/48",
+          firstSeen: hoursAgo(24 * 12 + 1),
+          resolvedAt: hoursAgo(24 * 9 + 1),
+        }),
+        listing({ id: 3, resolvedAt: hoursAgo(24 * 20) }),
+      ],
+    }),
+  });
+  const net = region("Network");
+  expect(net.getByText("5 addresses and domains")).toBeInTheDocument();
+  expect(rowsOf("Network").map((r) => r.textContent)).toEqual([
+    "203.0.113.1on 1 feed",
+    "203.0.113.2on 2 feeds",
+    "203.0.113.3muted",
+    "203.0.113.4not checked yet",
+    "203.0.113.5clean",
+  ]);
+  expect(
+    net.getByRole("link", { name: "203.0.113.2: on 2 feeds" }),
+  ).toHaveAttribute("href", "/network");
+  expect(net.getByText(/^Feeds read/).textContent).toBe(
+    "Feeds read 2 h ago. The last listing ended 9 days ago: 2001:db8:40::/48, 3 days on 2 feeds.",
+  );
+});
+
+test("the network says when no feed was read", () => {
+  show({ network: network({ lastChecked: null }) });
+  expect(region("Network").getByText("No feed read yet.")).toBeInTheDocument();
+});
+
+test("offers to add an address when none is watched", () => {
+  show({ network: network({ watched: [], lastChecked: null }) });
+  const net = region("Network");
+  expect(net.getByText(/No address is watched yet/)).toBeInTheDocument();
+  expect(net.getByRole("link", { name: "Add an address" })).toHaveAttribute(
+    "href",
+    "/network",
+  );
+});
+
+const change = (
+  kind: string,
+  text: string,
+  over: Partial<ActivityRow> = {},
+): ActivityRow => ({
+  at: hoursAgo(24 * 3),
+  kind,
+  productId: "",
+  vulnId: "",
+  text,
+  ...over,
+});
+
+test("what changed links the product, the vulnerability and the address", () => {
+  const php = { productId: "php", vulnId: "CVE-2026-1" };
+  show({
+    activity: [
+      change("finding-new", "CVE-2026-1 affects php 8.3.30 (now)", {
+        ...php,
+        at: new Date().toISOString(),
+      }),
+      change("alert-sent", "Sent: CVE-2026-1 in PHP", php),
+      change("finding-resolved", "CVE-2026-1 no longer affects a/php/b 1", php),
+      change("kev", "CVE-2026-4 is listed in CISA KEV", {
+        vulnId: "CVE-2026-4",
+      }),
+      change("listing-new", "203.0.113.7 listed on blocklist_de"),
+      change("release", "Gone 1.2 released", { productId: "gone" }),
+      change("source-error", "too old", { at: hoursAgo(24 * 31) }),
+    ],
+  });
+  const rows = rowsOf("What changed");
+  expect(rows).toHaveLength(5);
+  expect(rows[0]).toHaveTextContent(/^Today \d\d:\d\dCVE-2026-1 affects php/);
+  expect(within(rows[0]).getByRole("link", { name: "php" })).toHaveAttribute(
+    "href",
+    "/p/php",
+  );
+  expect(
+    within(rows[0]).getByRole("link", { name: "CVE-2026-1" }),
+  ).toHaveAttribute("href", "/v/CVE-2026-1");
+  // A path that holds the name is not the product.
+  expect(rows[1]).toHaveTextContent(
+    /^\d+ [A-Z][a-z]{2}PHP: CVE-2026-1 no longer affects a\/php\/b 1$/,
+  );
+  expect(rows[1].querySelector(".dot-ok")).not.toBeNull();
+  expect(
+    within(rows[2]).getByRole("link", { name: "CVE-2026-4" }),
+  ).toHaveAttribute("href", "/v/CVE-2026-4");
+  expect(rows[2].querySelector(".dot-bad")).not.toBeNull();
+  expect(rows[3]).toHaveTextContent("203.0.113.7 listed on blocklist.de");
+  expect(
+    within(rows[3]).getByRole("link", { name: "203.0.113.7" }),
+  ).toHaveAttribute("href", "/network");
+  expect(rows[4]).toHaveTextContent("Gone 1.2 released");
+  expect(within(rows[4]).queryByRole("link")).toBeNull();
+});
+
+test("what changed shows the newest rows, or that there are none", () => {
+  const { unmount } = show({
+    activity: Array.from({ length: 12 }, (_, i) =>
+      change("release", `PHP 8.3.${i} released`, { productId: "php" }),
+    ),
+  });
+  const rows = rowsOf("What changed");
+  expect(rows).toHaveLength(8);
+  expect(rows[0]).toHaveTextContent("PHP 8.3.0 released");
+  unmount();
+  show({ activity: [] });
+  expect(
+    region("What changed").getByText("Nothing changed in the last 30 days."),
+  ).toBeInTheDocument();
 });
 
 test.each<[string, Partial<Overview>]>([
-  ["a product", { products: [product({ ...clear, baselined: false })] }],
+  ["a product", { products: [quiet("PHP", { baselined: false })] }],
   [
     "an address",
     { products: [product(clear)], network: network({ unchecked: 1 }) },
@@ -352,6 +492,9 @@ test.each<[string, Partial<Overview>]>([
 ])("no all-clear while %s is not checked", (_, over) => {
   show(over);
   expect(screen.getByText(/^Nothing found so far/)).toBeInTheDocument();
+  expect(
+    region("Needs action").getByText(/What the open checks find/),
+  ).toBeInTheDocument();
   expect(screen.queryByText("Nothing needs action")).toBeNull();
   expect(screen.queryByText(/Nothing to install/)).toBeNull();
 });
@@ -364,51 +507,14 @@ test("nothing found and everything checked is an all-clear", () => {
   ).toBeInTheDocument();
 });
 
-test("offers to add an address when none is watched", () => {
-  show({ network: network({ entries: 0, lastChecked: null }) });
-  expect(
-    region(title).getByRole("link", { name: "Add an address" }),
-  ).toHaveAttribute("href", "/network");
-});
-
-// bonesOf counts the rows of the placeholder.
-const bonesOf = (container: HTMLElement) =>
-  container.querySelectorAll(".hist-rows > li .hist-name .skeleton").length;
-
-test("the placeholder has as many rows as the last visit and claims nothing", () => {
-  show({ network: network({ listings: [listing()] }) }).unmount();
+test("the placeholder has the page's parts and claims nothing", () => {
   const { container } = show({}, { data: undefined });
-  expect(bonesOf(container)).toBe(2);
-  expect(screen.getByText(title)).toBeInTheDocument();
-  expect(screen.getByText("today")).toBeInTheDocument();
-  expect(container.querySelectorAll(".hist-closing .skeleton")).toHaveLength(1);
-  expect(screen.queryByText(/clean|Nothing/)).toBeNull();
+  for (const part of [".actions", ".stand", ".addr", ".changes"])
+    expect(container.querySelector(`${part} .skeleton`)).not.toBeNull();
+  expect(screen.queryByText(/clean|clear|Nothing/)).toBeNull();
   expect(
     screen.getByRole("heading", { level: 1, name: "Overview" }),
   ).toBeInTheDocument();
-});
-
-test("the placeholder has no chart after a visit without rows", () => {
-  show({ products: [] }).unmount();
-  const { container } = show({}, { data: undefined });
-  expect(container.querySelector(".axis")).toBeNull();
-  expect(container.querySelectorAll(".hist-none .skeleton")).toHaveLength(1);
-});
-
-test("works without storage", () => {
-  const get = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
-    throw new Error("denied");
-  });
-  const set = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
-    throw new Error("denied");
-  });
-  const { container, unmount } = show({}, { data: undefined });
-  expect(bonesOf(container)).toBe(8);
-  unmount();
-  show();
-  expect(region(title).getAllByRole("listitem")).toHaveLength(1);
-  get.mockRestore();
-  set.mockRestore();
 });
 
 test("a failed load can be retried", () => {

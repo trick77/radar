@@ -1,6 +1,21 @@
 // A finding's signals as words; what is exploited or critical stands out.
 import type { FindingRow, Severity } from "../api/types";
 
+const triggerWords: Record<string, string> = {
+  compromised: "the release itself is compromised",
+  kev: "exploited in the wild",
+  exploit: "public exploit",
+  critical: "critical severity",
+  epss: "likely to be exploited",
+  high: "high severity",
+};
+
+// triggerText says why a finding has its level: "exploited in the wild,
+// critical severity", "" when nothing speaks for urgency.
+export function triggerText(triggers: string[]): string {
+  return triggers.map((t) => triggerWords[t] ?? t).join(", ");
+}
+
 export function SeverityWord({ severity }: { severity: Severity }) {
   if (severity === "none") return null;
   return (

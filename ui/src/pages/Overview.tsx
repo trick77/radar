@@ -1,22 +1,32 @@
-// The overview: what was open over the last 30 days, then what needs action. All
-// of it comes with one answer, and the list of open length stands last, so
-// nothing moves once the page is there.
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+// The overview is a briefing: what to do first, then how every product and every
+// watched address stands, then what changed. All of it comes with one answer,
+// and the placeholder has its measures, so nothing moves once the page is there.
+import { Fragment, type ReactNode } from "react";
 
 import type {
   Action,
+  ActivityRow,
   ListingRow,
   NewestFinding,
   Overview,
   ProductRow,
+  RunningRow,
   WatchedRow,
 } from "../api/types";
+import { Dot } from "../components/Dot";
 import { Empty } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
-import { History, HistoryBones, historyRows } from "../components/History";
-import { actions, LevelBadge } from "../components/LevelBadge";
-import { feedsText, ListingBadge } from "../components/Listing";
-import { age, useNow } from "../components/RelTime";
+import { actions } from "../components/LevelBadge";
+import { feedName, feedsText } from "../components/Listing";
+import {
+  age,
+  formatDateTime,
+  RelTime,
+  span,
+  useNow,
+} from "../components/RelTime";
+import { triggerText } from "../components/SignalChips";
+import { noFixWords } from "../components/Upgrade";
 import type { ApiState } from "../data";
 import { Link, usePageTitle } from "../router";
 import {
@@ -38,110 +48,54 @@ export {
 } from "./Software";
 
 const productUrl = (id: string) => `/p/${encodeURIComponent(id)}`;
+const vulnUrl = (id: string) => `/v/${encodeURIComponent(id)}`;
 
 function halfChecked(p: ProductRow): boolean {
   return !p.baselined || beingChecked(p) || scanIncomplete(p);
 }
 
-const historyTitle = "Open over the last 30 days";
-
-// The number of rows of the last visit, so the placeholder is as tall as what
-// replaces it.
-const rowsKey = "radar.rows";
-
-function lastRows(): number {
-  try {
-    const n = parseInt(localStorage.getItem(rowsKey) ?? "", 10);
-    return n >= 0 && n < 1000 ? n : 8;
-  } catch {
-    return 8;
-  }
-}
-
 const count = (n: number, one: string, many: string) =>
   `${n} ${n === 1 ? one : many}`;
 
-// Closing counts what has no row in the history and names what was not fully
-// looked at, of that and of what has only a closed row.
-function Closing({
-  data: { products, network },
-  quietProducts,
-  quietEntries,
-  closedProducts,
-  closedEntries,
-}: {
-  data: Overview;
-  quietProducts: ProductRow[];
-  quietEntries: WatchedRow[];
-  closedProducts: ProductRow[];
-  closedEntries: WatchedRow[];
-}) {
-  const quiet = [
-    quietProducts.length > 0 &&
-      count(quietProducts.length, "product", "products"),
-    quietEntries.length > 0 &&
-      count(quietEntries.length, "address", "addresses"),
-  ].filter((s) => s !== false);
-  const unread = [
-    ...[...quietProducts, ...closedProducts]
-      .filter(halfChecked)
-      .map((p) => <b key={`p${p.id}`}>{p.name}</b>),
-    ...[...quietEntries, ...closedEntries]
-      .filter((w) => w.standing === "unchecked")
-      .map((w) => (
-        <b key={`w${w.id}`} className="ver">
-          {w.value}
-        </b>
-      )),
-  ];
-  return (
-    <p className="hist-closing">
-      {quiet.length > 0 &&
-        `${quiet.join(" and ")} had nothing open in these 30 days. `}
-      {unread.length > 0 && (
-        <>
-          {unread.length} {unread.length === 1 ? "is" : "are"} not fully checked
-          yet:{" "}
-          {unread.map((name, i) => (
-            <Fragment key={name.key}>
-              {i > 0 && ", "}
-              {name}
-            </Fragment>
-          ))}
-          .{" "}
-        </>
-      )}
-      {network.entries === 0 && (
-        <>
-          {products.length === 0
-            ? "Nothing on the watchlist."
-            : "No address is watched yet."}{" "}
-          <Link to="/network" className="underline">
-            Add an address
-          </Link>
-        </>
-      )}
-    </p>
-  );
+const isAre = (n: number) => (n === 1 ? "is" : "are");
+
+// Listed joins what it is given with commas.
+function Listed({ of }: { of: { key: string; node: ReactNode }[] }) {
+  return of.map(({ key, node }, i) => (
+    <Fragment key={key}>
+      {i > 0 && ", "}
+      {node}
+    </Fragment>
+  ));
 }
 
 type Item = { urgent: boolean; since: string } & (
-  { product: ProductRow; due: NewestFinding } | { listing: ListingRow }
+  | { product: ProductRow; due: NewestFinding }
+  | { product: ProductRow; shield: NewestFinding }
+  | { listing: ListingRow }
 );
 
-// needsAction is a row per product to upgrade and per listing, without what is
-// muted, now before soon, the newest first. A listing counts as now.
+// needsAction is a row per product to upgrade, per product to shield and per
+// listing, without what is muted, now before soon, the newest first. A shield
+// and a listing count as now.
 function needsAction(o: Overview): Item[] {
   const items: Item[] = [];
-  for (const p of o.products) {
-    const due = p.due;
-    if (due?.level !== "now" && due?.level !== "soon") continue;
+  for (const product of o.products) {
     // The exposure starts where the finding of an earlier version did.
-    const since =
-      (o.exposure[p.id] ?? []).find(
-        (r) => r.to === null && r.vulnId === due.vulnId,
-      )?.from ?? due.firstSeen;
-    items.push({ urgent: due.level === "now", since, product: p, due });
+    const since = (f: NewestFinding) =>
+      (o.exposure[product.id] ?? []).find(
+        (r) => r.to === null && r.vulnId === f.vulnId,
+      )?.from ?? f.firstSeen;
+    const { due, shield } = product;
+    if (due?.level === "now" || due?.level === "soon")
+      items.push({
+        urgent: due.level === "now",
+        since: since(due),
+        product,
+        due,
+      });
+    if (shield)
+      items.push({ urgent: true, since: since(shield), product, shield });
   }
   for (const l of o.network.listings) {
     if (!l.muted) items.push({ urgent: true, since: l.firstSeen, listing: l });
@@ -152,10 +106,35 @@ function needsAction(o: Overview): Item[] {
   );
 }
 
-// What is what to install for a product, a line per running version that has
-// an upgrade at least as urgent as level. An upgrade's own level counts muted
-// findings too.
-function What({ p, level }: { p: ProductRow; level: Action }) {
+function ProductLink({ p }: { p: ProductRow }) {
+  return <Link to={productUrl(p.id)}>{p.name}</Link>;
+}
+
+// Runs says which versions run, on how many hosts where hosts report them.
+function Runs({ rows }: { rows: RunningRow[] }) {
+  if (rows.length === 0) return null;
+  return (
+    <>
+      Runs{" "}
+      <Listed
+        of={rows.map((r) => ({
+          key: r.version,
+          node: (
+            <>
+              <span className="ver">{r.version}</span>
+              {r.hosts > 0 && ` on ${count(r.hosts, "host", "hosts")}`}
+            </>
+          ),
+        }))}
+      />
+    </>
+  );
+}
+
+// Upgrades is what to install for a product, a line per running version that
+// has an upgrade at least as urgent as level. An upgrade's own level counts
+// muted findings too.
+function Upgrades({ p, level }: { p: ProductRow; level: Action }) {
   const due = p.running.flatMap((r) =>
     r.upgrade && actions.indexOf(r.upgrade.level) <= actions.indexOf(level)
       ? [{ r, u: r.upgrade }]
@@ -164,7 +143,7 @@ function What({ p, level }: { p: ProductRow; level: Action }) {
   if (due.length === 0)
     return (
       <>
-        <span className="act-what">No upgrade known yet</span>
+        No upgrade known yet for <ProductLink p={p} />
         <span className="l2">
           {findingsStale(p)
             ? "The running version is being checked"
@@ -176,113 +155,452 @@ function What({ p, level }: { p: ProductRow; level: Action }) {
     const libs = u.version === "" || u.componentsFirst;
     return (
       <div key={r.version}>
-        <span className="act-what">
-          {libs ? (
-            `Update ${names(u.components)}`
-          ) : (
-            <>
-              Upgrade to <span className="ver">{u.version}</span>
-            </>
-          )}
-        </span>
+        {libs ? (
+          <>
+            Update <span className="ver">{names(u.components)}</span> in{" "}
+            <ProductLink p={p} />
+          </>
+        ) : (
+          <>
+            Upgrade <ProductLink p={p} /> to{" "}
+            <span className="ver">{u.version}</span>
+          </>
+        )}
         <span className="l2">
-          {p.running.length > 1 && (
-            <>
-              From <span className="ver">{r.version}</span>
-              {!libs && ", "}
-            </>
-          )}
-          {!libs &&
-            (p.running.length > 1
-              ? closesText(u).replace(/^C/, "c")
-              : closesText(u))}
+          <Runs rows={[r]} />
+          {!libs && `, ${closesText(u).replace(/^C/, "c")}`}
         </span>
       </div>
     );
   });
 }
 
+// Shield is what is left to do when no release fixes what is urgent now.
+function Shield({ p, f }: { p: ProductRow; f: NewestFinding }) {
+  const why = f.nofixReason && f.nofixReason !== "unknown";
+  return (
+    <>
+      Take <ProductLink p={p} /> offline or shield it
+      <span className="l2">
+        <Runs rows={p.running} />
+        {p.running.length > 0 && ". "}
+        {findingsStale(p)
+          ? "The running version is being checked"
+          : `No release fixes it yet${why ? `: ${noFixWords(f.nofixReason, f.fixedIn, f.nofixRelease).sub}` : ""}`}
+      </span>
+    </>
+  );
+}
+
 function ActionRow({
-  badge,
-  who,
-  sub,
+  tone,
+  mark,
   what,
   why,
-  whySub,
   since,
 }: {
-  badge: ReactNode;
-  who: ReactNode;
-  sub: ReactNode;
+  tone?: "now" | "soon";
+  mark: ReactNode;
   what: ReactNode;
   why: ReactNode;
-  whySub: ReactNode;
-  since: string;
+  since?: string;
 }) {
   const now = useNow();
   return (
     <li>
-      <div className="act-badge">{badge}</div>
-      <div>
-        <span className="act-who">{who}</span>
-        <span className="l2">{sub}</span>
-      </div>
+      <div className={tone ? `act-mark act-${tone}` : "act-mark"}>{mark}</div>
       <div className="act-do">{what}</div>
-      <div className="act-why">
-        {why}
-        <span className="l2">{whySub}</span>
-      </div>
-      <div className="act-age">{since && age(since, now)}</div>
+      <div className="act-why">{why}</div>
+      <div className="act-age">{since && `open ${age(since, now)}`}</div>
     </li>
   );
 }
 
-function ProductAction({
-  p,
-  due,
-  since,
-}: {
-  p: ProductRow;
-  due: NewestFinding;
-  since: string;
-}) {
+function FindingWhy({ f }: { f: NewestFinding }) {
+  const triggers = triggerText(f.triggers);
+  return (
+    <>
+      {clip(f.summary || f.vulnId, 90)}
+      <span className="l2">
+        <Link to={vulnUrl(f.vulnId)} className="ver">
+          {f.vulnId}
+        </Link>
+        {triggers && `, ${triggers}`}
+      </span>
+    </>
+  );
+}
+
+function Todo({ item: i }: { item: Item }) {
+  if ("listing" in i) {
+    const l = i.listing;
+    const feeds = feedsText(l);
+    return (
+      <ActionRow
+        tone="now"
+        mark="Listed"
+        what={
+          <>
+            Check the host behind{" "}
+            <Link to="/network" className="ver">
+              {l.subject}
+            </Link>
+            <span className="l2">{l.names.join(", ")}</span>
+          </>
+        }
+        why={feeds.charAt(0).toUpperCase() + feeds.slice(1)}
+        since={i.since}
+      />
+    );
+  }
+  if ("shield" in i)
+    return (
+      <ActionRow
+        tone="now"
+        mark="No fix"
+        what={<Shield p={i.product} f={i.shield} />}
+        why={<FindingWhy f={i.shield} />}
+        since={i.since}
+      />
+    );
   return (
     <ActionRow
-      badge={<LevelBadge level={due.level} />}
-      who={<Link to={productUrl(p.id)}>{p.name}</Link>}
-      sub={
-        <span className="ver">
-          {p.running.map((r) => r.version).join(", ")}
-        </span>
-      }
-      what={<What p={p} level={due.level} />}
-      why={clip(due.summary || due.vulnId, 90)}
-      whySub={
-        <Link to={`/v/${encodeURIComponent(due.vulnId)}`} className="code">
-          {due.vulnId}
-        </Link>
-      }
-      since={since}
+      tone={i.urgent ? "now" : "soon"}
+      mark={i.urgent ? "Now" : "Soon"}
+      what={<Upgrades p={i.product} level={i.due.level} />}
+      why={<FindingWhy f={i.due} />}
+      since={i.since}
     />
   );
 }
 
-function ListingAction({ l }: { l: ListingRow }) {
-  const feeds = feedsText(l);
+const itemKey = (i: Item) =>
+  "listing" in i
+    ? `l${i.listing.id}`
+    : `${"shield" in i ? "s" : "p"}${i.product.id}`;
+
+type Standing = Action | "clear";
+
+const standings: Standing[] = [...actions, "clear"];
+
+// standingWords are said of one product and of several.
+const standingWords: Record<Standing, [string, string]> = {
+  now: ["needs action now", "need action now"],
+  soon: ["needs action soon", "need action soon"],
+  nofix: [
+    "waits for a fix, no exploit known",
+    "wait for a fix, no exploit known",
+  ],
+  watch: ["to watch", "to watch"],
+  clear: ["clear", "clear"],
+};
+
+// standingOf is how a product stands by what is not muted: a product to shield
+// needs action now, whatever else is due.
+function standingOf(p: ProductRow): Standing {
+  return p.shield ? "now" : (p.due?.level ?? "clear");
+}
+
+// Square is a state as a colour; the words are beside it or in its title.
+function Square({ tone }: { tone: Standing | WatchedRow["standing"] }) {
+  return <i className={`sq sq-${tone}`} aria-hidden="true" />;
+}
+
+function Cell({
+  to,
+  tone,
+  text,
+}: {
+  to: string;
+  tone: Standing | WatchedRow["standing"];
+  text: string;
+}) {
   return (
-    <ActionRow
-      badge={<ListingBadge listing={l} />}
-      who={
-        <Link to="/network" className="ver">
-          {l.subject}
-        </Link>
-      }
-      sub={l.names.join(", ")}
-      what={<span className="act-what">Check the host</span>}
-      why={feeds.charAt(0).toUpperCase() + feeds.slice(1)}
-      whySub={null}
-      since={l.firstSeen}
-    />
+    <Link to={to} title={text} aria-label={text}>
+      <Square tone={tone} />
+    </Link>
+  );
+}
+
+function Software({ products }: { products: ProductRow[] }) {
+  const groups = standings
+    .map((s) => ({ s, of: products.filter((p) => standingOf(p) === s) }))
+    .filter((g) => g.of.length > 0);
+  const unread = products.filter(halfChecked);
+  return (
+    <section aria-label="Software">
+      <h2 className="h2 h2-line">
+        Software <small>{count(products.length, "product", "products")}</small>
+      </h2>
+      {products.length === 0 && (
+        <p className="state">Nothing on the watchlist.</p>
+      )}
+      <div className="cells">
+        {groups.flatMap(({ s, of }) =>
+          of.map((p) => (
+            <Cell
+              key={p.id}
+              to={productUrl(p.id)}
+              tone={s}
+              text={`${p.name}: ${s === "clear" && halfChecked(p) ? "nothing found so far" : standingWords[s][0]}`}
+            />
+          )),
+        )}
+      </div>
+      <ul className="plainlist stand">
+        {groups.map(({ s, of }) => (
+          <li key={s}>
+            <Square tone={s} />
+            <b>{of.length}</b>
+            <span>{standingWords[s][of.length === 1 ? 0 : 1]}</span>
+            <span className="stand-names">
+              {s === "clear" ? (
+                <Link to="/software">All software</Link>
+              ) : (
+                <Listed
+                  of={of.map((p) => ({
+                    key: p.id,
+                    node: <ProductLink p={p} />,
+                  }))}
+                />
+              )}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {unread.length > 0 && (
+        <p className="stand-note">
+          {unread.length} {isAre(unread.length)} not fully checked yet:{" "}
+          <Listed
+            of={unread.map((p) => ({ key: p.id, node: <b>{p.name}</b> }))}
+          />
+        </p>
+      )}
+    </section>
+  );
+}
+
+function watchedText(w: WatchedRow): string {
+  switch (w.standing) {
+    case "listed":
+      return `on ${count(w.feeds, "feed", "feeds")}`;
+    case "unchecked":
+      return "not checked yet";
+    default:
+      return w.standing;
+  }
+}
+
+// verdict is how the watched entries stand, in one sentence.
+function verdict(watched: WatchedRow[]): string {
+  const of = (s: WatchedRow["standing"]) =>
+    watched.filter((w) => w.standing === s).length;
+  const [listed, muted, unchecked, clean] = [
+    of("listed"),
+    of("muted"),
+    of("unchecked"),
+    of("clean"),
+  ];
+  if (unchecked === watched.length) return "None is checked yet";
+  const parts = [
+    listed > 0 && `${listed} ${isAre(listed)} listed on a threat feed`,
+    muted > 0 && `${muted} ${isAre(muted)} listed but muted`,
+    listed + muted === 0 && "None is listed on a threat feed",
+    unchecked > 0 && `${unchecked} ${isAre(unchecked)} not checked yet`,
+    listed + muted > 0 && clean > 0 && `${clean} ${isAre(clean)} clean`,
+  ];
+  return parts.filter((p) => p !== false).join(", ");
+}
+
+// LastEnded is the last listing that ended: how long ago and what it was.
+function LastEnded({ l }: { l: ListingRow }) {
+  const now = useNow();
+  if (l.resolvedAt === null) return null;
+  return (
+    <>
+      {" "}
+      The last listing ended {span(l.resolvedAt, now)} ago:{" "}
+      <b className="ver">{l.subject}</b>,{" "}
+      {age(l.firstSeen, Date.parse(l.resolvedAt))} on{" "}
+      {count(l.feeds.length, "feed", "feeds")}.
+    </>
+  );
+}
+
+function Network({ network: n }: { network: Overview["network"] }) {
+  return (
+    <section aria-label="Network">
+      <h2 className="h2 h2-line">
+        Network{" "}
+        <small>
+          {count(n.entries, "address or domain", "addresses and domains")}
+        </small>
+      </h2>
+      {n.entries === 0 ? (
+        <p className="state">
+          No address is watched yet.{" "}
+          <Link to="/network" className="underline">
+            Add an address
+          </Link>
+        </p>
+      ) : (
+        <>
+          <div className="cells">
+            {n.watched.map((w) => (
+              <Cell
+                key={w.id}
+                to="/network"
+                tone={w.standing}
+                text={`${w.value}: ${watchedText(w)}`}
+              />
+            ))}
+          </div>
+          <p className="state">{verdict(n.watched)}</p>
+          <ul className="plainlist addr">
+            {n.watched.map((w) => (
+              <li key={w.id}>
+                <Square tone={w.standing} />
+                <Link to="/network" className="ver">
+                  {w.value}
+                </Link>
+                <span className={w.standing === "listed" ? "bad-t" : undefined}>
+                  {watchedText(w)}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <p className="stand-note">
+            {n.lastChecked ? (
+              <>
+                Feeds read <RelTime at={n.lastChecked} />.
+              </>
+            ) : (
+              "No feed read yet."
+            )}
+            {n.ended.length > 0 && <LastEnded l={n.ended[0]} />}
+          </p>
+        </>
+      )}
+    </section>
+  );
+}
+
+// tones are the kinds of activity with a colour: worse, a warning, better.
+const tones: Record<string, "bad" | "warn" | "ok"> = {
+  kev: "bad",
+  exploit: "bad",
+  "listing-new": "bad",
+  "listing-feed": "bad",
+  "level-up": "warn",
+  "source-error": "warn",
+  "alert-failed": "warn",
+  "hook-failed": "warn",
+  "finding-resolved": "ok",
+  "fix-available": "ok",
+  "listing-resolved": "ok",
+};
+
+const changesMax = 8;
+const changesMs = 30 * 24 * 3_600_000;
+
+// changeDay is "Today 14:10", "27 Dec" on any other day.
+function changeDay(iso: string, now: number): string {
+  const d = new Date(iso);
+  if (d.toDateString() === new Date(now).toDateString())
+    return `Today ${formatDateTime(iso).slice(-5)}`;
+  return `${d.getDate()} ${d.toLocaleString("en-US", { month: "short" })}`;
+}
+
+// linkWord links the first place parts name word, as a word of its own: the
+// product radar is not the one in github.com/trick77/radar.
+function linkWord(
+  parts: ReactNode[],
+  word: string,
+  to: string,
+  className?: string,
+): { parts: ReactNode[]; found: boolean } {
+  const plain = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`(?<![\\w./-])${plain}(?![\\w/-]|\\.\\w)`, "i");
+  for (const [i, part] of parts.entries()) {
+    const m = typeof part === "string" ? re.exec(part) : null;
+    if (typeof part !== "string" || !m) continue;
+    return {
+      found: true,
+      parts: [
+        ...parts.slice(0, i),
+        part.slice(0, m.index),
+        <Link key={to} to={to} className={className}>
+          {m[0]}
+        </Link>,
+        part.slice(m.index + m[0].length),
+        ...parts.slice(i + 1),
+      ],
+    };
+  }
+  return { parts, found: false };
+}
+
+// ChangeText is the hub's sentence with the product, the vulnerability or the
+// address in it linked; a product it does not name goes in front.
+function ChangeText({ a, product }: { a: ActivityRow; product?: ProductRow }) {
+  if (a.kind.startsWith("listing-")) {
+    const text = a.text.replace(
+      / listed on (\S+)$/,
+      (_, feed: string) => ` listed on ${feedName(feed)}`,
+    );
+    return linkWord([text], text.split(" ")[0], "/network", "ver").parts;
+  }
+  let parts: ReactNode[] = [a.text];
+  if (a.vulnId)
+    parts = linkWord(parts, a.vulnId, vulnUrl(a.vulnId), "ver").parts;
+  if (!product) return parts;
+  const named = linkWord(parts, product.name, productUrl(product.id));
+  if (named.found) return named.parts;
+  return (
+    <>
+      <ProductLink p={product} />: {parts}
+    </>
+  );
+}
+
+const changesTitle = (
+  <h2 className="h2 h2-line">
+    What changed <small>last 30 days</small>
+  </h2>
+);
+
+function Changes({ data }: { data: Overview }) {
+  const now = useNow();
+  // A sent alert repeats the change it is about.
+  const rows = data.activity
+    .filter(
+      (a) => a.kind !== "alert-sent" && Date.parse(a.at) >= now - changesMs,
+    )
+    .slice(0, changesMax);
+  return (
+    <section aria-label="What changed">
+      {changesTitle}
+      {rows.length === 0 ? (
+        <Empty>Nothing changed in the last 30 days.</Empty>
+      ) : (
+        <ol className="plainlist changes">
+          {rows.map((a, i) => (
+            <li key={`${a.at}-${i}`}>
+              <time dateTime={a.at} title={formatDateTime(a.at)}>
+                {changeDay(a.at, now)}
+              </time>
+              <Dot tone={tones[a.kind]} />
+              <span>
+                <ChangeText
+                  a={a}
+                  product={data.products.find((p) => p.id === a.productId)}
+                />
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
   );
 }
 
@@ -290,36 +608,104 @@ function Bone({ w }: { w: number }) {
   return <span className="bone skeleton" style={{ width: w }} />;
 }
 
+const nth = (n: number) => Array.from({ length: n }, (_, i) => i);
+
+function CellBones({ n }: { n: number }) {
+  return (
+    <div className="cells">
+      {nth(n).map((i) => (
+        <i key={i} className="sq" />
+      ))}
+    </div>
+  );
+}
+
 // Loading has the measures of what replaces it.
 function Loading() {
-  const [rows] = useState(lastRows);
   return (
     <div aria-hidden="true">
       <p className="lead say lead-line">
         <Bone w={230} />
       </p>
-      <div className="h2">{historyTitle}</div>
-      <HistoryBones n={rows} />
-      <p className="hist-closing">
-        <Bone w={420} />
-      </p>
-      <div className="sec">
-        <div className="h2">Needs action</div>
-      </div>
-      <ul className="panel plainlist actions">
-        {[1, 2, 3].map((i) => (
+      <ul className="plainlist actions">
+        {nth(3).map((i) => (
           <ActionRow
             key={i}
-            badge={<Bone w={84} />}
-            who={<Bone w={110} />}
-            sub={<Bone w={60} />}
-            what={<Bone w={150} />}
-            why={<Bone w={240} />}
-            whySub={<Bone w={110} />}
-            since=""
+            mark={<Bone w={40} />}
+            what={
+              <>
+                <Bone w={210} />
+                <span className="l2">
+                  <Bone w={170} />
+                </span>
+              </>
+            }
+            why={
+              <>
+                <Bone w={260} />
+                <span className="l2">
+                  <Bone w={120} />
+                </span>
+              </>
+            }
           />
         ))}
       </ul>
+      <div className="brief">
+        <div>
+          <div className="h2 h2-line">
+            Software <Bone w={70} />
+          </div>
+          <CellBones n={24} />
+          <ul className="plainlist stand">
+            {nth(5).map((i) => (
+              <li key={i}>
+                <i className="sq" />
+                <b />
+                <span>
+                  <Bone w={130} />
+                </span>
+                <span className="stand-names">
+                  <Bone w={160} />
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+        <div>
+          <div className="h2 h2-line">
+            Network <Bone w={130} />
+          </div>
+          <CellBones n={8} />
+          <p className="state">
+            <Bone w={200} />
+          </p>
+          <ul className="plainlist addr">
+            {nth(8).map((i) => (
+              <li key={i}>
+                <i className="sq" />
+                <span>
+                  <Bone w={130} />
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+      {changesTitle}
+      <ol className="plainlist changes">
+        {nth(changesMax).map((i) => (
+          <li key={i}>
+            <span>
+              <Bone w={60} />
+            </span>
+            <Dot />
+            <span>
+              <Bone w={320} />
+            </span>
+          </li>
+        ))}
+      </ol>
     </div>
   );
 }
@@ -330,15 +716,6 @@ function Loaded({ data }: { data: Overview }) {
   const now = items.filter((i) => i.urgent).length;
   // Nothing found is an all-clear only once everything was looked at.
   const unread = products.some(halfChecked) || network.unchecked > 0;
-  const clock = useNow();
-  const { rows, ...rest } = historyRows(data, clock);
-  useEffect(() => {
-    try {
-      localStorage.setItem(rowsKey, String(rows.length));
-    } catch {
-      // No storage: the placeholder keeps its default.
-    }
-  }, [rows.length]);
   return (
     <>
       <p className="lead say lead-line">
@@ -348,43 +725,26 @@ function Loaded({ data }: { data: Overview }) {
             : "Nothing needs action"
           : `${count(items.length, "thing needs", "things need")} action, ${now === items.length ? (now === 1 ? "now" : "all of them now") : now === 0 ? "none of them now" : `${now} of them now`}`}
       </p>
-      <section aria-label={historyTitle}>
-        <h2 className="h2">{historyTitle}</h2>
-        <History rows={rows} now={clock} />
-        <Closing data={data} {...rest} />
-      </section>
       <section aria-label="Needs action">
-        <div className="sec">
-          <h2 className="h2">Needs action</h2>
-          <p className="end">
-            <Link to="/findings">All findings</Link>
-          </p>
-        </div>
         {items.length === 0 ? (
-          <div className="panel">
-            <Empty>
-              {unread
-                ? "Nothing so far. What the open checks find shows up here."
-                : "Nothing to install and no address to look after."}
-            </Empty>
-          </div>
+          <p className="actions-none">
+            {unread
+              ? "Nothing so far. What the open checks find shows up here."
+              : "Nothing to install and no address to look after."}
+          </p>
         ) : (
-          <ul className="panel plainlist actions">
-            {items.map((i) =>
-              "product" in i ? (
-                <ProductAction
-                  key={`p${i.product.id}`}
-                  p={i.product}
-                  due={i.due}
-                  since={i.since}
-                />
-              ) : (
-                <ListingAction key={`l${i.listing.id}`} l={i.listing} />
-              ),
-            )}
+          <ul className="plainlist actions">
+            {items.map((i) => (
+              <Todo key={itemKey(i)} item={i} />
+            ))}
           </ul>
         )}
       </section>
+      <div className="brief">
+        <Software products={products} />
+        <Network network={network} />
+      </div>
+      <Changes data={data} />
     </>
   );
 }

@@ -81,6 +81,8 @@
     transparent 1px 4px
   );
   --hatch-line: inset 0 0 0 1px rgb(217 83 79 / 0.65);
+  /* A square with nothing to say: there, but below everything that has. */
+  --square: #3d3d3a;
   /* The line down the left of a row that asks for something. */
   --mark-now: linear-gradient(var(--color-now), var(--color-now));
   --mark-soon: linear-gradient(var(--color-soon), var(--color-soon));
@@ -280,10 +282,11 @@ body {
     color: var(--color-text);
   }
   .lead.say {
-    max-width: 24ch;
+    max-width: 18ch;
     margin-top: 0;
     color: var(--color-ink);
-    font: 400 44px/1.1 var(--font-serif);
+    font: 400 clamp(34px, 4.4vw, 50px) / 1.04 var(--font-serif);
+    letter-spacing: -0.015em;
     text-wrap: balance;
   }
   .h2 {
@@ -467,7 +470,6 @@ body {
 
   /* The line down the left of a row that asks for something: solid for an
      action, broken where there is nothing to install. A muted row has none. */
-  .actions > li,
   .nets > li,
   .lane,
   .t td:first-child {
@@ -475,13 +477,11 @@ body {
     background-size: 2px 100%;
     background-repeat: no-repeat;
   }
-  .actions > li:has(.act-badge .do-now),
   .nets > li:has(.hit .do-now),
   .lane-now,
   .t tr:has(> td:first-child .do-now) {
     --mark: var(--mark-now);
   }
-  .actions > li:has(.act-badge .do-soon),
   .lane-soon,
   .t tr:has(> td:first-child .do-soon) {
     --mark: var(--mark-soon);
@@ -1640,7 +1640,7 @@ body {
     text-align: right;
   }
   /* An IPv6 address or a list of versions is longer than its column. */
-  :is(.nets, .actions, .hist-closing) .ver {
+  :is(.nets, .actions, .brief, .changes) .ver {
     white-space: normal;
   }
   .hit {
@@ -1651,17 +1651,16 @@ body {
     align-items: baseline;
   }
 
-  /* The overview: a row per product or address over the last 30 days, then what
-     needs action. Placeholders share the measures, so nothing moves when the
-     answer comes. */
+  /* The overview: what to do, how everything stands, what changed. Placeholders
+     share the measures, so nothing moves when the answer comes. */
   .lead-line {
     min-height: 24px;
     line-height: 24px;
   }
   /* The sentence runs over two lines in all but the shortest case. */
   .lead.say.lead-line {
-    min-height: 2.2em;
-    line-height: 1.1;
+    min-height: 2.08em;
+    line-height: 1.04;
   }
   /* In a line of text, so the line keeps its height. */
   .bone.skeleton {
@@ -1669,145 +1668,194 @@ body {
     max-width: 100%;
     vertical-align: middle;
   }
-  .hist {
-    --hist-name: 300px;
+  .actions {
+    margin-top: 36px;
     border-top: 1px solid var(--color-line);
-  }
-  .hist-plot {
-    position: relative;
-  }
-  .hist-lines {
-    position: absolute;
-    inset: 0 0 0 var(--hist-name);
-  }
-  .hist-today {
-    right: 0;
-  }
-  /* The gap before the closed rows is there without them too: the placeholder
-     does not know how many of its rows are closed. */
-  .hist-rows {
-    position: relative;
-    padding: 6px 0 14px;
-  }
-  .hist-rows:has(li:not(.over) + .over) {
-    padding-bottom: 0;
-  }
-  .hist-rows li:not(.over) + .over {
-    margin-top: 14px;
-  }
-  .hist-rows > li {
-    display: grid;
-    grid-template-columns: var(--hist-name) minmax(0, 1fr);
-    align-items: center;
-    height: 36px;
-  }
-  .hist-name {
-    padding-right: 16px;
-    color: var(--color-ink);
-    font-size: 15.5px;
-    line-height: 36px;
-  }
-  .hist-name a {
-    display: block;
-    width: fit-content;
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .over .hist-name {
-    color: var(--color-muted);
-  }
-  .hist-bar {
-    position: relative;
-    height: 10px;
-  }
-  .hist-bar i {
-    position: absolute;
-    top: 0;
-    height: 100%;
-    min-width: 3px;
-  }
-  .hist-bar .is-now {
-    background: var(--color-now);
-  }
-  .hist-bar .is-soon {
-    background: var(--color-soon);
-  }
-  /* On the page's ground, so the level underneath does not show through. */
-  .hist-bar .is-nofix {
-    background: var(--hatch), var(--color-bg);
-    box-shadow: var(--hatch-line);
-  }
-  .hist-bar .is-watch {
-    background: var(--color-watch);
-  }
-  .hist-bar .is-muted,
-  .hist-bar .is-closed {
-    background: var(--color-closed);
-  }
-  .hist-bar .is-closed:last-child::after {
-    content: "";
-    position: absolute;
-    top: -3px;
-    right: 0;
-    width: 2px;
-    height: 16px;
-    background: var(--color-safe);
-  }
-  .hist-axis {
-    margin: 6px 0 0 var(--hist-name);
-  }
-  .hist-axis span:not(.axis-now) {
-    transform: translateX(-50%);
-    white-space: nowrap;
-  }
-  .hist-none {
-    padding-top: 16px;
-    color: var(--color-muted);
-  }
-  /* Room for the lines the sentence usually takes. */
-  .hist-closing {
-    max-width: 80ch;
-    min-height: 3em;
-    margin-top: 24px;
-    color: var(--color-muted);
-    line-height: 1.5;
-    overflow-wrap: anywhere;
-  }
-  .hist-closing b {
-    color: var(--color-text);
-    font-weight: 400;
   }
   .actions > li {
     display: grid;
-    grid-template-columns:
-      96px minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, 1.7fr)
-      minmax(72px, max-content);
+    grid-template-columns: 76px minmax(0, 1.15fr) minmax(0, 1.5fr) 84px;
     gap: 4px 24px;
-    align-items: baseline;
-    min-height: 68px;
-    padding: 18px 0 18px 16px;
+    align-items: start;
+    padding: 16px 0;
     border-bottom: 1px solid var(--color-border);
-    font-size: 14px;
+    line-height: 22px;
     overflow-wrap: anywhere;
   }
-  .act-who {
+  .actions-none {
+    margin-top: 36px;
+    padding: 20px 0;
+    border-block: 1px solid var(--color-border);
+    color: var(--color-muted);
+  }
+  .act-mark {
+    padding-left: 10px;
+    border-left: 3px solid var(--color-border);
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .act-now {
+    border-color: var(--color-now);
+    color: var(--color-danger);
+  }
+  .act-soon {
+    border-color: var(--color-soon);
+    color: var(--color-soon);
+  }
+  .act-do {
     color: var(--color-ink);
     font-size: 17px;
-    font-weight: 500;
   }
-  .act-what {
-    color: var(--color-ink);
-    font-size: 15px;
+  .act-do a {
+    text-decoration: underline 1px var(--color-line);
+  }
+  .act-do a:hover {
+    text-decoration-color: currentcolor;
   }
   .act-do > div + div {
     margin-top: 6px;
   }
   .act-age {
     color: var(--color-muted);
+    font-size: 13px;
     text-align: right;
-    white-space: nowrap;
+  }
+  /* Software beside the network. */
+  .brief {
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+    gap: 40px 64px;
+    margin: 64px 0;
+    overflow-wrap: anywhere;
+  }
+  .h2.h2-line {
+    margin-top: 0;
+  }
+  .h2.h2-line small {
+    margin-left: 4px;
+  }
+  /* Every product and every address is one square in the colour of its state;
+     small, it is the key to them. */
+  .sq {
+    display: block;
+    width: 12px;
+    height: 12px;
+    border-radius: 2px;
+    background: var(--square);
+  }
+  .sq-now,
+  .sq-listed {
+    background: var(--color-now);
+  }
+  .sq-soon {
+    background: var(--color-soon);
+  }
+  .sq-nofix {
+    background: var(--hatch);
+    box-shadow: var(--hatch-line);
+  }
+  .sq-watch {
+    background: var(--color-watch);
+  }
+  .sq-clean {
+    background: rgb(95 169 122 / 0.55);
+  }
+  .sq-muted {
+    background: var(--color-closed);
+  }
+  .sq-unchecked {
+    background: none;
+    box-shadow: inset 0 0 0 1px var(--color-closed);
+  }
+  .cells {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px;
+    margin: 14px 0 6px;
+  }
+  .cells .sq {
+    width: 18px;
+    height: 18px;
+  }
+  .cells a:hover {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 1px;
+  }
+  .stand > li {
+    display: grid;
+    grid-template-columns: 12px 28px 232px minmax(0, 1fr);
+    gap: 0 10px;
+    align-items: baseline;
+    padding: 9px 0;
+    border-bottom: 1px solid var(--color-border);
+  }
+  .stand b {
+    color: var(--color-ink);
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  .stand-names {
+    color: var(--color-muted);
+    font-size: 14px;
+  }
+  .stand-names a {
+    color: var(--color-text);
+  }
+  .stand-note {
+    margin-top: 10px;
+    color: var(--color-muted);
+    font-size: 13px;
+  }
+  .stand-note b {
+    color: var(--color-text);
+    font-weight: 500;
+  }
+  .state {
+    margin-top: 4px;
+  }
+  .addr {
+    margin-top: 10px;
+    border-top: 1px solid var(--color-border);
+  }
+  .addr > li {
+    display: grid;
+    grid-template-columns: 12px minmax(0, 1fr) auto;
+    gap: 0 10px;
+    align-items: baseline;
+    padding: 7px 0;
+    border-bottom: 1px solid var(--color-border);
+    font-size: 14px;
+  }
+  .addr > li > :last-child {
+    color: var(--color-muted);
+    font-size: 13px;
+  }
+  .addr > li > .bad-t {
+    color: var(--color-danger);
+    font-weight: 600;
+  }
+  .changes {
+    border-top: 1px solid var(--color-border);
+  }
+  .changes > li {
+    display: grid;
+    grid-template-columns: 96px 12px minmax(0, 1fr);
+    gap: 0 14px;
+    align-items: baseline;
+    padding: 9px 0;
+    border-bottom: 1px solid var(--color-border);
+    font-size: 14px;
+    overflow-wrap: anywhere;
+  }
+  .changes > li > :first-child {
+    color: var(--color-muted);
+    font-size: 13px;
+  }
+  .changes .dot {
+    align-self: center;
+    width: 8px;
+    height: 8px;
+    margin: 0;
   }
 
   .mute {
@@ -1962,9 +2010,6 @@ body {
 }
 
 @media (max-width: 1000px) {
-  .actions > li {
-    grid-template-columns: 96px minmax(0, 1fr) minmax(72px, max-content);
-  }
   /* How a block's count moved goes under the count: beside it there is no
      room for both. */
   .blk-top {
@@ -1974,17 +2019,6 @@ body {
   .delta {
     display: block;
     margin-left: 0;
-  }
-  .act-badge,
-  .act-age {
-    grid-row: 1;
-  }
-  .act-age {
-    grid-column: 3;
-  }
-  .act-do,
-  .act-why {
-    grid-column: 2 / -1;
   }
   /* Four steps no longer fit side by side: one below the other, the line
      between them lies across. */
@@ -2004,28 +2038,35 @@ body {
   }
 }
 
+/* The overview in one column, what belongs to a row under its first line. */
+@media (max-width: 820px) {
+  .brief {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .actions > li {
+    grid-template-columns: 64px minmax(0, 1fr);
+  }
+  .act-why,
+  .act-age {
+    grid-column: 2;
+  }
+  .act-age {
+    text-align: left;
+  }
+  .stand > li {
+    grid-template-columns: 12px 28px minmax(0, 1fr);
+  }
+  .stand-names {
+    grid-column: 3;
+  }
+  .changes > li {
+    grid-template-columns: 76px 12px minmax(0, 1fr);
+  }
+}
+
 @media (max-width: 720px) {
-  .hist {
-    --hist-name: 120px;
-  }
-  .hist-name {
-    padding-right: 12px;
-  }
-  .hist-closing {
-    min-height: 4.5em;
-  }
-  .actions > li,
   .nets > li {
     grid-template-columns: minmax(0, 1fr) max-content;
-  }
-  .actions > li > div {
-    grid-column: 1 / -1;
-  }
-  .actions > li > .act-badge {
-    grid-column: 1;
-  }
-  .actions > li > .act-age {
-    grid-column: 2;
   }
   .net-blocks {
     grid-row: 2;
@@ -2093,8 +2134,7 @@ body {
   .page {
     padding: 24px 16px 56px;
   }
-  .title,
-  .lead.say {
+  .title {
     font-size: 30px;
   }
   .title-long {
@@ -2107,9 +2147,12 @@ body {
   .sec .h2 {
     margin-top: 0;
   }
-  h2.h2 small {
+  h2.h2:not(.h2-line) small {
     display: block;
     margin-left: 0;
+  }
+  .h2.h2-line {
+    margin-top: 0;
   }
   .key {
     margin-left: 0;
