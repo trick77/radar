@@ -17,7 +17,8 @@ Vulnerability watchlist dashboard: tracked OSS products, findings against the ru
 - Agent binary imports only `internal/agent/...` and `internal/agentwire` of this module (shared go.mod: the compiler would link store/yaml in silently); gated by `scripts/agent-imports.sh`.
 - `/api/agent/` authenticates by host token: keep it outside the sign-in gate.
 - `deploy/agent/` reaches hosts only with a release: the setup script fetches the templates at the newest tag.
-- No README, no INSTALL.md on purpose.
+- `README.md` is a showcase only: no install, run or development section, never mentions the licence. No INSTALL.md on purpose.
+- README screenshots: `make screenshots` (invented data in `ui/screenshots/demo.ts`, API stubbed, no hub); rerun after a visible change to the overview or the vulnerability page. Vuln ids there are `CVE-2099-…`: CVE has no range reserved for examples, a year that far off is never a real one.
 - UI name is "Radar" (capital R) wherever it is visible; repo, module and image stay lowercase.
 - `docs/schema.md` = `TestSchemaDoc` golden (in `backend/`: `SCHEMADOC_UPDATE=1 go test ./... -run TestSchemaDoc`); regen after a migration or model.go change. model.go holds only row types, each with its `Table:` line.
 - Watchlist is `conf/watchlist.yaml`, read once at start. YAML via go.yaml.in/yaml (575 stars 2026-12, under the usual 1k floor; accepted because it is actively maintained).
