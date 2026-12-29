@@ -64,6 +64,17 @@ test("mutes only on the button's POST, with a note, and shows the new state", as
   expect(screen.getByRole("button", { name: "Unmute" })).toBeInTheDocument();
 });
 
+test("a finding nobody described is named by its ID, once", async () => {
+  getMuteMock.mockResolvedValue(
+    state({ finding: finding({ vulnId: "CVE-2025-24813", summary: "" }) }),
+  );
+  const { container } = render(<MutePage token="tok" />);
+  await screen.findByText("CVE-2025-24813");
+  expect(container.querySelector(".mute-title")).toHaveTextContent(
+    /^CVE-2025-24813$/,
+  );
+});
+
 test("unmutes; a failed POST says why", async () => {
   getMuteMock.mockResolvedValue(state({ muted: true }));
   render(<MutePage token="tok" />);

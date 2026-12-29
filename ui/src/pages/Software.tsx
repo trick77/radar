@@ -486,7 +486,7 @@ function Lane({
             {why && <span className={`do do-${level}`}>{why}</span>}
             <Link
               to={`/v/${encodeURIComponent(n.vulnId)}`}
-              title={`${n.vulnId}: ${n.summary}`}
+              title={n.summary && `${n.vulnId}: ${n.summary}`}
             >
               {clip(n.summary || n.vulnId, 80)}
             </Link>
