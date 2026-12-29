@@ -160,11 +160,11 @@ export type ProductRow = {
   // level is the highest action of the open findings, clear when none is open.
   level: Action | "clear";
   newest: NewestFinding | null;
-  // due is newest without the muted findings.
+  // due is newest without the muted findings and those shield is for.
   due: NewestFinding | null;
-  // shield is the newest unmuted finding of level now without a stable fix:
-  // nothing to install, so the product goes offline or is shielded. due can be
-  // an upgrade beside it.
+  // shield is the newest unmuted finding of level now without a stable fix or
+  // any known fixed version: nothing to install, so the product goes offline
+  // or is shielded.
   shield: NewestFinding | null;
   baselined: boolean;
   // latestCheck is the check of latest; null when not checked.
