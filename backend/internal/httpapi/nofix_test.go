@@ -3,6 +3,7 @@ package httpapi
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/trick77/radar/internal/level"
 	"github.com/trick77/radar/internal/source"
@@ -264,6 +265,80 @@ func TestNoFix_shieldNeedsEvidence(t *testing.T) {
 			row.Due.Level != store.LevelSoon {
 			t.Errorf("%v: due = %+v, want the soon upgrade", tt.triggers, row.Due)
 		}
+	}
+}
+
+// TestNoFix_unknownFixEverywhere: findings of a library nobody knows a fixed version for, one critical and one high,
+// have nothing to install at either level, and every answer says so.
+func TestNoFix_unknownFixEverywhere(t *testing.T) {
+	fx := newFixture(t)
+	high := fx.f3
+	high.FixedIn, high.CleanIn, high.FixKnown = "", "", nil
+	critical := high
+	critical.ID, critical.VulnID, critical.Level = 0, fx.f1.VulnID, store.LevelNow
+	critical.Triggers, critical.FirstSeen = []string{level.TriggerCritical}, high.FirstSeen.Add(-time.Hour)
+	for _, f := range []*store.Finding{&high, &critical} {
+		_, _, err := fx.st.SaveFinding(ctx, f)
+		must(t, err)
+	}
+	want := Counts{NoFix: 2}
+
+	var ov Overview
+	fx.getJSON(t, "/api/v1/overview", &ov)
+	if c := (Counts{Now: 1, NoFix: 2, Watch: 1}); ov.Counts != c {
+		t.Errorf("overview counts = %+v, want %+v", ov.Counts, c)
+	}
+	for _, e := range ov.Exposure["boot"] {
+		if e.Action != "nofix" {
+			t.Errorf("exposure = %+v", e)
+		}
+	}
+	var pd ProductDetail
+	fx.getJSON(t, "/api/v1/products/boot", &pd)
+	for where, row := range map[string]ProductRow{"overview": fx.overviewRow(t, "boot"), "product": pd.Product} {
+		if row.Level != "nofix" || row.Counts != want || row.Newest.Level != "nofix" || row.Due == nil ||
+			row.Due.Level != "nofix" || row.Due.NoFixReason != "unknown" || row.Shield != nil ||
+			row.Running[0].Upgrade != nil {
+			t.Errorf("%s: level %s counts %+v newest %+v due %+v shield %+v", where, row.Level, row.Counts,
+				row.Newest, row.Due, row.Shield)
+		}
+	}
+	for _, c := range pd.Components {
+		if c.Name == high.Component && c.Counts != want {
+			t.Errorf("component counts = %+v", c.Counts)
+		}
+	}
+	for lvl, n := range map[string]int{"now": 0, "soon": 0, "nofix": 2} {
+		var list FindingList
+		fx.getJSON(t, "/api/v1/findings?product=boot&level="+lvl, &list)
+		if len(list.Findings) != n {
+			t.Errorf("findings?level=%s = %+v, want %d", lvl, list.Findings, n)
+		}
+		for _, f := range list.Findings {
+			if f.Action != "nofix" || f.NoFixReason != "unknown" {
+				t.Errorf("finding = action %q reason %q", f.Action, f.NoFixReason)
+			}
+		}
+	}
+	var d VulnDetail
+	fx.getJSON(t, "/api/v1/vulns/"+high.VulnID, &d)
+	if d.Level != "nofix" {
+		t.Errorf("vuln level = %q", d.Level)
+	}
+	var products mcpProductList
+	structured(t, fx.call(t, "list_products", map[string]any{}), &products)
+	i := slices.IndexFunc(products.Products, func(p mcpProduct) bool { return p.ID == "boot" })
+	if p := products.Products[i]; p.Level != "nofix" || p.Open != want {
+		t.Errorf("list_products = %+v", p)
+	}
+
+	// Exploited, the product is one to shield; its action stays nofix.
+	critical.Triggers = []string{level.TriggerKEV, level.TriggerCritical}
+	_, _, err := fx.st.SaveFinding(ctx, &critical)
+	must(t, err)
+	if row := fx.overviewRow(t, "boot"); row.Shield == nil || row.Shield.VulnID != critical.VulnID ||
+		row.Shield.Level != "nofix" || row.Level != "nofix" || row.Due == nil || row.Due.VulnID != high.VulnID {
+		t.Errorf("exploited: level %s shield %+v due %+v", row.Level, row.Shield, row.Due)
 	}
 }
 

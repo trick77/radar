@@ -182,8 +182,7 @@ type ProductRow struct {
 	// Level is the highest action of the open findings (now, soon, nofix, watch), clear when none is open.
 	Level  string         `json:"level"`
 	Newest *NewestFinding `json:"newest"`
-	// Due is Newest without the muted findings and those Shield is for; nil when no other is open. One of level now
-	// with nothing to install is nofix here.
+	// Due is Newest without the muted findings and those Shield is for; nil when no other is open.
 	Due *NewestFinding `json:"due"`
 	// Shield is the newest unmuted finding of level now that is exploited or has a public exploit, without a stable fix
 	// or any known fixed version: with nothing to install the product has to go offline or be shielded. Nil when there
@@ -768,11 +767,6 @@ func trend(snaps []store.Snapshot, now time.Time) []TrendPoint {
 // highest is the open finding of the highest action (now > soon > nofix > watch), the latest first seen among those,
 // and its action; nil when none is open.
 func (r *reader) highest(fs []store.Finding) (*store.Finding, string, error) {
-	return highestBy(fs, r.action)
-}
-
-// highestBy is highest with the actions actionOf gives.
-func highestBy(fs []store.Finding, actionOf func(store.Finding) (string, error)) (*store.Finding, string, error) {
 	var (
 		best       *store.Finding
 		bestAction string
@@ -782,7 +776,7 @@ func highestBy(fs []store.Finding, actionOf func(store.Finding) (string, error))
 		if f.ResolvedAt != nil {
 			continue
 		}
-		action, err := actionOf(*f)
+		action, err := r.action(*f)
 		if err != nil {
 			return nil, "", err
 		}
@@ -987,7 +981,7 @@ func (r *reader) watchedPackages() (map[source.PackageRef]bool, error) {
 	return out, nil
 }
 
-// action is f's action: its level, "nofix" for a now or soon finding its product has no stable fix release for.
+// action is f's action: its level, "nofix" for a now or soon finding with nothing to install.
 func (r *reader) action(f store.Finding) (string, error) {
 	p, ok := r.byID[f.ProductID]
 	if !ok {
@@ -997,7 +991,18 @@ func (r *reader) action(f store.Finding) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return patch.Action(f.Level, pf.fix.Patchable(f)), nil
+	return pf.action(f), nil
+}
+
+// fixable reports whether there is something to install for f. Patchable gives a library's finding the benefit of the
+// doubt, and one of a product without stored releases: without a fixed version there is still nothing.
+func (pf *productFacts) fixable(f store.Finding) bool {
+	return f.FixedIn != "" && pf.fix.Patchable(f)
+}
+
+// action is reader.action for a finding of pf's product.
+func (pf *productFacts) action(f store.Finding) string {
+	return patch.Action(f.Level, pf.fixable(f))
 }
 
 // noFix is why f has no stable fix, and the release still without an image; both "" when it can be patched or its
@@ -1011,7 +1016,7 @@ func (r *reader) noFix(f store.Finding) (reason, release string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	if pf.fix.Patchable(f) {
+	if pf.fixable(f) {
 		return "", "", nil
 	}
 	if reason = pf.fix.Reason(f); reason == patch.ReasonNoImage {
@@ -1277,7 +1282,7 @@ func (r *reader) productRow(p store.Product, open []store.Finding) (ProductRow, 
 	}
 	for _, f := range open {
 		if f.ResolvedAt == nil {
-			row.Counts.add(patch.Action(f.Level, pf.fix.Patchable(f)))
+			row.Counts.add(pf.action(f))
 		}
 	}
 	if row.Newest, err = r.newest(open); err != nil {
@@ -1286,28 +1291,18 @@ func (r *reader) productRow(p store.Product, open []store.Finding) (ProductRow, 
 	if row.Newest != nil {
 		row.Level = row.Newest.Level
 	}
-	// stuck is a now finding with nothing to install. Patchable gives a library's finding the benefit of the doubt, and
-	// one of a product without stored releases: without a fixed version there is still nothing.
-	stuck := func(f store.Finding) bool {
-		return f.Level == store.LevelNow && (f.FixedIn == "" || !pf.fix.Patchable(f))
-	}
 	var due, shield []store.Finding
 	for _, f := range open {
 		if _, muted := r.mutes[f.ID]; muted {
 			continue
 		}
-		if stuck(f) && slices.ContainsFunc(f.Triggers, level.Exploited) {
+		if f.Level == store.LevelNow && !pf.fixable(f) && slices.ContainsFunc(f.Triggers, level.Exploited) {
 			shield = append(shield, f)
 		} else {
 			due = append(due, f)
 		}
 	}
-	if row.Due, err = r.newestBy(due, func(f store.Finding) (string, error) {
-		if stuck(f) {
-			return patch.ActionNoFix, nil
-		}
-		return r.action(f)
-	}); err != nil {
+	if row.Due, err = r.newest(due); err != nil {
 		return ProductRow{}, err
 	}
 	row.Shield, err = r.newest(shield)
@@ -1316,12 +1311,7 @@ func (r *reader) productRow(p store.Product, open []store.Finding) (ProductRow, 
 
 // newest is the most urgent of the open findings, the newest of these; nil when none is open.
 func (r *reader) newest(open []store.Finding) (*NewestFinding, error) {
-	return r.newestBy(open, r.action)
-}
-
-// newestBy is newest with the urgency action gives.
-func (r *reader) newestBy(open []store.Finding, action func(store.Finding) (string, error)) (*NewestFinding, error) {
-	top, act, err := highestBy(open, action)
+	top, action, err := r.highest(open)
 	if err != nil || top == nil {
 		return nil, err
 	}
@@ -1333,7 +1323,7 @@ func (r *reader) newestBy(open []store.Finding, action func(store.Finding) (stri
 	if err != nil {
 		return nil, err
 	}
-	return &NewestFinding{VulnID: top.VulnID, Summary: rowSummary(vi.vuln), Level: act, Verdict: top.Verdict,
+	return &NewestFinding{VulnID: top.VulnID, Summary: rowSummary(vi.vuln), Level: action, Verdict: top.Verdict,
 		FirstSeen: ts(top.FirstSeen), Triggers: list(top.Triggers), FixedIn: top.FixedIn, NoFixReason: reason,
 		NoFixRelease: release}, nil
 }
@@ -1360,7 +1350,7 @@ func (r *reader) componentRows(p store.Product, open []store.Finding) ([]Compone
 			c = &Counts{}
 			counts[f.Component] = c
 		}
-		c.add(patch.Action(f.Level, pf.fix.Patchable(f)))
+		c.add(pf.action(f))
 	}
 	comps := slices.Clone(pf.comps)
 	slices.SortStableFunc(comps, func(a, b store.Component) int {
