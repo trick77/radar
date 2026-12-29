@@ -334,6 +334,14 @@ test("a fix only in a prerelease is no upgrade", () => {
   );
 });
 
+test("a finding nobody described is named by its ID, once", () => {
+  const p = product();
+  p.newest = { ...p.newest!, summary: "" };
+  render(<SoftwarePage state={state({ data: overview({ products: [p] }) })} />);
+  const link = screen.getByRole("link", { name: "CVE-2026-1" });
+  expect(link).toHaveAttribute("title", "");
+});
+
 test("tiles count the open findings per action", () => {
   render(<SoftwarePage state={state()} />);
   const tile = (name: RegExp) => screen.getByRole("link", { name });

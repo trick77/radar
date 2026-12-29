@@ -15,8 +15,9 @@ import type {
   ListingRow,
   Overview,
 } from "../api/types";
+import { FindingsTable } from "../components/FindingsTable";
 import type { ApiState } from "../data";
-import { useLocation } from "../router";
+import { sep, useLocation } from "../router";
 import {
   bazarrFinding,
   finding,
@@ -114,6 +115,29 @@ test("renders a finding row and opens the vuln on a row click", async () => {
   expect(screen.getByText("no login")).toBeInTheDocument();
   fireEvent.click(screen.getByText("43 days"));
   expect(window.location.pathname).toBe("/v/CVE-2026-1");
+});
+
+test("a finding nobody described is named by its ID, once", async () => {
+  const inside = { component: "zlib", version: "1.2.13", running: "8.3.30" };
+  const bare = finding({ ...inside, summary: "" });
+  const { container, unmount } = show([bare]);
+  await screen.findByRole("link", { name: "CVE-2026-1" });
+  const head = (c: HTMLElement) =>
+    [...c.querySelectorAll(".cell-head")].map((e) => e.textContent);
+  expect(head(container)).toEqual(["CVE-2026-1"]);
+  unmount();
+  // On a product's page the row says which component, with or without a text.
+  const table = render(
+    <FindingsTable
+      findings={[bare, finding({ ...inside, id: 2, summary: "Heap leak" })]}
+      showProduct={false}
+      empty=""
+    />,
+  );
+  expect(head(table.container)).toEqual([
+    "CVE-2026-1zlib 1.2.13 in 8.3.30",
+    `Heap leakCVE-2026-1${sep}zlib 1.2.13 in 8.3.30`,
+  ]);
 });
 
 test("filters write the URL query", async () => {

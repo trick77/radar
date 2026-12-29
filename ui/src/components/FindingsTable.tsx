@@ -72,6 +72,10 @@ function FindingRowView({
 }) {
   const to = `/v/${encodeURIComponent(f.vulnId)}`;
   const inside = where(f);
+  const within =
+    !showProduct &&
+    inside &&
+    `${inside}${f.version !== f.running ? ` in ${f.running}` : ""}`;
   const quiet = f.muted || f.resolvedAt !== null;
   return (
     <tr className={`go${quiet ? " quiet" : ""}`} onClick={rowClick(to)}>
@@ -82,16 +86,14 @@ function FindingRowView({
         <Link to={to} title={f.summary}>
           {clip(f.summary || f.vulnId)}
         </Link>
-        <span className="l2 code">
-          {f.vulnId}
-          {!showProduct && inside && (
-            <>
-              {sep}
-              {inside}
-              {f.version !== f.running && ` in ${f.running}`}
-            </>
-          )}
-        </span>
+        {/* Without a summary the ID stands in for it, not below it again. */}
+        {(f.summary || within) && (
+          <span className="l2 code">
+            {f.summary && f.vulnId}
+            {f.summary && within && sep}
+            {within}
+          </span>
+        )}
       </Cell>
       {showProduct && (
         <Cell label="Product">

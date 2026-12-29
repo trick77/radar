@@ -34,9 +34,11 @@ function FindingAbout({ finding: f }: { finding: FindingRow }) {
       </div>
       <div className="mute-title">
         <span className="code">{f.vulnId}</span>
-        <span className="block" title={f.summary}>
-          {clip(f.summary || f.vulnId, summaryMax)}
-        </span>
+        {f.summary && (
+          <span className="block" title={f.summary}>
+            {clip(f.summary, summaryMax)}
+          </span>
+        )}
       </div>
       <div className="pills">
         <LevelBadge level={findingAction(f)} />
