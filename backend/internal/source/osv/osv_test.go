@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -208,8 +209,52 @@ func TestPackageSkipsOtherPackages(t *testing.T) {
 	if got, err := c.Package(context.Background(), moodle); err != nil || len(got) != 3 {
 		t.Fatalf("moodle: %d %v", len(got), err)
 	}
-	if got, err := c.Package(context.Background(), source.PackageRef{Ecosystem: "Packagist", Name: "other/pkg"}); err != nil || len(got) != 0 {
+	// A record the answer names without an entry of the package: no affected entry, complete for the package, so a
+	// stored entry goes.
+	other := source.PackageRef{Ecosystem: "Packagist", Name: "other/pkg"}
+	got, err := c.Package(context.Background(), other)
+	if err != nil || len(got) != 3 {
 		t.Fatalf("other: %d %v", len(got), err)
+	}
+	for _, a := range got {
+		if a.ID == "" || len(a.Affected) != 0 || !slices.Equal(a.Complete, []source.PackageRef{other}) {
+			t.Errorf("other: %s affected %v complete %v", a.ID, a.Affected, a.Complete)
+		}
+	}
+}
+
+// Debian's urgency "unimportant" says the CVE does not affect its package: such an entry is no entry, in a record
+// and in a query answer; any other urgency counts.
+func TestConvertDebianUnimportant(t *testing.T) {
+	entry := func(rel, urgency string) string {
+		return fmt.Sprintf(`{"package":{"name":"openssh","ecosystem":"Debian:%s"},"ranges":[{"type":"ECOSYSTEM",`+
+			`"events":[{"introduced":"0"}]}],"versions":["1:10.0p1-7"],"ecosystem_specific":{"urgency":%q}}`, rel, urgency)
+	}
+	raw := `{"id":"DEBIAN-CVE-2026-123158","modified":"2026-12-05T17:06:56Z","published":"2026-11-05T16:17:47Z",` +
+		`"upstream":["CVE-2026-123158"],"affected":[` + entry("12", "low") + "," + entry("13", "Unimportant") + `]}`
+	deb := func(rel string) source.PackageRef {
+		return source.PackageRef{Ecosystem: "Debian:" + rel, Name: "openssh"}
+	}
+	if a := conv(t, raw, deb("12")); len(a.Affected) != 1 || a.Affected[0].Package != deb("12") {
+		t.Errorf("Debian:12 (low): %+v", a.Affected)
+	}
+	if _, ok, err := Convert(json.RawMessage(raw), deb("13")); ok || err != nil {
+		t.Errorf("Debian:13 (unimportant): ok=%v err=%v", ok, err)
+	}
+	// The marker is Debian's: another ecosystem's entry carrying the word counts.
+	npm := `{"id":"GHSA-x","modified":"2026-12-05T17:06:56Z","affected":[{"package":{"name":"p","ecosystem":"npm"},` +
+		`"versions":["1.0.0"],"ecosystem_specific":{"urgency":"unimportant"}}]}`
+	if a := conv(t, npm, source.PackageRef{Ecosystem: "npm", Name: "p"}); len(a.Affected) != 1 {
+		t.Errorf("npm: %+v", a.Affected)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"vulns":[` + raw + `]}`))
+	}))
+	defer srv.Close()
+	got, err := (Client{HTTP: source.NewClient(nil), BaseURL: srv.URL}).Package(context.Background(), deb("13"))
+	if err != nil || len(got) != 1 || len(got[0].Affected) != 0 || !slices.Equal(got[0].Complete, []source.PackageRef{deb("13")}) {
+		t.Errorf("query: %+v, %v", got, err)
 	}
 }
 

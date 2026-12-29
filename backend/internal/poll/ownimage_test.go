@@ -1091,6 +1091,115 @@ func TestBundledRecordDropped(t *testing.T) {
 	}
 }
 
+// A Debian entry rated unimportant raises nothing. One stored before that rule, the record unchanged at OSV, goes:
+// the record is read again once, its finding resolves, later passes read nothing.
+func TestBundledDebianUnimportant(t *testing.T) {
+	const m1, m2 = "2026-11-01T00:00:00Z", "2026-11-05T00:00:00Z"
+	recAt := func(id, modified, urgency string) string {
+		return fmt.Sprintf(`{"id":%q,"modified":%q,"published":"2026-01-01T00:00:00Z","affected":[{"package":`+
+			`{"ecosystem":"Debian:12","name":"openssl"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"}]}],`+
+			`"ecosystem_specific":{"urgency":%q}}]}`, id, modified, urgency)
+	}
+	rec := func(id, urgency string) string { return recAt(id, m1, urgency) }
+	const old, fresh = "DEBIAN-CVE-2026-0001", "DEBIAN-CVE-2026-0002"
+	o := &osvServer{reqs: map[string]int{}, hits: map[string][]map[string]string{
+		"openssl@3.0.11-1~deb12u2": {{"id": old, "modified": m1}, {"id": fresh, "modified": m1}},
+	}, records: map[string]string{old: rec(old, "low"), fresh: rec(fresh, "unimportant")}}
+	srv := httptest.NewServer(o)
+	t.Cleanup(srv.Close)
+	e := newOwnEnv(t)
+	e.p = New(Options{Store: e.st, Sources: realOSV{fake: e.src, real: NewSources(nil, SourceConfig{OSVURL: srv.URL})},
+		Now: e.clk.Now})
+	e.src.content["sha256:d1"] = image(rev1, sbom.Package{Ecosystem: "Debian:12", Name: "openssl", Version: "3.0.11-1~deb12u2"})
+	e.src.npmNoUI["trick77/radar@"+rev1] = true
+	e.reportOwn(t, "a", "amd64", map[string]string{"sha256:d1": "1.0.0"})
+	e.run(t, e.p.PassFast)
+	want := []string{old + " deb:openssl 3.0.11-1~deb12u2  1.0.0"}
+	if got := e.ownFindings(t); !slices.Equal(got, want) {
+		t.Fatalf("findings = %v, want %v", got, want)
+	}
+	oldPath, freshPath := "/v1/vulns/"+old, "/v1/vulns/"+fresh
+	if o.count(oldPath) != 1 || o.count(freshPath) != 1 {
+		t.Fatalf("record reads = %v", o.reqs)
+	}
+
+	// What an earlier version stored of a record rated unimportant: the entry, with the record as it still is.
+	a, ok, err := osv.Convert(json.RawMessage(rec(old, "low")), debSSL)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	a.Raw = json.RawMessage(rec(old, "unimportant"))
+	if _, _, err := e.st.UpsertAdvisory(ctx, a, e.clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	o.mu.Lock()
+	o.records[old] = rec(old, "unimportant")
+	o.mu.Unlock()
+	e.run(t, e.p.PassFast)
+	if got := e.ownFindings(t); len(got) != 0 {
+		t.Errorf("findings after = %v, want none", got)
+	}
+	if o.count(oldPath) != 2 || o.count(freshPath) != 1 {
+		t.Errorf("record reads after = %v, want the stored one read once more", o.reqs)
+	}
+	e.run(t, e.p.PassFast)
+	e.run(t, e.p.PassFast)
+	if o.count(oldPath) != 2 || o.count(freshPath) != 1 {
+		t.Errorf("later record reads = %v, want none", o.reqs)
+	}
+	if got := e.ownFindings(t); len(got) != 0 {
+		t.Errorf("later findings = %v, want none", got)
+	}
+
+	// Debian touches the record, still unimportant: read once more, the stored one takes the new time, then nothing.
+	o.mu.Lock()
+	o.hits["openssl@3.0.11-1~deb12u2"][0]["modified"] = m2
+	o.records[old] = recAt(old, m2, "unimportant")
+	o.mu.Unlock()
+	e.run(t, e.p.PassFast)
+	e.run(t, e.p.PassFast)
+	e.run(t, e.p.PassFast)
+	if o.count(oldPath) != 3 || o.count(freshPath) != 1 {
+		t.Errorf("record reads after a touch = %v, want the touched one read once", o.reqs)
+	}
+}
+
+// An entry rated unimportant that was stored before that rule goes too when the batch no longer names its record.
+func TestBundledDebianUnimportantNotNamed(t *testing.T) {
+	const m1, id = "2026-11-01T00:00:00Z", "DEBIAN-CVE-2026-0001"
+	rec := func(urgency string) string {
+		return fmt.Sprintf(`{"id":%q,"modified":%q,"published":"2026-01-01T00:00:00Z","affected":[{"package":`+
+			`{"ecosystem":"Debian:12","name":"openssl"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"}]}],`+
+			`"ecosystem_specific":{"urgency":%q}}]}`, id, m1, urgency)
+	}
+	o := &osvServer{reqs: map[string]int{}, hits: map[string][]map[string]string{},
+		records: map[string]string{id: rec("unimportant")}}
+	srv := httptest.NewServer(o)
+	t.Cleanup(srv.Close)
+	e := newOwnEnv(t)
+	e.p = New(Options{Store: e.st, Sources: realOSV{fake: e.src, real: NewSources(nil, SourceConfig{OSVURL: srv.URL})},
+		Now: e.clk.Now})
+	a, ok, err := osv.Convert(json.RawMessage(rec("low")), debSSL)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	a.Raw = json.RawMessage(rec("unimportant"))
+	if _, _, err := e.st.UpsertAdvisory(ctx, a, e.clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	e.src.content["sha256:d1"] = image(rev1, sbom.Package{Ecosystem: "Debian:12", Name: "openssl", Version: "3.0.11-1~deb12u2"})
+	e.src.npmNoUI["trick77/radar@"+rev1] = true
+	e.reportOwn(t, "a", "amd64", map[string]string{"sha256:d1": "1.0.0"})
+	e.run(t, e.p.PassFast)
+	e.run(t, e.p.PassFast)
+	if got := e.ownFindings(t); len(got) != 0 {
+		t.Errorf("findings = %v, want none", got)
+	}
+	if n := o.count("/v1/vulns/" + id); n != 1 {
+		t.Errorf("record reads = %d, want 1", n)
+	}
+}
+
 // Debian names the CVE in upstream: the Debian record and another ecosystem's record of that CVE are one vuln.
 func TestOSVUpstreamJoinsCVE(t *testing.T) {
 	e := newEnv(t)

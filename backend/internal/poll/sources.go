@@ -106,10 +106,12 @@ type ImageContent struct {
 }
 
 // KnownRecord is what the store holds of one OSV record: its modified time, the packages its affected list names,
-// that list and whether it is withdrawn.
+// that list and whether it is withdrawn. Stale holds the packages of that list the stored record no longer converts
+// to an entry for (osv.Convert's rules changed since it was stored): the record is read again and their entries go.
 type KnownRecord struct {
 	Modified  time.Time
 	Packages  map[source.PackageRef]bool
+	Stale     map[source.PackageRef]bool
 	Affected  []source.Affected
 	Withdrawn bool
 }
@@ -463,8 +465,9 @@ func (s *realSources) BundledAdvisories(ctx context.Context, qs []osv.Query,
 			}
 		}
 		s.mu.Unlock()
-		if !ok && len(extra) > 0 {
-			// The stored entries of the dropped packages go: the record names none of them any more.
+		if _, stored := have[id]; !ok && (len(extra) > 0 || stored) {
+			// The stored entries of these packages go: the record names none of them any more. A stored record
+			// without one takes the modified time read, so it is not read again every pass.
 			if a, err = osv.Header(raw); err != nil {
 				return out, err
 			}
@@ -628,7 +631,7 @@ func needDetails(id string, h *bundledHit, have map[string]KnownRecord, absent m
 		return true
 	}
 	for _, pkg := range h.pkgs {
-		if !k.Packages[pkg] && !absent[absentKey{id, h.modified.Unix(), pkg}] {
+		if (!k.Packages[pkg] || k.Stale[pkg]) && !absent[absentKey{id, h.modified.Unix(), pkg}] {
 			return true
 		}
 	}
