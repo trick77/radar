@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 
 import type {
+  ExposureRow,
   ListingFeed,
   ListingRow,
   Overview,
@@ -186,7 +187,7 @@ test("the history stands above what needs action", () => {
     "/p/php",
   );
   expect(
-    history.getByRole("img", { name: "PHP: now for 43 days" }),
+    history.getByRole("img", { name: "PHP: now, open for 43 days" }),
   ).toBeInTheDocument();
 });
 
@@ -224,6 +225,14 @@ test("a listing's row is named by its address, not by the watched domain", () =>
 
 const quietProduct = (id: string, over = {}) =>
   product({ ...clear, id, name: id, ...over });
+
+const closedExposure: ExposureRow = {
+  vulnId: "CVE-2026-9",
+  action: "now",
+  from: hoursAgo(240),
+  to: hoursAgo(48),
+  muted: false,
+};
 
 test.each<[string, Partial<Overview>, string]>([
   [
@@ -267,9 +276,24 @@ test.each<[string, Partial<Overview>, string]>([
   ],
   ["nothing when all have a row", {}, ""],
   [
-    "the unread only of what has no row",
+    "nothing of the unread that has something open",
     { products: [product({ baselined: false })] },
     "",
+  ],
+  [
+    "the unread behind closed rows, without counting them",
+    {
+      products: [
+        quietProduct("Immich", { running: [running({ pending: true })] }),
+        quietProduct("Java"),
+      ],
+      exposure: { Immich: [closedExposure], Java: [closedExposure] },
+      network: network({
+        ended: [listing({ resolvedAt: hoursAgo(48) })],
+        watched: watched(1, { value: "example.net", standing: "unchecked" }),
+      }),
+    },
+    "2 are not fully checked yet: Immich, example.net.",
   ],
   [
     "products, and offers an address when none is watched",

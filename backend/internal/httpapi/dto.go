@@ -311,7 +311,8 @@ type NetworkCounts struct {
 	LastChecked *string `json:"lastChecked"`
 	// Listings are the open ones, muted ones included, newest first.
 	Listings []ListingRow `json:"listings"`
-	// Ended are the listings that ended within exposureWindow, the one that ended last first.
+	// Ended are the listings that ended within exposureWindow, the one that ended last first, without those no entry
+	// leads to any more.
 	Ended []ListingRow `json:"ended"`
 	// Watched are the entries, listed first, then muted, unchecked, clean, each IPv4 first, then IPv6, then domains.
 	Watched []WatchedRow `json:"watched"`
