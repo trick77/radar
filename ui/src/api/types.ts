@@ -162,6 +162,10 @@ export type ProductRow = {
   newest: NewestFinding | null;
   // due is newest without the muted findings.
   due: NewestFinding | null;
+  // shield is the newest unmuted finding of level now without a stable fix:
+  // nothing to install, so the product goes offline or is shielded. due can be
+  // an upgrade beside it.
+  shield: NewestFinding | null;
   baselined: boolean;
   // latestCheck is the check of latest; null when not checked.
   latestCheck: TargetCheck | null;

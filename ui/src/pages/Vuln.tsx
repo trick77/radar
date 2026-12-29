@@ -23,6 +23,7 @@ import {
 } from "../components/LevelBadge";
 import { isNotFound, NotFound } from "../components/NotFound";
 import { formatDate, span, useNow } from "../components/RelTime";
+import { triggerText } from "../components/SignalChips";
 import { Timeline } from "../components/Timeline";
 import {
   noFixWords,
@@ -46,15 +47,6 @@ import { rowClick } from "./Overview";
 // A summary this long reads as a paragraph, not as a heading.
 const titleMax = 160;
 
-const triggerWords: Record<string, string> = {
-  compromised: "the release itself is compromised",
-  kev: "exploited in the wild",
-  exploit: "public exploit",
-  critical: "critical severity",
-  epss: "likely to be exploited",
-  high: "high severity",
-};
-
 // verdictText says the level and why in words: "Patch now: exploited in the
 // wild, critical severity".
 export function verdictText(
@@ -63,9 +55,7 @@ export function verdictText(
   open: number,
 ): string {
   if (level === "clear" || open === 0) return "Nothing running is affected";
-  const words = triggers.map((t) => triggerWords[t] ?? t);
-  if (words.length === 0) return `${levelLabel[level]}: no urgent signal`;
-  return `${levelLabel[level]}: ${words.join(", ")}`;
+  return `${levelLabel[level]}: ${triggerText(triggers) || "no urgent signal"}`;
 }
 
 const isOpen = (f: FindingRow) => f.resolvedAt === null;

@@ -78,6 +78,7 @@ export function product(over: Partial<ProductRow> = {}): ProductRow {
       triggers: ["kev"],
       fixedIn: "8.3.36",
     },
+    shield: null,
     baselined: true,
     latestCheck: null,
     checkScope: "full",
