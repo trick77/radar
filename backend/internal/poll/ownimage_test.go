@@ -496,6 +496,76 @@ func TestOwnImageLoginRequired(t *testing.T) {
 	if as := e.activity(t, "source-error"); len(as) != 1 {
 		t.Errorf("activity = %+v, want the failure", as)
 	}
+
+	// The registry answering again ends that failure, though the image still wants a login.
+	answer(refused)
+	e.run(t, e.p.PassSlow)
+	if st := e.state(t, SrcRegistry); st.ErrText != "" || st.LastOK == nil || !st.LastOK.After(*st.LastErr) {
+		t.Errorf("registry state = %+v, want the failure over", st)
+	}
+}
+
+// A configured login the registry rejects is told from a missing one, in the scan and in the log, which has each once
+// until the other comes.
+func TestOwnImageLoginRejected(t *testing.T) {
+	e := newOwnEnv(t)
+	var logs bytes.Buffer
+	e.p.o.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	required := fmt.Errorf("registry ghcr.io: trick77/radar: %w", registry.ErrLoginRequired)
+	rejected := fmt.Errorf("registry ghcr.io: trick77/radar: %w, %w", registry.ErrLoginRequired, registry.ErrLoginRejected)
+	e.reportOwn(t, "a", "amd64", map[string]string{"sha256:d1": "1.0.0"})
+	for i, step := range []struct {
+		err                            error
+		text                           string
+		requiredLogged, rejectedLogged int // warnings so far
+	}{
+		{required, "login required: set BACKEND_REGISTRY_AUTH for ghcr.io", 1, 0},
+		{rejected, "login for ghcr.io rejected: check BACKEND_REGISTRY_AUTH", 1, 1},
+		{rejected, "login for ghcr.io rejected: check BACKEND_REGISTRY_AUTH", 1, 1},
+		{required, "login required: set BACKEND_REGISTRY_AUTH for ghcr.io", 2, 1},
+	} {
+		e.src.mu.Lock()
+		e.src.inspectErr["sha256:d1"] = step.err
+		e.src.mu.Unlock()
+		e.run(t, e.p.PassSlow)
+		if in, _, _ := e.src.counts(); in != i+1 {
+			t.Fatalf("step %d: %d inspects", i, in)
+		}
+		if scs := e.scans(t); len(scs) != 1 || scs[0].SBOMStatus != scanError || scs[0].SBOMError != step.text {
+			t.Errorf("step %d: scans = %+v, want %q", i, scs, step.text)
+		}
+		if st := e.state(t, SrcRegistry); st.LastErr != nil || st.LastOK == nil {
+			t.Errorf("step %d: registry state = %+v, want ok", i, st)
+		}
+		const attrs = " repository=" + ownRepo + " registry=ghcr.io\n"
+		req := strings.Count(logs.String(), `level=WARN msg="registry login required"`+attrs)
+		rej := strings.Count(logs.String(), `level=WARN msg="registry login rejected"`+attrs)
+		if req != step.requiredLogged || rej != step.rejectedLogged {
+			t.Errorf("step %d: %d required and %d rejected warnings, want %d and %d", i, req, rej, step.requiredLogged,
+				step.rejectedLogged)
+		}
+	}
+}
+
+// Another image's real failure in the same pass still fails the registry source, whichever comes first.
+func TestOwnImageLoginRequiredBesideFailure(t *testing.T) {
+	for _, down := range []string{"sha256:d1", "sha256:d2"} {
+		t.Run(down, func(t *testing.T) {
+			e := newOwnEnv(t)
+			for _, d := range []string{"sha256:d1", "sha256:d2"} {
+				e.src.inspectErr[d] = fmt.Errorf("registry ghcr.io: %w", registry.ErrLoginRequired)
+			}
+			e.src.inspectErr[down] = errors.New("registry ghcr.io: trick77/radar: status 503")
+			e.reportOwn(t, "a", "amd64", map[string]string{"sha256:d1": "1.0.0", "sha256:d2": "1.1.0"})
+			e.run(t, e.p.PassFast)
+			if in, _, _ := e.src.counts(); in != 2 {
+				t.Fatalf("%d inspects, want 2", in)
+			}
+			if st := e.state(t, SrcRegistry); !strings.Contains(st.ErrText, "status 503") || st.LastOK != nil {
+				t.Errorf("registry state = %+v, want the failure", st)
+			}
+		})
+	}
 }
 
 func TestOwnImageBaseline(t *testing.T) {

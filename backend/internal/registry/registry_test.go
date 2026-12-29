@@ -774,37 +774,48 @@ func TestParseCredsNeverEchoesRightOfEquals(t *testing.T) {
 }
 
 // A repository nobody may read without a login is ErrLoginRequired on its way out of Inspect, and only that: a broken
-// token endpoint or a registry refusing the token it asked for is not.
+// token endpoint, one that forbids everyone or a registry refusing the token it asked for is not. With a configured
+// login refused before, it is ErrLoginRejected too.
 func TestLoginRequired(t *testing.T) {
 	creds := Creds{"ghcr.io": {User: "bot", Token: secretToken}}
 	digest := "sha256:" + strings.Repeat("a", 64)
 	for _, tc := range []struct {
-		name    string
-		status  int // the token endpoint's answer, 0 a token the registry does not accept
-		creds   Creds
-		want    bool
-		wantErr string
-		asked   int // token requests
+		name               string
+		login              int // the token endpoint's answer to a login; 0 with no login configured
+		status             int // its answer to an anonymous request, 0 a token the registry does not accept
+		required, rejected bool
+		wantErr            string
 	}{
-		{"anonymous 401", 401, nil, true, "registry ghcr.io: team/app: token endpoint ghcr.io: status 401", 1},
-		{"anonymous 403", 403, nil, true, "registry ghcr.io: team/app: token endpoint ghcr.io: status 403", 1},
-		{"login rejected, then anonymous", 401, creds, true,
-			"registry ghcr.io: team/app: token endpoint ghcr.io: status 401", 2},
-		{"token endpoint down", 500, nil, false, "registry ghcr.io: team/app: token endpoint ghcr.io: status 500", 1},
-		{"manifest 401", 0, nil, false, "registry ghcr.io: team/app: status 401", 1},
+		{"anonymous 401", 0, 401, true, false, "registry ghcr.io: team/app: token endpoint ghcr.io: status 401"},
+		{"anonymous 403", 0, 403, false, false, "registry ghcr.io: team/app: token endpoint ghcr.io: status 403"},
+		{"login 401, anonymous 401", 401, 401, true, true, "registry ghcr.io: team/app: token endpoint ghcr.io: status 401"},
+		{"login 403, anonymous 401", 403, 401, true, true, "registry ghcr.io: team/app: token endpoint ghcr.io: status 401"},
+		{"login 403, anonymous 403", 403, 403, false, false, "registry ghcr.io: team/app: token endpoint ghcr.io: status 403"},
+		{"token endpoint down", 0, 500, false, false, "registry ghcr.io: team/app: token endpoint ghcr.io: status 500"},
+		{"manifest 401", 0, 0, false, false, "registry ghcr.io: team/app: status 401"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tok := &fakeToken{state: &tokenState{tok: secretBearer}, status: tc.status}
+			tok := &fakeToken{state: &tokenState{tok: secretBearer}, status: tc.status, rejectLogin: tc.login}
 			n, _, realm := tokenSetup(t, "ghcr.io", "ghcr.io", tok)
 			n.route("ghcr.io", "80", serve(t, &fakeRegistry{realm: realm, token: &tokenState{tok: "other"}}))
-			c := n.client(t, tc.creds)
+			var c *Client
+			asked := 1
+			if tc.login != 0 {
+				c, asked = n.client(t, creds), 2
+			} else {
+				c = n.client(t, nil)
+			}
 			c.SetLogger(slog.New(slog.DiscardHandler))
 			_, err := c.Inspect(t.Context(), "ghcr.io/team/app", digest, "")
-			if err == nil || err.Error() != tc.wantErr || errors.Is(err, ErrLoginRequired) != tc.want {
-				t.Errorf("err = %v, login required %v; want %q, %v", err, errors.Is(err, ErrLoginRequired), tc.wantErr, tc.want)
+			if err == nil || err.Error() != tc.wantErr {
+				t.Errorf("err = %v, want %q", err, tc.wantErr)
 			}
-			if tok.hits() != tc.asked {
-				t.Errorf("token endpoint asked %d times, want %d", tok.hits(), tc.asked)
+			if req, rej := errors.Is(err, ErrLoginRequired), errors.Is(err, ErrLoginRejected); req != tc.required ||
+				rej != tc.rejected {
+				t.Errorf("required %v, rejected %v; want %v, %v", req, rej, tc.required, tc.rejected)
+			}
+			if tok.hits() != asked {
+				t.Errorf("token endpoint asked %d times, want %d", tok.hits(), asked)
 			}
 		})
 	}
@@ -812,7 +823,7 @@ func TestLoginRequired(t *testing.T) {
 		n := newFakeNet()
 		n.route("harbor.corp", "80", serve(t, &fakeRegistry{basic: true}))
 		_, err := n.client(t, nil).Inspect(t.Context(), "harbor.corp/team/app", digest, "")
-		if !errors.Is(err, ErrLoginRequired) ||
+		if !errors.Is(err, ErrLoginRequired) || errors.Is(err, ErrLoginRejected) ||
 			err.Error() != "registry harbor.corp: team/app: basic login required, none configured" {
 			t.Errorf("err = %v, want login required", err)
 		}

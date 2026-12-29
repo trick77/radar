@@ -304,10 +304,17 @@ func (p *Poller) scanImage(ctx context.Context, ps *pass, r store.ReportedImage,
 			sc.SBOMStatus, sc.SBOMError = scanError, reason(err)
 			switch {
 			case errors.Is(err, registry.ErrLoginRequired):
-				// The registry works: a failure streak here would hide those of the other images.
+				// The registry answered: a failure streak here would hide those of the other images, and one from
+				// before ends.
+				ps.succeed(SrcRegistry)
 				host, _, _ := strings.Cut(r.Repository, "/")
-				sc.SBOMError = "login required: set BACKEND_REGISTRY_AUTH for " + host
-				p.warnLogin(r.Repository, host)
+				if errors.Is(err, registry.ErrLoginRejected) {
+					sc.SBOMError = "login for " + host + " rejected: check BACKEND_REGISTRY_AUTH"
+					p.warnLogin("registry login rejected", r.Repository, host)
+				} else {
+					sc.SBOMError = "login required: set BACKEND_REGISTRY_AUTH for " + host
+					p.warnLogin("registry login required", r.Repository, host)
+				}
 			case !errors.Is(err, ErrNotOwnImage):
 				ps.fail(SrcRegistry, err)
 			}
@@ -377,14 +384,15 @@ func (p *Poller) scanImage(ctx context.Context, ps *pass, r store.ReportedImage,
 	return sc, changed, nil
 }
 
-// warnLogin logs that the registry on host wants a login for repository, once until an inspect of it succeeds.
-func (p *Poller) warnLogin(repository, host string) {
+// warnLogin logs msg, what is wrong with the login for repository at the registry on host, unless it was the last
+// warning about repository and no inspect of it succeeded since.
+func (p *Poller) warnLogin(msg, repository, host string) {
 	p.loginMu.Lock()
-	first := !p.loginWarned[repository]
-	p.loginWarned[repository] = true
+	repeated := p.loginWarned[repository] == msg
+	p.loginWarned[repository] = msg
 	p.loginMu.Unlock()
-	if first {
-		p.o.Log.Warn("registry login required", "repository", repository, "registry", host)
+	if !repeated {
+		p.o.Log.Warn(msg, "repository", repository, "registry", host)
 	}
 }
 

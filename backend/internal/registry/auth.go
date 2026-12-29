@@ -136,21 +136,39 @@ func (c *Client) fetchToken(ctx context.Context, r repo, params map[string]strin
 		// images still resolve anonymously.
 		c.warnRejected(r.host)
 		tok, err = c.requestToken(ctx, r, realm, realmHost, "")
+		var required *loginRequiredError
+		if errors.As(err, &required) {
+			required.rejected = true
+		}
 	}
 	return tok, err
 }
 
-// ErrLoginRequired is in the chain of an error saying that a repository is not served anonymously and no configured
-// login opens it: the token endpoint refused the anonymous request, or the registry wants a Basic login and none is
-// configured. The registry itself answers, so other repositories on it may be fine.
-var ErrLoginRequired = errors.New("registry login required")
+var (
+	// ErrLoginRequired is in the chain of an error saying that a repository is not served anonymously and no
+	// configured login opens it: the token endpoint answered the anonymous request 401, or the registry wants a Basic
+	// login and none is configured. The registry itself answers, so other repositories on it may be fine. An anonymous
+	// 403 is not one: a host that forbids everyone (an IP block, a WAF) says nothing about the repository.
+	ErrLoginRequired = errors.New("registry login required")
+	// ErrLoginRejected is in the chain of an ErrLoginRequired whose configured login the token endpoint refused before
+	// it refused the anonymous request.
+	ErrLoginRejected = errors.New("registry login rejected")
+)
 
-// loginRequiredError is an ErrLoginRequired with the text of what was refused.
-type loginRequiredError struct{ msg string }
+// loginRequiredError is an ErrLoginRequired with the text of what was refused, an ErrLoginRejected too when rejected.
+type loginRequiredError struct {
+	msg      string
+	rejected bool
+}
 
 func (e *loginRequiredError) Error() string { return e.msg }
 
-func (e *loginRequiredError) Unwrap() error { return ErrLoginRequired }
+func (e *loginRequiredError) Unwrap() []error {
+	if e.rejected {
+		return []error{ErrLoginRequired, ErrLoginRejected}
+	}
+	return []error{ErrLoginRequired}
+}
 
 // loginRejectedError is a token endpoint answering 401 or 403 to a login.
 type loginRejectedError struct{ msg string }
@@ -171,8 +189,8 @@ func (c *Client) warnRejected(host string) {
 	}
 }
 
-// requestToken asks the token endpoint once, with auth as Authorization unless "". A 401 or 403 is a
-// *loginRejectedError, to an anonymous request a *loginRequiredError.
+// requestToken asks the token endpoint once, with auth as Authorization unless "". A 401 or 403 to a login is a
+// *loginRejectedError, a 401 to an anonymous request a *loginRequiredError.
 func (c *Client) requestToken(ctx context.Context, r repo, realm *url.URL, realmHost, auth string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, realm.String(), nil)
 	if err != nil {
@@ -191,10 +209,10 @@ func (c *Client) requestToken(ctx context.Context, r repo, realm *url.URL, realm
 	defer discard(resp)
 	if resp.StatusCode != http.StatusOK {
 		msg := fmt.Sprintf("registry %s: %s: token endpoint %s: status %d", r.host, r.path, realmHost, resp.StatusCode)
-		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			if auth == "" {
-				return "", &loginRequiredError{msg: msg}
-			}
+		switch {
+		case auth == "" && resp.StatusCode == http.StatusUnauthorized:
+			return "", &loginRequiredError{msg: msg}
+		case auth != "" && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden):
 			return "", &loginRejectedError{msg: msg}
 		}
 		return "", errors.New(msg)
