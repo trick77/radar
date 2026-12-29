@@ -6,6 +6,7 @@ import type {
   ListingRow,
   NewestFinding,
   Overview,
+  WatchedAddress,
   WatchedRow,
 } from "../api/types";
 import type { ApiState } from "../data";
@@ -59,6 +60,25 @@ const entry = (
   value: `203.0.113.${id}`,
   standing,
   feeds: standing === "listed" ? id : 0,
+  addresses: [],
+});
+
+const leadsTo = (
+  address: string,
+  standing: WatchedRow["standing"] = "clean",
+): WatchedAddress => ({
+  address,
+  standing,
+  feeds: standing === "listed" ? 2 : 0,
+});
+
+const domain = (
+  addresses: WatchedAddress[],
+  standing?: WatchedRow["standing"],
+): WatchedRow => ({
+  ...entry(1, standing),
+  value: "www.example.org",
+  addresses,
 });
 
 function network(over: Partial<Overview["network"]> = {}): Overview["network"] {
@@ -519,6 +539,102 @@ test("every watched address has a row and a square with its standing", () => {
   expect(net.getByText(/^Feeds read/).textContent).toBe(
     "Feeds read 2 h ago. The last listing ended 9 days ago: 2001:db8:40::/48, 3 days on 2 feeds.",
   );
+});
+
+const ips = (container: HTMLElement) =>
+  [...container.querySelectorAll(".addr-ips > li")].map((li) => li.textContent);
+
+test("a domain shows its addresses, and of each what its line does not say", () => {
+  const { container, unmount } = show({
+    network: network({
+      watched: [
+        domain(
+          [
+            leadsTo("198.51.100.7", "listed"),
+            leadsTo("203.0.113.10"),
+            leadsTo("2001:db8::1", "muted"),
+            leadsTo("2001:db8::2", "unchecked"),
+          ],
+          "listed",
+        ),
+        entry(2),
+      ],
+    }),
+  });
+  expect(ips(container)).toEqual([
+    "198.51.100.7on 2 feeds",
+    "203.0.113.10",
+    "2001:db8::1muted",
+    "2001:db8::2not checked yet",
+  ]);
+  expect(container.querySelectorAll(".addr-ips")).toHaveLength(1);
+  expect(region("Network").getByText("on 2 feeds")).toHaveClass("bad-t");
+  expect(region("Network").getByText("muted")).not.toHaveClass("bad-t");
+  unmount();
+
+  const never = show({
+    network: network({
+      watched: [domain([leadsTo("203.0.113.10", "unchecked")], "unchecked")],
+    }),
+  }).container;
+  expect(ips(never)).toEqual(["203.0.113.10"]);
+});
+
+test("a domain that leads nowhere yet stands by its name", () => {
+  const { container } = show({
+    network: network({ watched: [domain([], "unchecked")] }),
+  });
+  expect(rowsOf("Network").map((r) => r.textContent)).toEqual([
+    "www.example.orgnot checked yet",
+  ]);
+  expect(container.querySelector(".addr-ips")).toBeNull();
+});
+
+test("many addresses are cut short, a listed one never behind a clean one", () => {
+  const many = [1, 2, 3, 4, 5, 6, 7].map((n) =>
+    leadsTo(`203.0.113.${n}`, n === 7 ? "listed" : "clean"),
+  );
+  const { container, unmount } = show({
+    network: network({ watched: [domain(many, "listed")] }),
+  });
+  expect(ips(container)).toEqual([
+    "203.0.113.1",
+    "203.0.113.2",
+    "203.0.113.3",
+    "203.0.113.7on 2 feeds",
+    "and 3 more",
+  ]);
+  expect(
+    region("Network").getByRole("link", { name: "and 3 more" }),
+  ).toHaveAttribute("href", "/network");
+  unmount();
+  // Five need no more lines than four and the rest.
+  const five = show({
+    network: network({ watched: [domain(many.slice(0, 5))] }),
+  }).container;
+  expect(ips(five)).toHaveLength(5);
+  expect(screen.queryByText(/ more$/)).toBeNull();
+});
+
+test("the placeholder has a line per address, at any width", () => {
+  show({
+    network: network({
+      watched: [
+        domain([leadsTo("203.0.113.10"), leadsTo("2001:db8::1")]),
+        entry(2),
+      ],
+    }),
+  }).unmount();
+  const width = vi
+    .spyOn(document.documentElement, "clientWidth", "get")
+    .mockReturnValue(390);
+  const { container } = show({}, { data: undefined });
+  expect(
+    [...container.querySelectorAll(".addr > li")].map(
+      (li) => li.querySelectorAll(".addr-ips .skeleton").length,
+    ),
+  ).toEqual([2, 0]);
+  width.mockRestore();
 });
 
 test("the network says when no feed was read", () => {
