@@ -183,7 +183,7 @@ function upgrades(p: ProductRow, level: Action): What[] {
   });
 }
 
-// shielding is what is left to do when no release fixes what is urgent now.
+// shielding is what is left to do when no release fixes what is exploited.
 function shielding(p: ProductRow, f: NewestFinding): What {
   const why = f.nofixReason && f.nofixReason !== "unknown";
   return {

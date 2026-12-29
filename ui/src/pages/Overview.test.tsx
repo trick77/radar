@@ -96,11 +96,15 @@ const soonProduct = (name: string) =>
     newest: found({ vulnId: "CVE-2026-2", level: "soon", triggers: ["high"] }),
   });
 
-// exposed is Bazarr with its critical at level now: nothing to install, so it
-// has to be shielded.
+// exposed is Bazarr with an exploit out for its critical: nothing to install,
+// so it has to be shielded.
 const exposed = (over = {}) => {
   const p = bazarr(over);
-  return { ...p, due: null, shield: p.newest };
+  return {
+    ...p,
+    due: null,
+    shield: { ...p.newest!, triggers: ["exploit", "critical"] },
+  };
 };
 
 function show(
@@ -261,7 +265,7 @@ test("names a vulnerability nobody described once", () => {
   show({ products: [{ ...p, shield: { ...p.shield!, summary: "" } }] });
   const [li] = rowsOf("Needs action");
   expect(li.querySelector(".act-why")!.textContent).toBe(
-    "CVE-2026-7critical severity",
+    "CVE-2026-7public exploit, critical severity",
   );
   expect(within(li).getByRole("link")).toHaveAccessibleName(
     "Take Bazarr offline or shield it CVE-2026-7",
@@ -276,14 +280,14 @@ test("says when nothing is due now", () => {
   expectHead("2 things need action", "None of them now");
 });
 
-test("what has no fix and is urgent now is to be taken offline", () => {
+test("what has no fix but an exploit is to be taken offline", () => {
   show({ products: [exposed()] });
   expectHead("1 thing needs action", "It cannot wait");
   const [row] = rowsOf("Needs action");
   expect(row).toHaveTextContent(
     "No fixTake Bazarr offline or shield itRuns 1.6.2 on 1 host. No release fixes it yet: only in prerelease 1.6.3-beta.11",
   );
-  expect(row).toHaveTextContent("CVE-2026-7, critical severity");
+  expect(row).toHaveTextContent("CVE-2026-7, public exploit, critical");
   expect(rowsOf("Software")[0]).toHaveTextContent("1needs action nowBazarr");
 });
 
@@ -314,7 +318,7 @@ test("says when nobody verified that a finding affects the version", () => {
     ],
   });
   expect(row("Bazarr")).toHaveTextContent(
-    "CVE-2026-7, critical severity, unverified",
+    "CVE-2026-7, public exploit, critical severity, unverified",
   );
   expect(row("PHP")).toHaveTextContent("CVE-2026-1, unverified");
   expect(row("Java")).not.toHaveTextContent("unverified");
@@ -357,6 +361,21 @@ test("what is muted needs no action", () => {
   expect(rows[0]).toHaveTextContent("CVE-2026-3");
   expect(
     region("Software").getByRole("link", { name: "PHP: clear" }),
+  ).toBeInTheDocument();
+});
+
+test("a critical without a fix or an exploit waits and asks for nothing", () => {
+  show({ products: [product(), bazarr()] });
+  expectHead("1 thing needs action", "It cannot wait");
+  expect(rowsOf("Needs action")).toHaveLength(1);
+  expect(rowsOf("Software").map((r) => r.textContent)).toEqual([
+    "1needs action nowPHP",
+    "1waits for a fix, no exploit knownBazarr",
+  ]);
+  expect(
+    region("Software").getByRole("link", {
+      name: "Bazarr: waits for a fix, no exploit known",
+    }),
   ).toBeInTheDocument();
 });
 
