@@ -254,19 +254,27 @@ function ActionRow({
 
 function FindingWhy({ f, id }: { f: NewestFinding; id: string }) {
   const triggers = triggerText(f.triggers);
+  const vuln = (
+    <span id={id} className="ver">
+      {f.vulnId}
+    </span>
+  );
+  // Without a summary the ID stands in for it, not below it again.
+  const more = [
+    f.summary && vuln,
+    triggers,
+    f.verdict === "unknown" && <Unverified />,
+  ].filter(Boolean);
   return (
     <>
-      {clip(f.summary || f.vulnId, 90)}
+      {f.summary ? clip(f.summary, 90) : vuln}
       <span className="l2">
-        <span id={id} className="ver">
-          {f.vulnId}
-        </span>
-        {triggers && `, ${triggers}`}
-        {f.verdict === "unknown" && (
-          <>
-            , <Unverified />
-          </>
-        )}
+        {more.map((part, i) => (
+          <Fragment key={i}>
+            {i > 0 && ", "}
+            {part}
+          </Fragment>
+        ))}
       </span>
     </>
   );
