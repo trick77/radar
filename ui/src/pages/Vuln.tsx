@@ -538,12 +538,28 @@ function Head({ id, v }: { id: string; v?: VulnDetail }) {
   );
 }
 
+// titleMax is the longest summary that still reads as a title.
+const titleMax = 140;
+
+// isTitle reports whether a summary is a title: one line of at most titleMax
+// characters.
+export function isTitle(summary: string): boolean {
+  return (
+    summary !== "" && summary.length <= titleMax && !/[\r\n]/.test(summary)
+  );
+}
+
 function Body({ v }: { v: VulnDetail }) {
   const summary = v.summary.trim();
   const details = v.details.trim();
-  // The generated text leads the page; without one the advisory's own summary
-  // does, and otherwise that summary stands with the advisory text below.
-  const source = [v.plain ? summary : "", details === summary ? "" : details]
+  // The title says what it is in one line: the advisory's own summary when it
+  // is one (NVD's is its whole description), else the generated title. A long
+  // summary leads as text when no generated text does, and otherwise stands
+  // with the advisory text below.
+  const titled = isTitle(summary);
+  const title = titled ? summary : v.title.trim();
+  const long = titled ? "" : summary;
+  const source = [v.plain ? long : "", details === summary ? "" : details]
     .filter(Boolean)
     .join("\n\n");
   // The verdict says a single, plain, open finding in full; the table is for
@@ -553,12 +569,13 @@ function Body({ v }: { v: VulnDetail }) {
     v.findings.some((f) => !isOpen(f) || f.muted || f.verdict !== "affected");
   return (
     <>
+      {title && <p className="vtitle">{title}</p>}
       {v.plain ? (
         <Prose row={v.plain} lead />
       ) : (
-        summary && (
+        long && (
           <div className="vlead">
-            <p className="prose">{summary}</p>
+            <p className="prose">{long}</p>
           </div>
         )
       )}

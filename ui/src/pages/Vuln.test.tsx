@@ -6,6 +6,7 @@ import { bazarrFinding, finding, hoursAgo } from "../test/fixtures";
 import {
   byPackage,
   fixFor,
+  isTitle,
   reasons,
   runningFor,
   verdictText,
@@ -26,6 +27,7 @@ function java(): VulnDetail {
   return {
     id: "CVE-2026-114938",
     aliases: ["GHSA-6g7j-4xh3-xq2q"],
+    title: "",
     summary: "Java4Shell: remote code execution in Base64 decoding",
     details: "Line one.\n<b>not html</b>",
     published: "2026-11-17T00:00:00Z",
@@ -219,9 +221,17 @@ test("renders the vulnerability page", async () => {
   expect(head.closest(".vhead")).toHaveTextContent(
     "Overview /CVE-2026-114938GHSA-6g7j-4xh3-xq2q, CWE-122Open advisory",
   );
-  // The plain words lead, before the verdict and without a heading.
+  // The title says what it is, then the plain words, both before the verdict
+  // and without a heading.
+  const title = document.querySelector(".vtitle")!;
+  expect(title).toHaveTextContent(
+    /^Java4Shell: remote code execution in Base64 decoding$/,
+  );
   const lead = document.querySelector(".vlead")!;
   expect(lead).toHaveTextContent("A memory bug in the decoder.");
+  expect(
+    title.compareDocumentPosition(lead) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
   expect(
     lead.compareDocumentPosition(verdict) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
@@ -254,10 +264,8 @@ test("renders the vulnerability page", async () => {
   ).toHaveLength(2);
   expect(screen.getByText(/<b>not html<\/b>/)).toBeInTheDocument();
   expect(document.querySelector(".details b")).toBeNull();
-  // The advisory's own summary stands with its text once the plain words lead.
-  expect(document.querySelector(".details")).toHaveTextContent(
-    /^Java4Shell: remote code execution in Base64 decoding\s+Line one\./,
-  );
+  // The advisory's own summary is the title: its text below does not repeat it.
+  expect(document.querySelector(".details")).toHaveTextContent(/^Line one\./);
 
   // Affected versions: the source's range, with the version in use placed.
   const affected = screen.getByRole("table");
@@ -305,7 +313,7 @@ test("a fixed release with known vulnerabilities points to the clean one", async
   );
 });
 
-test("without plain words the advisory's summary leads", async () => {
+test("without plain words the advisory's summary is all that leads", async () => {
   const v = java();
   v.plain = null;
   v.aliases = ["DEBIAN-CVE-2026-114938"];
@@ -313,12 +321,60 @@ test("without plain words the advisory's summary leads", async () => {
   getVulnMock.mockResolvedValue(v);
   render(<VulnPage id="CVE-2026-114938" />);
   await screen.findByRole("heading", { name: /^Patch now/ });
-  expect(document.querySelector(".vlead")).toHaveTextContent(
+  expect(document.querySelector(".vtitle")).toHaveTextContent(
     /^Java4Shell: remote code execution in Base64 decoding$/,
   );
+  expect(document.querySelector(".vlead")).toBeNull();
   expect(document.querySelector(".details")).toHaveTextContent(/^Line one\./);
   // An alias that only wraps the id is the same name again.
   expect(document.querySelector(".vhead-ids")).toBeNull();
+});
+
+test("a summary that is a whole description is no title", async () => {
+  const long = `${"The decoder writes past the end of its buffer. ".repeat(4)}End.`;
+  getVulnMock.mockResolvedValue({ ...java(), summary: long, details: "" });
+  const { unmount } = render(<VulnPage id="CVE-2026-114938" />);
+  await screen.findByRole("heading", { name: /^Patch now/ });
+  // With the plain words leading it stands as the advisory text.
+  expect(document.querySelector(".vtitle")).toBeNull();
+  expect(document.querySelector(".vlead")).toHaveTextContent(
+    "A memory bug in the decoder.",
+  );
+  expect(document.querySelector(".details")).toHaveTextContent(long);
+  unmount();
+
+  // Without them it leads as text, once.
+  getVulnMock.mockResolvedValue({
+    ...java(),
+    summary: long,
+    details: "",
+    plain: null,
+  });
+  render(<VulnPage id="CVE-2026-114938" />);
+  await screen.findByRole("heading", { name: /^Patch now/ });
+  expect(document.querySelector(".vtitle")).toBeNull();
+  expect(document.querySelector(".vlead")).toHaveTextContent(long);
+  expect(document.querySelector(".details")).toBeNull();
+  expect(isTitle("one line")).toBe(true);
+  expect(isTitle("two\nlines")).toBe(false);
+  expect(isTitle("")).toBe(false);
+});
+
+test.each<[string, Partial<VulnDetail>, string | null]>([
+  [
+    "the generated title when no source gives a summary",
+    { summary: "", title: "Out-of-bounds write in bccomp()" },
+    "Out-of-bounds write in bccomp()",
+  ],
+  ["no title when there is neither", { summary: "", title: "" }, null],
+])("the page is named by %s", async (_, over, want) => {
+  getVulnMock.mockResolvedValue({ ...java(), ...over });
+  render(<VulnPage id="CVE-2026-114938" />);
+  await screen.findByRole("heading", { name: /^Patch now/ });
+  const title = document.querySelector(".vtitle");
+  if (want === null) expect(title).toBeNull();
+  else expect(title).toHaveTextContent(want);
+  expect(document.querySelector(".details")).toHaveTextContent(/^Line one\./);
 });
 
 test("several findings: facts for each, and a table", async () => {
