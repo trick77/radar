@@ -22,6 +22,7 @@ import (
 	"github.com/trick77/radar/internal/level"
 	"github.com/trick77/radar/internal/patch"
 	"github.com/trick77/radar/internal/store"
+	"github.com/trick77/radar/internal/vercmp"
 )
 
 // MaxAge is how long an alert may stay unsent: older, it is given up (activity alert-failed once). Retries are spaced
@@ -51,15 +52,20 @@ const (
 	mutedText          = "muted before sending"
 	pushedNoFix        = "pushed without a stable fix release"
 	toldNoFix          = "told before, no stable fix release yet"
+	toldPatchable      = "told with a fix"
 	coveredByThisPlan  = "covered by the alert queued with it"
 	coveredByGroup     = "covered by the push for %s"
 )
 
 // Dedup suffixes of a finding's rows besides its triggers: triggerNoFix marks a finding pushed without a stable
-// fix, triggerFixed the push once one is released.
+// fix, triggerFixed the push once one is released. triggerPatchable marks an exploited finding told with a fix,
+// triggerShield the push when that fix is gone, and triggerRefixed the fix push after that one.
 const (
-	triggerNoFix = "nofix"
-	triggerFixed = "fixed"
+	triggerNoFix     = "nofix"
+	triggerFixed     = "fixed"
+	triggerPatchable = "patchable"
+	triggerShield    = "shield"
+	triggerRefixed   = "refixed"
 )
 
 // Sender is the part of notify.Channels the alerter uses.
@@ -135,7 +141,7 @@ type planner struct {
 	pushed map[int64]bool
 	// alerts caches each finding's alert rows read in this plan; every alert write of the plan clears it.
 	alerts map[int64][]store.Alert
-	// comps caches an own-image product's components by name.
+	// comps caches a product's components by name.
 	comps map[string]map[string]store.Component
 	// scanNotes are the "Scan incomplete" lines of an own-image product's summary.
 	scanNotes map[string][]string
@@ -226,10 +232,13 @@ func (a *Alerter) Plan(ctx context.Context) error {
 		if err := p.finding(ctx, prod, f, m, muted, siblings, mutes); err != nil {
 			return err
 		}
+		_, muted = mutes[f.ID]
+		if err := p.fixLost(ctx, prod, f, muted, siblings); err != nil {
+			return err
+		}
 		if err := p.markNoFix(ctx, prod, f); err != nil {
 			return err
 		}
-		_, muted = mutes[f.ID]
 		if err := p.fixAppeared(ctx, prod, f, muted, siblings); err != nil {
 			return err
 		}
@@ -239,6 +248,14 @@ func (a *Alerter) Plan(ctx context.Context) error {
 	}
 	if err := p.pushFixGroups(ctx); err != nil {
 		return err
+	}
+	// After the groups: what they told counts as told.
+	for _, f := range open {
+		if prod, ok := baselined[f.ProductID]; ok {
+			if err := p.markPatchable(ctx, prod, f); err != nil {
+				return err
+			}
+		}
 	}
 	return p.network(ctx)
 }
@@ -259,13 +276,9 @@ func (p *planner) scanned(ctx context.Context, productID string) (done bool, err
 	return true, nil
 }
 
-// component is prod's component name; ok is false when there is none. Only an own-image product's components are
-// read: a watchlist product has no bundled ones.
+// component is prod's component name; ok is false when there is none.
 func (p *planner) component(ctx context.Context, prod store.Product, name string) (store.Component,
 	bool, error) {
-	if prod.Origin != store.OriginImage {
-		return store.Component{}, false, nil
-	}
 	byName, ok := p.comps[prod.ID]
 	if !ok {
 		comps, err := p.st.Components(ctx, prod.ID)
@@ -297,19 +310,37 @@ func (p *planner) action(ctx context.Context, prod store.Product, f store.Findin
 	return patch.Action(f.Level, fx.Patchable(f)), nil
 }
 
-// released is the version that fixes f, "" while there is nothing to install: patch.Product.Release, else the fixed
-// version of f's component when no release list decides (a library, a product without stored releases). ofComponent is
-// true for the latter: the version is the component's, which product release carries it is not known.
+// released is the version that fixes f (patch.Product.Target), "" while there is nothing to install. ofComponent is
+// true when no release list decided (a library, a product without stored releases): the version is the component's,
+// which product release carries it is not known.
 func (p *planner) released(ctx context.Context, prod store.Product, f store.Finding) (version string, ofComponent bool,
 	err error) {
 	fx, err := p.fix(ctx, prod)
-	if err != nil || !fx.Patchable(f) {
+	if err != nil {
 		return "", false, err
 	}
-	if rel := fx.Release(f); rel != "" {
-		return rel, false, nil
+	sc := fx.Scheme
+	if !fx.Bundled && f.Component != fx.Self {
+		if sc, err = p.componentScheme(ctx, prod, f.Component); err != nil {
+			return "", false, err
+		}
 	}
-	return f.FixedIn, true, nil
+	version = fx.Target(f, sc)
+	return version, version != "" && fx.Release(f) == "", nil
+}
+
+// componentScheme is the version scheme of a library of prod, by its first package; "" when it is not known.
+func (p *planner) componentScheme(ctx context.Context, prod store.Product, name string) (vercmp.Scheme, error) {
+	c, ok, err := p.component(ctx, prod, name)
+	if err != nil || !ok {
+		return "", err
+	}
+	pkgs, err := p.st.Packages(ctx, c.ID)
+	if err != nil || len(pkgs) == 0 {
+		return "", err
+	}
+	sc, _ := vercmp.ForEcosystem(pkgs[0].Ecosystem)
+	return sc, nil
 }
 
 // hookFinding is one finding of a hook payload: identifiers and versions only, never advisory or LLM text.
@@ -403,7 +434,7 @@ func (p *planner) pushGroups(ctx context.Context) error {
 		var rows []store.Alert
 		items := make([]hookItem, 0, len(g))
 		for i, e := range g {
-			ts := e.fresh
+			ts := e.keys()
 			if i == 0 {
 				ts = ts[1:]
 			}
@@ -420,7 +451,7 @@ func (p *planner) pushGroups(ctx context.Context) error {
 			return err
 		}
 		if _, err := p.queueHook(ctx, &store.Alert{FindingID: first.ID, ProductID: first.ProductID,
-			Dedup: findingDedup(first.ID, g[0].fresh[0]), Level: first.Level, Title: title, Body: body,
+			Dedup: findingDedup(first.ID, g[0].keys()[0]), Level: first.Level, Title: title, Body: body,
 			CreatedAt: p.now, Covered: p.a.o.Sender == nil}, rows, payload); err != nil {
 			return err
 		}
@@ -429,7 +460,7 @@ func (p *planner) pushGroups(ctx context.Context) error {
 }
 
 // pushFixGroups queues the collected own-image fix-available pushes: one per vuln over every finding of it whose fix
-// appeared in this plan, dedup "f<id>:fixed" of the first, a covered row of that dedup for each other, with a hook
+// appeared in this plan, dedup by the first one's key, a covered row of its key for each other, with a hook
 // delivery of those patchable now or soon, then the activity fix-available per finding.
 func (p *planner) pushFixGroups(ctx context.Context) error {
 	for _, vulnID := range slices.Sorted(maps.Keys(p.fixGroups)) {
@@ -445,7 +476,7 @@ func (p *planner) pushFixGroups(ctx context.Context) error {
 		items := make([]hookItem, 0, len(g))
 		for i, e := range g {
 			if i > 0 {
-				rows = append(rows, p.coveredRow(e.in.finding, triggerFixed, cover))
+				rows = append(rows, p.coveredRow(e.in.finding, e.key, cover))
 			}
 			items = append(items, hookItem{e.in.product, e.in.finding})
 		}
@@ -454,7 +485,7 @@ func (p *planner) pushFixGroups(ctx context.Context) error {
 			return err
 		}
 		queued, err := p.queueHook(ctx, &store.Alert{FindingID: first.ID, ProductID: first.ProductID,
-			Dedup: findingDedup(first.ID, triggerFixed), Level: first.Level, Title: title, Body: body,
+			Dedup: findingDedup(first.ID, g[0].key), Level: first.Level, Title: title, Body: body,
 			CreatedAt: p.now, Covered: p.a.o.Sender == nil}, rows, payload)
 		if err != nil {
 			return err
@@ -587,20 +618,102 @@ func (p *planner) markNoFix(ctx context.Context, prod store.Product, f store.Fin
 	if err != nil || len(rows) == 0 {
 		return err
 	}
-	d := findingDedup(f.ID, triggerNoFix)
-	if slices.ContainsFunc(rows, func(r store.Alert) bool { return r.Dedup == d }) {
+	if dedupSet(rows)[findingDedup(f.ID, triggerNoFix)] {
 		return nil
 	}
-	marker := p.coveredRow(f, triggerNoFix, toldNoFix)
+	return p.mark(ctx, f, triggerNoFix, toldNoFix, rows)
+}
+
+// mark stores a marker of f at the highest level its rows told, so that it does not count as telling another one.
+func (p *planner) mark(ctx context.Context, f store.Finding, trigger, title string, rows []store.Alert) error {
+	marker := p.coveredRow(f, trigger, title)
 	marker.Level = slices.MaxFunc(rows, func(x, y store.Alert) int {
 		return store.LevelRank(x.Level) - store.LevelRank(y.Level)
 	}).Level
-	_, err = p.coverAlert(ctx, &marker)
+	_, err := p.coverAlert(ctx, &marker)
 	return err
 }
 
+// dedupSet is the dedup keys of rows.
+func dedupSet(rows []store.Alert) map[string]bool {
+	have := map[string]bool{}
+	for _, r := range rows {
+		have[r.Dedup] = true
+	}
+	return have
+}
+
+// markPatchable stores, without a push, that an exploited now or soon finding was told with a fix; only then fixLost
+// has something to tell. One told without a fix counts only once its fix push is out. A finding without that marker
+// that has no fix was never told otherwise, or was told by a version that did not store it: the two cannot be told
+// apart, so it stays silent.
+func (p *planner) markPatchable(ctx context.Context, prod store.Product, f store.Finding) error {
+	if f.Level != store.LevelNow && f.Level != store.LevelSoon || !slices.ContainsFunc(f.Triggers, level.Exploited) {
+		return nil
+	}
+	action, err := p.action(ctx, prod, f)
+	if err != nil || action == patch.ActionNoFix {
+		return err
+	}
+	rows, err := p.alertsFor(ctx, f.ID)
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	have := dedupSet(rows)
+	if have[findingDedup(f.ID, triggerPatchable)] ||
+		have[findingDedup(f.ID, triggerNoFix)] && !have[findingDedup(f.ID, triggerFixed)] {
+		return nil
+	}
+	return p.mark(ctx, f, triggerPatchable, toldPatchable, rows)
+}
+
+// fixLost pushes, once (dedup "f<id>:shield"), an exploited finding told with a fix that is gone (its release was
+// yanked, the advisory dropped the fixed version): its product is now one to take offline or shield. Muted, told by a
+// sibling or pushed in this plan already: as in fixAppeared.
+func (p *planner) fixLost(ctx context.Context, prod store.Product, f store.Finding, muted bool,
+	siblings []store.Finding) error {
+	fx, err := p.fix(ctx, prod)
+	if err != nil || !fx.Shield(f) {
+		return err
+	}
+	rows, err := p.alertsFor(ctx, f.ID)
+	if err != nil {
+		return err
+	}
+	have := dedupSet(rows)
+	if !have[findingDedup(f.ID, triggerPatchable)] || have[findingDedup(f.ID, triggerShield)] {
+		return nil
+	}
+	sibTold, err := p.siblingHas(ctx, siblings, triggerShield)
+	switch {
+	case err != nil:
+		return err
+	case sibTold:
+		return p.covered(ctx, f, triggerShield, coveredBySibling)
+	case muted:
+		return nil // told once the mute is lifted
+	case p.pushed[f.ID]:
+		return p.covered(ctx, f, triggerShield, coveredByThisPlan)
+	}
+	in, err := p.input(ctx, prod, f)
+	if err != nil {
+		return err
+	}
+	in.fixLost = true
+	if prod.Origin == store.OriginImage {
+		p.groups[f.VulnID] = append(p.groups[f.VulnID],
+			groupEntry{in: in, fresh: freshTriggers(f, nil), key: triggerShield})
+		p.pushed[f.ID] = true
+		return nil
+	}
+	title, body := findingMessage(in, findingLinks(p.a.o.PublicURL, p.a.o.Secret, f))
+	return p.push(ctx, &store.Alert{FindingID: f.ID, ProductID: f.ProductID, Dedup: findingDedup(f.ID, triggerShield),
+		Level: f.Level, Title: title, Body: body, CreatedAt: p.now}, in)
+}
+
 // fixAppeared pushes a finding that was told without a fix once there is one to install, a stable release or, for a
-// library, a fixed version of it (released): once (dedup "f<id>:fixed"), with the activity fix-available. Only a
+// library, a fixed version of it (released): once (dedup "f<id>:fixed"), and once more after fixLost told that the fix
+// is gone (dedup "f<id>:refixed"), with the activity fix-available. Only a
 // finding with the no-fix marker (told "no fix yet" by a push, a summary or a sibling, or marked by markNoFix) gets it.
 // A muted finding waits: nothing is stored, so the push follows once the mute is lifted. One pushed in this plan
 // already, or whose sibling got the fix push, records it as covered instead. An own image's push is collected by vuln
@@ -618,21 +731,21 @@ func (p *planner) fixAppeared(ctx context.Context, prod store.Product, f store.F
 	if err != nil {
 		return err
 	}
-	have := map[string]bool{}
-	for _, r := range rows {
-		have[r.Dedup] = true
+	have, key := dedupSet(rows), triggerFixed
+	if have[findingDedup(f.ID, triggerShield)] {
+		key = triggerRefixed
 	}
-	if !have[findingDedup(f.ID, triggerNoFix)] || have[findingDedup(f.ID, triggerFixed)] {
+	if !have[findingDedup(f.ID, triggerNoFix)] || have[findingDedup(f.ID, key)] {
 		return nil
 	}
-	sibTold, err := p.siblingFixed(ctx, siblings)
+	sibTold, err := p.siblingHas(ctx, siblings, key)
 	if err != nil {
 		return err
 	}
 	var queued bool
 	cover := func(title string) (bool, error) {
 		return p.coverAlert(ctx, &store.Alert{FindingID: f.ID, ProductID: f.ProductID,
-			Dedup: findingDedup(f.ID, triggerFixed), Level: f.Level, Title: title, CreatedAt: p.now})
+			Dedup: findingDedup(f.ID, key), Level: f.Level, Title: title, CreatedAt: p.now})
 	}
 	switch {
 	case sibTold:
@@ -654,12 +767,12 @@ func (p *planner) fixAppeared(ctx context.Context, prod store.Product, f store.F
 			if len(fresh) == 0 {
 				fresh = []string{triggerFixed}
 			}
-			p.fixGroups[f.VulnID] = append(p.fixGroups[f.VulnID], groupEntry{in: in, fresh: fresh})
+			p.fixGroups[f.VulnID] = append(p.fixGroups[f.VulnID], groupEntry{in: in, fresh: fresh, key: key})
 			return nil
 		}
 		title, body := findingMessage(in, findingLinks(p.a.o.PublicURL, p.a.o.Secret, f))
 		queued, err = p.queue(ctx, &store.Alert{FindingID: f.ID, ProductID: f.ProductID,
-			Dedup: findingDedup(f.ID, triggerFixed), Level: f.Level, Title: title, Body: body, CreatedAt: p.now})
+			Dedup: findingDedup(f.ID, key), Level: f.Level, Title: title, Body: body, CreatedAt: p.now})
 	}
 	if err != nil || !queued {
 		return err
@@ -675,15 +788,15 @@ func (p *planner) fixAppeared(ctx context.Context, prod store.Product, f store.F
 		VulnID: f.VulnID, Text: text})
 }
 
-// siblingFixed reports whether a sibling already has its fix push (sent, pending or covered): the fix of a vuln is
-// told once for all running versions.
-func (p *planner) siblingFixed(ctx context.Context, siblings []store.Finding) (bool, error) {
+// siblingHas reports whether a sibling already has its push of key (sent, pending or covered): that a fix of a vuln
+// appeared or is gone is told once for all running versions.
+func (p *planner) siblingHas(ctx context.Context, siblings []store.Finding, key string) (bool, error) {
 	for _, s := range siblings {
 		rows, err := p.alertsFor(ctx, s.ID)
 		if err != nil {
 			return false, err
 		}
-		if slices.ContainsFunc(rows, func(r store.Alert) bool { return r.Dedup == findingDedup(s.ID, triggerFixed) }) {
+		if dedupSet(rows)[findingDedup(s.ID, key)] {
 			return true, nil
 		}
 	}
@@ -865,6 +978,11 @@ func (p *planner) finding(ctx context.Context, prod store.Product, f store.Findi
 			return err
 		}
 		have[d] = true
+		if told[triggerShield] { // so that both wait for the same fix push
+			if err := p.covered(ctx, f, triggerShield, coveredBySibling); err != nil {
+				return err
+			}
+		}
 	}
 	if muted {
 		fresh := freshTriggers(f, have)
@@ -995,7 +1113,7 @@ func (p *planner) mutedFinding(ctx context.Context, prod store.Product, f store.
 }
 
 // siblingHistory is what the alert rows of f's siblings told: the triggers of f told for a sibling (sent or covered),
-// told[triggerNoFix] when a sibling was told without a stable fix, the highest level of any real sibling push (a row
+// told[triggerNoFix] when a sibling was told without a stable fix, told[triggerShield] that its fix is gone, the highest level of any real sibling push (a row
 // with a message, sent or pending: covered rows only record what a summary or another finding's push told, so they
 // do not count as "pushed at this level"), and whether a sibling has rows at all.
 func (p *planner) siblingHistory(ctx context.Context, f store.Finding, siblings []store.Finding) (
@@ -1012,7 +1130,8 @@ func (p *planner) siblingHistory(ctx context.Context, f store.Finding, siblings 
 			if r.Body != "" { // a real push, sent or pending; a covered row was never pushed for this sibling
 				top = max(top, store.LevelRank(r.Level))
 			}
-			if t, ok := strings.CutPrefix(r.Dedup, prefix); ok && (t == triggerNoFix || slices.Contains(f.Triggers, t)) {
+			if t, ok := strings.CutPrefix(r.Dedup, prefix); ok &&
+				(t == triggerNoFix || t == triggerShield || slices.Contains(f.Triggers, t)) {
 				told[t] = true
 			}
 		}

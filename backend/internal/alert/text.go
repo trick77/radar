@@ -107,7 +107,12 @@ type findingInput struct {
 	released string
 	// ofComponent is true when released is a version of the finding's component, not a release of the product.
 	ofComponent bool
+	// fixLost is true for a finding told with a fix that is gone.
+	fixLost bool
 }
+
+// fixLostLine opens the push of a finding whose fix is gone.
+const fixLostLine = "Its fix is no longer available"
 
 // titlePrefix is how a push of the finding opens its title.
 func (in findingInput) titlePrefix() string {
@@ -178,6 +183,8 @@ func findingMessage(in findingInput, l links) (title, body string) {
 	}
 	var head []string
 	switch {
+	case in.fixLost:
+		head = append(head, fixLostLine)
 	case in.released == "":
 	case in.ofComponent:
 		head = append(head, "Fix released: "+notify.Plain(f.Component, maxID)+" "+notify.Plain(in.released, maxVersion))
@@ -285,14 +292,14 @@ func componentMessage(prod store.Product, component string, counts levelCounts,
 	return summaryMessage("Radar watches "+notify.Plain(component, maxID)+" on "+prod.Name, counts, listed, nil)
 }
 
-// summaryMessage is a summary titled title: the open findings per level, notes right below (kept when the list is
-// cut), the first findings to patch now and the first to shield.
+// summaryMessage is a summary titled title: the open findings per level, notes right below, the first findings to
+// shield and the first to patch now. What does not fit is dropped from the end, one finding at a time.
 func summaryMessage(title string, counts levelCounts, listed []listedFinding, notes []string) (string, string) {
-	lines := []string{"Open findings: " + counts.String()}
+	top := []string{"Open findings: " + counts.String()}
 	if counts == (levelCounts{}) {
-		lines = []string{"No open findings."}
+		top = []string{"No open findings."}
 	}
-	lines = append(lines, notes...)
+	top = append(top, notes...)
 	var now, shield []listedFinding
 	for _, lf := range listed {
 		if lf.shield {
@@ -301,22 +308,39 @@ func summaryMessage(title string, counts levelCounts, listed []listedFinding, no
 			now = append(now, lf)
 		}
 	}
-	lines = append(lines, listLines("Patch now:", now)...)
-	lines = append(lines, listLines("No fix yet, take offline or shield:", shield)...)
-	return title, fitLines(title, lines)
+	budget := maxText - runes(title)
+	nShield, nNow := min(len(shield), maxListed), min(len(now), maxListed)
+	for {
+		body := strings.Join(slices.Concat(top, listLines("No fix yet, take offline or shield:", "to shield", shield, nShield),
+			listLines("Patch now:", "to patch now", now, nNow)), "\n")
+		switch {
+		case runes(body) <= budget:
+			return title, body
+		case nNow > 0:
+			nNow--
+		case nShield > 0:
+			nShield--
+		default:
+			return title, clip(body, budget)
+		}
+	}
 }
 
-// listLines is heading and the first maxListed of fs, one line each; nil without any.
-func listLines(heading string, fs []listedFinding) []string {
+// listLines is heading and the first n of fs, one line each, and how many more there are. With n 0 the heading goes
+// too and one line counts them all as what; nil when fs is empty.
+func listLines(heading, what string, fs []listedFinding, n int) []string {
 	if len(fs) == 0 {
 		return nil
 	}
+	if n == 0 {
+		return []string{fmt.Sprintf("…and %d %s", len(fs), what)}
+	}
 	lines := []string{heading}
-	for _, lf := range fs[:min(len(fs), maxListed)] {
+	for _, lf := range fs[:n] {
 		lines = append(lines, listLine(lf))
 	}
-	if len(fs) > maxListed {
-		lines = append(lines, fmt.Sprintf("…and %d more", len(fs)-maxListed))
+	if len(fs) > n {
+		lines = append(lines, fmt.Sprintf("…and %d more", len(fs)-n))
 	}
 	return lines
 }
@@ -364,10 +388,20 @@ func scanReason(text string) string {
 	return notify.Plain(text, maxReason)
 }
 
-// groupEntry is one own-image finding of a grouped push: its input and the fresh triggers the push tells.
+// groupEntry is one own-image finding of a grouped push: its input and the triggers the push tells. key is the dedup
+// suffix of a push about its fix, "" when the triggers are fresh and each has its own.
 type groupEntry struct {
 	in    findingInput
 	fresh []string
+	key   string
+}
+
+// keys are the dedup suffixes the push stores for e.
+func (e groupEntry) keys() []string {
+	if e.key != "" {
+		return []string{e.key}
+	}
+	return e.fresh
 }
 
 // entryAction is the action of a group entry: its level, or patch.ActionNoFix.
@@ -416,6 +450,9 @@ func groupMessage(g []groupEntry, publicURL string) (title, body string) {
 	}
 
 	var head, tail []string
+	if !slices.ContainsFunc(g, func(e groupEntry) bool { return !e.in.fixLost }) {
+		head = append(head, fixLostLine)
+	}
 	if first.in.released != "" {
 		// A fix push: one version when every image takes the same, else each image line names its own.
 		line := "Stable fix released"
