@@ -156,10 +156,17 @@ func (s *Store) AddActivity(ctx context.Context, a Activity) error {
 	return err
 }
 
-// RecentActivity lists the newest limit entries of the activity feed, newest first.
-func (s *Store) RecentActivity(ctx context.Context, limit int) ([]Activity, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, at, kind, product_id, vuln_id, text FROM activity
-		ORDER BY at DESC, id DESC LIMIT ?`, limit)
+// RecentActivity lists the newest limit entries of the activity feed that are of none of the kinds in without, newest
+// first.
+func (s *Store) RecentActivity(ctx context.Context, limit int, without ...string) ([]Activity, error) {
+	q, args := `SELECT id, at, kind, product_id, vuln_id, text FROM activity`, []any{}
+	if len(without) > 0 {
+		q += ` WHERE kind NOT IN (` + placeholders(len(without)) + `)`
+		for _, k := range without {
+			args = append(args, k)
+		}
+	}
+	rows, err := s.db.QueryContext(ctx, q+` ORDER BY at DESC, id DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}

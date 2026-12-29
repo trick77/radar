@@ -586,11 +586,8 @@ const changesTitle = (
 
 function Changes({ data }: { data: Overview }) {
   const now = useNow();
-  // A sent alert repeats the change it is about.
   const rows = data.activity
-    .filter(
-      (a) => a.kind !== "alert-sent" && Date.parse(a.at) >= now - changesMs,
-    )
+    .filter((a) => Date.parse(a.at) >= now - changesMs)
     .slice(0, changesMax);
   return (
     <section aria-label="What changed">
