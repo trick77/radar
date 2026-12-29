@@ -63,7 +63,7 @@ func (a *api) mcp() http.Handler {
 			{
 				Name:  "list_findings",
 				Title: "List open findings",
-				Description: "Open, unmuted findings, most urgent first (now, soon, nofix, watch, then newest). " +
+				Description: "Open, unmuted findings, most urgent first (now, exploited nofix, soon, other nofix, watch, then newest). " +
 					"Filter by repo (GitHub owner/name), product id, level (the action) or own images only.",
 				Schema: mcpserver.ObjectSchema(map[string]any{
 					"repo":    map[string]any{"type": "string", "description": "GitHub owner/name, e.g. trick77/radar"},
@@ -333,11 +333,7 @@ func (a *api) mcpListFindings(ctx context.Context, raw json.RawMessage) mcpserve
 	if err != nil {
 		return a.mcpFailed("list_findings", err)
 	}
-	type kept struct {
-		f      store.Finding
-		action string
-	}
-	var keep []kept
+	var keep []store.Finding
 	for _, f := range open {
 		p, ok := rd.byID[f.ProductID]
 		if !ok || !repoMatches(p, repo) || (args.OwnOnly && p.Origin != store.OriginImage) {
@@ -350,21 +346,19 @@ func (a *api) mcpListFindings(ctx context.Context, raw json.RawMessage) mcpserve
 		if lvl != "" && action != lvl {
 			continue
 		}
-		keep = append(keep, kept{f, action})
+		keep = append(keep, f)
 	}
-	// The order of GET /api/v1/findings.
-	slices.SortStableFunc(keep, func(x, y kept) int {
-		return cmp.Or(cmp.Compare(patch.ActionRank(y.action), patch.ActionRank(x.action)),
-			y.f.FirstSeen.Compare(x.f.FirstSeen), cmp.Compare(y.f.ID, x.f.ID))
-	})
+	if err := rd.sortByUrgency(keep); err != nil {
+		return a.mcpFailed("list_findings", err)
+	}
 	rows := []mcpFinding{}
 	var lines []string
 	structBytes, textBytes := 0, 0
-	for _, k := range keep {
+	for _, f := range keep {
 		if len(rows) == mcpRowLimit {
 			break
 		}
-		row, err := a.mcpFindingOf(rd, k.f)
+		row, err := a.mcpFindingOf(rd, f)
 		if err != nil {
 			return a.mcpFailed("list_findings", err)
 		}

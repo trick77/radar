@@ -37,8 +37,8 @@ func TestNoFix_countsAndRowLevel(t *testing.T) {
 	if r := ov.Products[0]; r.Level != "nofix" {
 		t.Errorf("litellm row level = %q", r.Level)
 	}
-	// by action: soon before nofix before watch
-	if got, want := findings(""), []int64{fx.f3.ID, fx.f1.ID, fx.f2.ID}; !slices.Equal(got, want) {
+	// by urgency: nofix, being exploited, before soon before watch
+	if got, want := findings(""), []int64{fx.f1.ID, fx.f3.ID, fx.f2.ID}; !slices.Equal(got, want) {
 		t.Errorf("findings = %v, want %v", got, want)
 	}
 	if got := findings("level=nofix"); !slices.Equal(got, []int64{fx.f1.ID}) {
@@ -339,6 +339,96 @@ func TestNoFix_unknownFixEverywhere(t *testing.T) {
 	if row := fx.overviewRow(t, "boot"); row.Shield == nil || row.Shield.VulnID != critical.VulnID ||
 		row.Shield.Level != "nofix" || row.Level != "nofix" || row.Due == nil || row.Due.VulnID != high.VulnID {
 		t.Errorf("exploited: level %s shield %+v due %+v", row.Level, row.Shield, row.Due)
+	}
+}
+
+// TestNoFix_exploitedLeads: without a fix, what is exploited goes before a soon upgrade and what is not after it, in
+// the product's row, its findings and over MCP.
+func TestNoFix_exploitedLeads(t *testing.T) {
+	fx := newFixture(t)
+	stuck := fx.f3
+	stuck.ID, stuck.VulnID, stuck.Level = 0, fx.f1.VulnID, store.LevelNow
+	stuck.FixedIn, stuck.CleanIn, stuck.FixKnown = "", "", nil
+	stuck.FirstSeen = fx.f3.FirstSeen.Add(-time.Hour)
+	for _, tt := range []struct {
+		trigger, level string
+		leads          bool
+	}{
+		{level.TriggerCritical, store.LevelSoon, false},
+		{level.TriggerKEV, "nofix", true},
+	} {
+		stuck.Triggers = []string{tt.trigger}
+		_, _, err := fx.st.SaveFinding(ctx, &stuck)
+		must(t, err)
+		order := []string{fx.f3.VulnID, stuck.VulnID}
+		if tt.leads {
+			slices.Reverse(order)
+		}
+
+		row := fx.overviewRow(t, "boot")
+		if row.Level != tt.level || row.Newest.VulnID != order[0] || row.Newest.Level != tt.level ||
+			row.Due == nil || row.Due.VulnID != fx.f3.VulnID || row.Running[0].Upgrade == nil {
+			t.Errorf("%s: level %s newest %+v due %+v", tt.trigger, row.Level, row.Newest, row.Due)
+		}
+		var ov Overview
+		fx.getJSON(t, "/api/v1/overview", &ov)
+		var list FindingList
+		fx.getJSON(t, "/api/v1/findings?product=boot", &list)
+		var pd ProductDetail
+		fx.getJSON(t, "/api/v1/products/boot", &pd)
+		var mcp struct {
+			Findings []mcpFinding `json:"findings"`
+		}
+		structured(t, fx.call(t, "list_findings", map[string]any{"product": "boot"}), &mcp)
+		got := map[string][]string{}
+		for _, e := range ov.Exposure["boot"] {
+			got["exposure"] = append(got["exposure"], e.VulnID)
+		}
+		for _, f := range list.Findings {
+			got["findings"] = append(got["findings"], f.VulnID)
+		}
+		for _, f := range pd.Findings {
+			got["product page"] = append(got["product page"], f.VulnID)
+		}
+		for _, f := range mcp.Findings {
+			got["list_findings"] = append(got["list_findings"], f.VulnID)
+		}
+		for _, where := range []string{"exposure", "findings", "product page", "list_findings"} {
+			if !slices.Equal(got[where], order) {
+				t.Errorf("%s: %s = %v, want %v", tt.trigger, where, got[where], order)
+			}
+		}
+		var products mcpProductList
+		structured(t, fx.call(t, "list_products", map[string]any{}), &products)
+		i := slices.IndexFunc(products.Products, func(p mcpProduct) bool { return p.ID == "boot" })
+		if p := products.Products[i]; p.Level != tt.level || p.Open != (Counts{Soon: 1, NoFix: 1}) {
+			t.Errorf("%s: list_products = %+v", tt.trigger, p)
+		}
+	}
+	// One vuln, exploited without a fix in one product and to patch soon in another.
+	soon := fx.f1
+	soon.Level, soon.Triggers = store.LevelSoon, []string{level.TriggerHigh}
+	_, _, err := fx.st.SaveFinding(ctx, &soon)
+	must(t, err)
+	var d VulnDetail
+	fx.getJSON(t, "/api/v1/vulns/"+stuck.VulnID, &d)
+	if d.Level != "nofix" || !slices.Equal(d.Triggers, []string{level.TriggerKEV}) {
+		t.Errorf("vuln = %s %v", d.Level, d.Triggers)
+	}
+}
+
+func TestUrgency(t *testing.T) {
+	kev := store.Finding{Triggers: []string{level.TriggerCritical, level.TriggerKEV}}
+	critical := store.Finding{Triggers: []string{level.TriggerCritical}}
+	got := []int{urgency("now", critical), urgency("nofix", kev), urgency("soon", critical),
+		urgency("nofix", critical), urgency("watch", critical)}
+	for i := 1; i < len(got); i++ {
+		if got[i] >= got[i-1] {
+			t.Errorf("urgency = %v, want it falling", got)
+		}
+	}
+	if urgency("now", kev) != urgency("now", critical) {
+		t.Error("what can be patched now is ranked by its triggers")
 	}
 }
 

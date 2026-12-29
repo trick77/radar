@@ -170,6 +170,9 @@ func (a *api) buildProduct(r *http.Request, rd *reader, p store.Product) (Produc
 			resolved = append(resolved, f)
 		}
 	}
+	if err := rd.sortByUrgency(open); err != nil {
+		return ProductDetail{}, err
+	}
 	slices.SortStableFunc(resolved, func(x, y store.Finding) int { return y.ResolvedAt.Compare(*x.ResolvedAt) })
 	resolved = resolved[:min(len(resolved), resolvedLimit)]
 	var d ProductDetail

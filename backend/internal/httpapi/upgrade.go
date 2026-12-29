@@ -213,7 +213,7 @@ func (r *reader) exposure(all []store.Finding) (map[string][]ExposureRow, error)
 		it := item{row: ExposureRow{VulnID: f.VulnID, Action: action, From: ts(from), To: tsPtr(f.ResolvedAt),
 			Muted: muted}, from: from}
 		if f.ResolvedAt == nil {
-			it.rank = patch.ActionRank(action)
+			it.rank = urgency(action, f)
 		}
 		items[f.ProductID] = append(items[f.ProductID], it)
 	}
