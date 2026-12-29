@@ -1751,15 +1751,17 @@ body {
   }
   .roster .word {
     padding-right: 8px;
-    color: var(--color-muted);
+    color: var(--w, var(--color-muted));
     font: 400 12.5px var(--font-sans);
     white-space: nowrap;
   }
   .is-now {
     --m: var(--color-now);
+    --w: var(--color-danger);
   }
   .is-soon {
     --m: var(--color-soon);
+    --w: var(--color-soon);
   }
   .is-nofix {
     --m: var(--hatch);
