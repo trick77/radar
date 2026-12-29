@@ -19,6 +19,7 @@ import type {
   Overview,
   ProductRow,
   RunningRow,
+  WatchedAddress,
   WatchedRow,
 } from "../api/types";
 import { Dot } from "../components/Dot";
@@ -493,8 +494,11 @@ function watchedText(w: Pick<WatchedRow, "standing" | "feeds">): string {
 // linesMax is how many lines the addresses of a domain take at most.
 const linesMax = 5;
 
+const isV6 = (a: WatchedAddress) => a.address.includes(":");
+
 // Addresses are what a domain leads to, in the hub's order. Of too many the last
 // line says how many more there are, none of them listed while a clean one shows.
+// The hub sends IPv4 first, so one line is kept for an IPv6 the cut would hide.
 // Only what the domain's own line does not say is said of an address.
 function Addresses({ w }: { w: WatchedRow }) {
   const all = w.addresses;
@@ -504,7 +508,15 @@ function Addresses({ w }: { w: WatchedRow }) {
     ...all.filter((a) => a.standing === "listed"),
     ...all.filter((a) => a.standing !== "listed"),
   ];
-  const kept = new Set(loudFirst.slice(0, room));
+  const shown = loudFirst.slice(0, room);
+  const v6 = loudFirst.find(isV6);
+  if (
+    v6 &&
+    !shown.some(isV6) &&
+    (v6.standing === "listed" || shown[room - 1].standing !== "listed")
+  )
+    shown[room - 1] = v6;
+  const kept = new Set(shown);
   return (
     <ul className="plainlist addr-ips">
       {all
