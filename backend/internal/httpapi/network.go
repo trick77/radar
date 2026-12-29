@@ -681,7 +681,7 @@ func (a *api) networkCounts(ctx context.Context) (NetworkCounts, error) {
 		if c := e.LastChecked; c != nil && (oldest == nil || c.Before(*oldest)) {
 			oldest = c
 		}
-		row := WatchedRow{ID: e.ID, Value: e.Value}
+		row := WatchedRow{ID: e.ID, Value: e.Value, Addresses: watchedAddresses(e, n.open)}
 		row.Standing, row.Feeds = standing(e, n.open)
 		if row.Standing == standingUnchecked {
 			out.Unchecked++
@@ -698,10 +698,34 @@ func (a *api) networkCounts(ctx context.Context) (NetworkCounts, error) {
 
 // standing is how e stands given the open listings, and how many feeds still list it when it is listed.
 func standing(e store.NetEntry, open []ListingRow) (string, int) {
+	// A domain that leads nowhere has nothing that could be clean.
+	unchecked := e.LastChecked == nil || e.Error != "" && len(e.Addresses) == 0
+	return standingBy(open, unchecked, func(l ListingRow) bool { return slices.Contains(l.EntryIDs, e.ID) })
+}
+
+// watchedAddresses are the addresses the domain e leads to and how each stands; none for any other entry.
+func watchedAddresses(e store.NetEntry, open []ListingRow) []WatchedAddress {
+	out := []WatchedAddress{}
+	if e.Kind != store.NetKindDomain {
+		return out
+	}
+	for _, a := range e.Addresses {
+		row := WatchedAddress{Address: a.Address}
+		// One found since the last check was not in it.
+		unchecked := e.LastChecked == nil || a.FirstSeen.After(*e.LastChecked)
+		row.Standing, row.Feeds = standingBy(open, unchecked, func(l ListingRow) bool { return l.Subject == a.Address })
+		out = append(out, row)
+	}
+	slices.SortFunc(out, func(x, y WatchedAddress) int { return v4First(x.Address, y.Address) })
+	return out
+}
+
+// standingBy is the standing the open listings that are ours give; without one it is clean unless unchecked.
+func standingBy(open []ListingRow, unchecked bool, ours func(ListingRow) bool) (string, int) {
 	listed, muted := false, false
 	feeds := map[string]bool{}
 	for _, l := range open {
-		if !slices.Contains(l.EntryIDs, e.ID) {
+		if !ours(l) {
 			continue
 		}
 		if l.Muted {
@@ -720,8 +744,7 @@ func standing(e store.NetEntry, open []ListingRow) (string, int) {
 		return standingListed, len(feeds)
 	case muted:
 		return standingMuted, 0
-	// A domain that leads nowhere has nothing that could be clean.
-	case e.LastChecked == nil || e.Error != "" && len(e.Addresses) == 0:
+	case unchecked:
 		return standingUnchecked, 0
 	}
 	return standingClean, 0

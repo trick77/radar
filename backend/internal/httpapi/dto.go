@@ -336,6 +336,15 @@ type WatchedRow struct {
 	Standing string `json:"standing"`
 	// Feeds is how many distinct feeds still list it, 0 unless listed.
 	Feeds int `json:"feeds"`
+	// Addresses are what a domain leads to now, IPv4 before IPv6; empty for an address or a subnet.
+	Addresses []WatchedAddress `json:"addresses"`
+}
+
+// WatchedAddress is how one address of a watched domain stands, in the words of WatchedRow.
+type WatchedAddress struct {
+	Address  string `json:"address"`
+	Standing string `json:"standing"`
+	Feeds    int    `json:"feeds"`
 }
 
 // FindingList is the findings route's answer.
