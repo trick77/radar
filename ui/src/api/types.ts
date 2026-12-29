@@ -537,8 +537,8 @@ export type TextRow = { text: string; model: string; at: string };
 export type VulnDetail = {
   id: string;
   aliases: string[];
-  // title is the language model's, "" unless summary is empty and there are
-  // details.
+  // title is the language model's, "" unless summary is no title itself
+  // (empty, or a whole description) and there is a text to write one from.
   title: string;
   summary: string;
   details: string;

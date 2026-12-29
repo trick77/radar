@@ -104,6 +104,81 @@ func TestTitle_refused(t *testing.T) {
 	}
 }
 
+// An answer that is too long is asked for once more, shorter; one too long again is refused like any other.
+func TestTitle_tooLongAskedAgain(t *testing.T) {
+	long := "Out-of-bounds write " + strings.Repeat("in the decoder ", 6) + "via crafted input"
+	e := newEnv(t, 0)
+	e.untitled("CVE-2026-1", "Stack guard bypass.")
+	e.chat.answers = map[string]string{KindTitle: long, KindTitle + " again": "Out-of-bounds write in the decoder"}
+	e.run()
+	if o, _ := e.output("CVE-2026-1", KindTitle); o.Output != "Out-of-bounds write in the decoder" {
+		t.Errorf("title = %+v", o)
+	}
+	if n := e.titleCalls(); n != 2 {
+		t.Errorf("titles asked = %d, want 2", n)
+	}
+	e.untitled("CVE-2026-2", "Heap overflow.")
+	e.chat.answers[KindTitle+" again"] = long
+	e.run()
+	e.run()
+	if o, ok := e.output("CVE-2026-2", KindTitle); !ok || o.Output != "" || e.titleCalls() != 2 {
+		t.Errorf("title too long twice = %+v, %v", o, ok)
+	}
+}
+
+// A summary that is a whole description (NVD) is no title: one is written from it, or from the details beside it.
+func TestTitle_ofADescription(t *testing.T) {
+	desc := strings.TrimSpace(strings.Repeat("The decoder writes past its buffer. ", 6))
+	if TitleText(store.Vuln{Summary: "Header leak", Details: "More."}) != "" ||
+		TitleText(store.Vuln{Summary: "two\nlines"}) != "two\nlines" ||
+		TitleText(store.Vuln{Summary: desc}) != desc || TitleText(store.Vuln{Summary: desc, Details: "More."}) != "More." ||
+		TitleText(store.Vuln{}) != "" {
+		t.Error("TitleText")
+	}
+	e := newEnv(t, 0)
+	if _, _, err := e.st.UpsertAdvisory(t.Context(), source.Advisory{Source: "nvd", ID: "CVE-2026-1", Summary: desc,
+		Severity: source.SeverityHigh}, e.now); err != nil {
+		t.Fatal(err)
+	}
+	e.finding("CVE-2026-1", store.LevelNow)
+	e.chat.answers = map[string]string{KindTitle: "Out-of-bounds write in the decoder"}
+	e.run()
+	e.run()
+	if o, _ := e.output("CVE-2026-1", KindTitle); o.Output != "Out-of-bounds write in the decoder" ||
+		o.InputHash != TitleHash(desc) || e.titleCalls() != 1 {
+		t.Errorf("title of a description = %+v", o)
+	}
+}
+
+// A title the rules before wrote holds; one they left empty is asked for again, once.
+func TestTitle_rulesBefore(t *testing.T) {
+	e := newEnv(t, 0)
+	e.untitled("CVE-2026-1", "Stack guard bypass.")
+	e.untitled("CVE-2026-2", "Heap overflow.")
+	for id, out := range map[string]string{"CVE-2026-1": "Stack guard bypass", "CVE-2026-2": ""} {
+		v, _, err := e.st.Vuln(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.st.PutLLMOutput(t.Context(), store.LLMOutput{VulnID: id, Kind: KindTitle, Model: "old",
+			InputHash: inputHash(titleInput(v.Details)), Output: out, CreatedAt: e.now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.chat.answers = map[string]string{KindTitle: "Heap overflow in the parser"}
+	e.run()
+	e.run()
+	if n := e.titleCalls(); n != 1 {
+		t.Errorf("titles asked = %d, want 1", n)
+	}
+	if o, _ := e.output("CVE-2026-1", KindTitle); o.Output != "Stack guard bypass" || o.Model != "old" {
+		t.Errorf("kept title = %+v", o)
+	}
+	if o, _ := e.output("CVE-2026-2", KindTitle); o.Output != "Heap overflow in the parser" {
+		t.Errorf("title asked again = %+v", o)
+	}
+}
+
 // A failed call stores nothing: the vuln is asked about again after the pause.
 func TestTitle_failedCallRests(t *testing.T) {
 	e := newEnv(t, 0)
