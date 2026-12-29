@@ -11,6 +11,7 @@ import (
 
 	"github.com/trick77/ship/kit/logging"
 
+	"github.com/trick77/radar/internal/registry"
 	"github.com/trick77/radar/internal/sbom"
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/source/osv"
@@ -277,7 +278,8 @@ func due(status string, retry bool) bool {
 // scanImage reads the parts of one reported digest that are due: both when it has no scan or its version changed,
 // else in the slow pass the failed ones. The SBOM part reads the image config too (labels: repo, revision); the npm
 // part reads package-lock.json at the revision. A part that fails leaves the components stored by the other part
-// and by an earlier read alone. changed is true when components or the scan's state changed.
+// and by an earlier read alone. An image outside own_images and one whose registry wants a login fail their own scan
+// only, any other inspect error the registry source too. changed is true when components or the scan's state changed.
 func (p *Poller) scanImage(ctx context.Context, ps *pass, r store.ReportedImage, prev *store.ImageScan,
 	retry bool) (sc store.ImageScan, changed bool, err error) {
 	st := p.o.Store
@@ -299,16 +301,23 @@ func (p *Poller) scanImage(ctx context.Context, ps *pass, r store.ReportedImage,
 		case err != nil && ctx.Err() != nil:
 			return sc, false, ctx.Err()
 		case err != nil:
-			if !errors.Is(err, ErrNotOwnImage) {
+			sc.SBOMStatus, sc.SBOMError = scanError, reason(err)
+			switch {
+			case errors.Is(err, registry.ErrLoginRequired):
+				// The registry works: a failure streak here would hide those of the other images.
+				host, _, _ := strings.Cut(r.Repository, "/")
+				sc.SBOMError = "login required: set BACKEND_REGISTRY_AUTH for " + host
+				p.warnLogin(r.Repository, host)
+			case !errors.Is(err, ErrNotOwnImage):
 				ps.fail(SrcRegistry, err)
 			}
-			sc.SBOMStatus, sc.SBOMError = scanError, reason(err)
 			if readNPM { // an npm part read before keeps its state
 				sc.NPMStatus, sc.NPMAt, sc.NPMError = scanError, &now, "image config unreadable"
 				readNPM = false
 			}
 		default:
 			ps.succeed(SrcRegistry)
+			p.loginWorks(r.Repository)
 			sc.Repo, sc.Revision = "", strings.TrimSpace(c.Labels[labelRevision])
 			if label := c.Labels[labelSource]; label != "" {
 				repoReason = "label " + labelSource + " is no GitHub repo: " + label
@@ -366,6 +375,24 @@ func (p *Poller) scanImage(ctx context.Context, ps *pass, r store.ReportedImage,
 		changed = true
 	}
 	return sc, changed, nil
+}
+
+// warnLogin logs that the registry on host wants a login for repository, once until an inspect of it succeeds.
+func (p *Poller) warnLogin(repository, host string) {
+	p.loginMu.Lock()
+	first := !p.loginWarned[repository]
+	p.loginWarned[repository] = true
+	p.loginMu.Unlock()
+	if first {
+		p.o.Log.Warn("registry login required", "repository", repository, "registry", host)
+	}
+}
+
+// loginWorks forgets the warning about repository, so a login lost later is logged again.
+func (p *Poller) loginWorks(repository string) {
+	p.loginMu.Lock()
+	defer p.loginMu.Unlock()
+	delete(p.loginWarned, repository)
 }
 
 // stateDiffers reports whether two scans differ in anything but the times of their attempts.

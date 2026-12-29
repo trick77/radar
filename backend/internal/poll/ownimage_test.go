@@ -1,10 +1,12 @@
 package poll
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -434,6 +436,68 @@ func TestOwnImageInspectFails(t *testing.T) {
 	}
 }
 
+// A registry that wants a login is the image's state: the scan says what to set, the registry source stays clean, and
+// the log has it once until an inspect succeeded.
+func TestOwnImageLoginRequired(t *testing.T) {
+	e := newOwnEnv(t)
+	var logs bytes.Buffer
+	e.p.o.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	const warning = `level=WARN msg="registry login required" repository=` + ownRepo + " registry=ghcr.io\n"
+	answer := func(err error) {
+		e.src.mu.Lock()
+		defer e.src.mu.Unlock()
+		e.src.inspectErr["sha256:d1"] = err
+	}
+	refused := fmt.Errorf("registry ghcr.io: trick77/radar: %w", registry.ErrLoginRequired)
+	noSBOM := image(rev1)
+	noSBOM.HasSBOM = false // stays due, so every slow pass inspects again
+	e.src.content["sha256:d1"] = noSBOM
+	answer(refused)
+	e.reportOwn(t, "a", "amd64", map[string]string{"sha256:d1": "1.0.0"})
+	e.run(t, e.p.PassFast)
+	e.run(t, e.p.PassSlow)
+
+	if in, _, _ := e.src.counts(); in != 2 {
+		t.Fatalf("%d inspects, want 2: the slow pass retries", in)
+	}
+	if scs := e.scans(t); len(scs) != 1 || scs[0].SBOMStatus != scanError ||
+		scs[0].SBOMError != "login required: set BACKEND_REGISTRY_AUTH for ghcr.io" ||
+		scs[0].NPMStatus != scanError || scs[0].NPMError != "image config unreadable" {
+		t.Errorf("scans = %+v", scs)
+	}
+	if st := e.state(t, SrcRegistry); st.LastErr != nil || st.ErrText != "" {
+		t.Errorf("registry state = %+v, want no failure", st)
+	}
+	if as := e.activity(t, "source-error"); len(as) != 0 {
+		t.Errorf("activity = %+v", as)
+	}
+	if out := logs.String(); strings.Count(out, warning) != 1 || strings.Contains(out, "source failed") {
+		t.Errorf("log after two passes = %q, want one %q", out, warning)
+	}
+
+	answer(nil)
+	e.run(t, e.p.PassSlow)
+	if scs := e.scans(t); scs[0].SBOMStatus != scanMissing || scs[0].SBOMError != "" {
+		t.Errorf("scans with a login = %+v", scs)
+	}
+	answer(refused)
+	e.run(t, e.p.PassSlow)
+	e.run(t, e.p.PassSlow)
+	if n := strings.Count(logs.String(), warning); n != 2 {
+		t.Errorf("%d warnings after the login was lost, want 2", n)
+	}
+
+	// Any other error is the registry's still.
+	answer(errors.New("registry ghcr.io: trick77/radar: status 401"))
+	e.run(t, e.p.PassSlow)
+	if st := e.state(t, SrcRegistry); !strings.Contains(st.ErrText, "status 401") {
+		t.Errorf("registry state = %+v, want the failure", st)
+	}
+	if as := e.activity(t, "source-error"); len(as) != 1 {
+		t.Errorf("activity = %+v, want the failure", as)
+	}
+}
+
 func TestOwnImageBaseline(t *testing.T) {
 	e := newOwnEnv(t)
 	e.src.content["sha256:d1"] = image(rev1, baseSBOM...)
@@ -831,18 +895,19 @@ func TestOwnImageNoVersion(t *testing.T) {
 	}
 }
 
-// inspector counts the Inspect calls and answers img.
+// inspector counts the Inspect calls and answers img and err.
 type inspector struct {
 	mu  sync.Mutex
 	n   int
 	img registry.Image
+	err error
 }
 
 func (i *inspector) Inspect(_ context.Context, _, _, _ string) (registry.Image, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.n++
-	return i.img, nil
+	return i.img, i.err
 }
 
 func TestInspectImageRefusesForeignRepository(t *testing.T) {
@@ -865,6 +930,14 @@ func TestInspectImageRefusesForeignRepository(t *testing.T) {
 	}
 	if _, err := NewSources(nil, SourceConfig{OwnImage: own}).InspectImage(ctx, ownRepo, "sha256:d1", ""); err == nil {
 		t.Error("inspected without a registry client")
+	}
+}
+
+func TestInspectImageKeepsLoginRequired(t *testing.T) {
+	ins := &inspector{err: fmt.Errorf("registry ghcr.io: %w", registry.ErrLoginRequired)}
+	s := NewSources(nil, SourceConfig{Inspector: ins, OwnImage: func(string) bool { return true }, GitHubToken: "tok"})
+	if _, err := s.InspectImage(ctx, ownRepo, "sha256:d1", ""); !errors.Is(err, registry.ErrLoginRequired) {
+		t.Errorf("err = %v, want ErrLoginRequired in its chain", err)
 	}
 }
 
