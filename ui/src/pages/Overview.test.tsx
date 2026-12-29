@@ -3,8 +3,8 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import type {
   ListingFeed,
   ListingRow,
-  NetworkCounts,
   Overview,
+  WatchedRow,
 } from "../api/types";
 import type { ApiState } from "../data";
 import {
@@ -44,12 +44,13 @@ function listing(over: Partial<ListingRow> = {}): ListingRow {
   };
 }
 
-function network(over: Partial<NetworkCounts> = {}): NetworkCounts {
+function network(over: Partial<Overview["network"]> = {}): Overview["network"] {
   return {
     entries: 5,
     unchecked: 0,
     lastChecked: hoursAgo(2.5),
     listings: [],
+    ended: [],
     watched: [],
     ...over,
   };
@@ -77,19 +78,20 @@ function show(
 
 const region = (name: string) => within(screen.getByRole("region", { name }));
 
-// rosterOf is a row's name, link, mark and word.
-const rosterOf = (name: string) =>
-  region(name)
-    .getAllByRole("listitem")
-    .map((li) => {
-      const link = within(li).getByRole("link");
-      return [
-        link.textContent,
-        link.getAttribute("href"),
-        li.className,
-        li.querySelector(".word")?.textContent,
-      ];
-    });
+const title = "Open over the last 30 days";
+
+// watched is n entries without a listing.
+const watched = (n: number, over: Partial<WatchedRow> = {}): WatchedRow[] =>
+  Array.from({ length: n }, (_, i) => ({
+    id: i + 1,
+    value: `203.0.113.${i + 1}`,
+    standing: "clean",
+    feeds: 0,
+    ...over,
+  }));
+
+const closing = (container: HTMLElement) =>
+  container.querySelector(".hist-closing")!.textContent.trim();
 
 test("lists a row per product and listing, now before soon, newest first", () => {
   const soon = product({ id: "java", name: "Java", level: "soon" });
@@ -173,46 +175,130 @@ test("says what to do for several versions, libraries and no upgrade", () => {
   ).toBeInTheDocument();
 });
 
-test("every product by name, most urgent first, then by name", () => {
-  const due = (level: "now" | "soon" | "watch") => ({
-    ...product().newest!,
-    level,
-  });
-  const { container } = show({
-    products: [
-      product({ ...clear, id: "zlib", name: "zlib" }),
-      product({ ...clear, id: "java", name: "Java" }),
-      product({ ...clear, id: "new", name: "New", baselined: false }),
-      product({ id: "quiet", name: "Quiet", due: null }),
-      product({ id: "grafana", name: "Grafana", due: due("watch") }),
-      bazarr(),
-      product({ id: "next", name: "Nextcloud", due: due("soon") }),
-      product(),
-      product({ id: "gitea", name: "Gitea" }),
-    ],
-  });
-  const software = region("Software");
-  expect(software.getByText("9 products")).toBeInTheDocument();
-  expect(rosterOf("Software")).toEqual([
-    ["Gitea", "/p/gitea", "need is-now", "now"],
-    ["PHP", "/p/php", "need is-now", "now"],
-    ["Nextcloud", "/p/next", "need is-soon", "soon"],
-    ["Bazarr", "/p/bazarr", "need is-nofix", "no fix yet"],
-    ["Grafana", "/p/grafana", "need is-watch", "to watch"],
-    ["Quiet", "/p/quiet", "need is-muted", "muted"],
-    ["New", "/p/new", "need is-open", "not fully checked"],
-    ["Java", "/p/java", "", undefined],
-    ["zlib", "/p/zlib", "", undefined],
-  ]);
-  expect(container.querySelector(".roster-sum")!.textContent).toBe(
-    "2 now, 1 soon, 1 no fix yet, 1 to watch, 1 muted, 1 not fully checked, 2 nothing open",
+test("the history stands above what needs action", () => {
+  show();
+  expect(
+    screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent),
+  ).toEqual([title, "Needs action"]);
+  const history = region(title);
+  expect(history.getByRole("link", { name: "PHP" })).toHaveAttribute(
+    "href",
+    "/p/php",
   );
+  expect(
+    history.getByRole("img", { name: "PHP: now for 43 days" }),
+  ).toBeInTheDocument();
 });
 
-test("the summary leaves out the standings nobody has", () => {
-  const { container } = show({ products: [product(clear), bazarr()] });
-  expect(container.querySelector(".roster-sum")!.textContent).toBe(
-    "1 no fix yet, 1 nothing open",
+test("a listing's row is named by its address, not by the watched domain", () => {
+  show({
+    products: [],
+    network: network({
+      entries: 2,
+      listings: [listing()],
+      ended: [
+        listing({
+          id: 2,
+          subject: "2001:db8:40::/48",
+          names: ["example.org"],
+          entryIds: [2],
+          resolvedAt: hoursAgo(30),
+        }),
+      ],
+      watched: [
+        { id: 1, value: "example.net", standing: "listed", feeds: 2 },
+        { id: 2, value: "example.org", standing: "clean", feeds: 0 },
+      ],
+    }),
+  });
+  const rows = region(title).getAllByRole("listitem");
+  expect(rows).toHaveLength(2);
+  ["198.51.100.80", "2001:db8:40::/48"].forEach((name, i) => {
+    const link = within(rows[i]).getByRole("link");
+    expect(link).toHaveAccessibleName(name);
+    expect(link).toHaveAttribute("href", "/network");
+  });
+  expect(region(title).queryByText(/example/)).toBeNull();
+  expect(region(title).queryByTitle(/example/)).toBeNull();
+});
+
+const quietProduct = (id: string, over = {}) =>
+  product({ ...clear, id, name: id, ...over });
+
+test.each<[string, Partial<Overview>, string]>([
+  [
+    "products and addresses, the unread by name",
+    {
+      products: [
+        product(),
+        quietProduct("Java"),
+        quietProduct("Immich", { baselined: false }),
+        quietProduct("Outline", { running: [running({ pending: true })] }),
+      ],
+      network: network({
+        watched: [
+          ...watched(1),
+          { id: 9, value: "example.net", standing: "unchecked", feeds: 0 },
+        ],
+      }),
+    },
+    "3 products and 2 addresses had nothing open in these 30 days. 3 are not fully checked yet: Immich, Outline, example.net.",
+  ],
+  [
+    "one of each",
+    {
+      products: [quietProduct("Immich", { baselined: false })],
+      network: network({ watched: watched(1) }),
+    },
+    "1 product and 1 address had nothing open in these 30 days. 1 is not fully checked yet: Immich.",
+  ],
+  [
+    "only addresses when every product has a row",
+    { network: network({ watched: watched(2) }) },
+    "2 addresses had nothing open in these 30 days.",
+  ],
+  [
+    "only products when every address has a row",
+    {
+      products: [quietProduct("Java"), quietProduct("zlib")],
+      network: network({ watched: watched(1), listings: [listing()] }),
+    },
+    "2 products had nothing open in these 30 days.",
+  ],
+  ["nothing when all have a row", {}, ""],
+  [
+    "the unread only of what has no row",
+    { products: [product({ baselined: false })] },
+    "",
+  ],
+  [
+    "products, and offers an address when none is watched",
+    { products: [quietProduct("Java")], network: network({ entries: 0 }) },
+    "1 product had nothing open in these 30 days. No address is watched yet. Add an address",
+  ],
+  [
+    "addresses without a product",
+    { products: [], network: network({ watched: watched(1) }) },
+    "1 address had nothing open in these 30 days.",
+  ],
+  [
+    "that nothing is watched at all",
+    { products: [], network: network({ entries: 0 }) },
+    "Nothing on the watchlist. Add an address",
+  ],
+])("the closing sentence says %s", (_, over, want) => {
+  const { container } = show(over);
+  expect(closing(container)).toBe(want);
+});
+
+test("without a row the sentence stands in for the chart", () => {
+  const { container } = show({ products: [quietProduct("Java")] });
+  expect(
+    region(title).getByText("Nothing was open in these 30 days."),
+  ).toBeInTheDocument();
+  expect(container.querySelector(".axis")).toBeNull();
+  expect(closing(container)).toBe(
+    "1 product had nothing open in these 30 days.",
   );
 });
 
@@ -231,10 +317,6 @@ test("what is muted needs no action", () => {
   expect(rows[0]).toHaveTextContent("Patch soon");
   expect(rows[0]).toHaveTextContent("Upgrade to 8.3.37");
   expect(rows[0]).toHaveTextContent("CVE-2026-3");
-  expect(rosterOf("Software")).toEqual([
-    ["Partly", "/p/partly", "need is-soon", "soon"],
-    ["PHP", "/p/php", "need is-muted", "muted"],
-  ]);
 });
 
 test.each<[string, Partial<Overview>]>([
@@ -258,62 +340,35 @@ test("nothing found and everything checked is an all-clear", () => {
   ).toBeInTheDocument();
 });
 
-test("every watched entry by value, in the hub's order", () => {
-  show({
-    network: network({
-      watched: [
-        { id: 5, value: "203.0.113.14", standing: "listed", feeds: 2 },
-        { id: 4, value: "203.0.113.15", standing: "listed", feeds: 1 },
-        { id: 3, value: "198.51.100.7", standing: "muted", feeds: 0 },
-        { id: 2, value: "example.net", standing: "unchecked", feeds: 0 },
-        { id: 1, value: "2001:db8:41::/48", standing: "clean", feeds: 0 },
-      ],
-    }),
-  });
-  expect(region("Network").getByText("5 entries")).toBeInTheDocument();
-  expect(rosterOf("Network")).toEqual([
-    ["203.0.113.14", "/network", "need is-now", "on 2 threat feeds"],
-    ["203.0.113.15", "/network", "need is-now", "on 1 threat feed"],
-    ["198.51.100.7", "/network", "need is-muted", "listed, muted"],
-    ["example.net", "/network", "need is-open", "not checked yet"],
-    ["2001:db8:41::/48", "/network", "", undefined],
-  ]);
-  expect(region("Network").getByText(/^Checked/)).toHaveTextContent(
-    "Checked 2 h ago",
-  );
-});
-
-test("says nothing about a check before the first one", () => {
-  show({ network: network({ unchecked: 5, lastChecked: null }) });
-  expect(region("Network").queryByText(/^Checked/)).toBeNull();
-});
-
 test("offers to add an address when none is watched", () => {
-  show({ network: network({ entries: 0, lastChecked: null }), products: [] });
+  show({ network: network({ entries: 0, lastChecked: null }) });
   expect(
-    region("Network").getByRole("link", { name: "Add an address" }),
+    region(title).getByRole("link", { name: "Add an address" }),
   ).toHaveAttribute("href", "/network");
-  expect(screen.getByText("Nothing on the watchlist.")).toBeInTheDocument();
 });
 
-// bonesOf counts the names of each roster of the placeholder.
+// bonesOf counts the rows of the placeholder.
 const bonesOf = (container: HTMLElement) =>
-  [...container.querySelectorAll(".roster")].map(
-    (r) => r.querySelectorAll(".skeleton").length,
-  );
+  container.querySelectorAll(".hist-rows > li .hist-name .skeleton").length;
 
-test("the placeholder has as many names as the last visit and claims nothing", () => {
-  show({
-    products: [product(), bazarr()],
-    network: network({ entries: 3 }),
-  }).unmount();
+test("the placeholder has as many rows as the last visit and claims nothing", () => {
+  show({ network: network({ listings: [listing()] }) }).unmount();
   const { container } = show({}, { data: undefined });
-  expect(bonesOf(container)).toEqual([2, 3]);
-  expect(container.querySelectorAll(".roster-sum .skeleton")).toHaveLength(2);
+  expect(bonesOf(container)).toBe(2);
+  expect(screen.getByText(title)).toBeInTheDocument();
+  expect(screen.getByText("today")).toBeInTheDocument();
+  expect(container.querySelectorAll(".hist-closing .skeleton")).toHaveLength(1);
   expect(screen.queryByText(/clean|Nothing/)).toBeNull();
   expect(
     screen.getByRole("heading", { level: 1, name: "Overview" }),
   ).toBeInTheDocument();
+});
+
+test("the placeholder has no chart after a visit without rows", () => {
+  show({ products: [] }).unmount();
+  const { container } = show({}, { data: undefined });
+  expect(container.querySelector(".axis")).toBeNull();
+  expect(container.querySelectorAll(".hist-none .skeleton")).toHaveLength(1);
 });
 
 test("works without storage", () => {
@@ -324,10 +379,10 @@ test("works without storage", () => {
     throw new Error("denied");
   });
   const { container, unmount } = show({}, { data: undefined });
-  expect(bonesOf(container)).toEqual([40, 4]);
+  expect(bonesOf(container)).toBe(8);
   unmount();
   show();
-  expect(region("Software").getByText("1 product")).toBeInTheDocument();
+  expect(region(title).getAllByRole("listitem")).toHaveLength(1);
   get.mockRestore();
   set.mockRestore();
 });

@@ -58,6 +58,7 @@ test("ExposureBars caps the open bars and says how many are left", () => {
     action: "watch",
     from: hoursAgo(24 * i + 12),
     to: null,
+    muted: false,
   });
   const { container } = render(
     <ExposureBars

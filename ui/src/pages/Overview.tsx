@@ -1,12 +1,11 @@
-// The overview: how software and network stand, then what needs action. All of
-// it comes with one answer, and the list of open length stands last, so nothing
-// moves once the page is there.
+// The overview: what was open over the last 30 days, then what needs action. All
+// of it comes with one answer, and the list of open length stands last, so
+// nothing moves once the page is there.
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 
 import type {
   Action,
   ListingRow,
-  NetworkCounts,
   NewestFinding,
   Overview,
   ProductRow,
@@ -14,9 +13,10 @@ import type {
 } from "../api/types";
 import { Empty } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
+import { History, HistoryBones, historyRows } from "../components/History";
 import { actions, LevelBadge } from "../components/LevelBadge";
 import { feedsText, ListingBadge } from "../components/Listing";
-import { age, RelTime, useNow } from "../components/RelTime";
+import { age, useNow } from "../components/RelTime";
 import type { ApiState } from "../data";
 import { Link, usePageTitle } from "../router";
 import {
@@ -39,185 +39,87 @@ export {
 
 const productUrl = (id: string) => `/p/${encodeURIComponent(id)}`;
 
-// Standing is how a product stands in the roster; muted are products whose
-// open findings are all muted, open those with nothing open whose contents
-// were not all looked at.
-type Standing = Action | "muted" | "open" | "clear";
-
-const standings: Standing[] = [...actions, "muted", "open", "clear"];
-
-const standingWord: Record<Standing, string> = {
-  now: "now",
-  soon: "soon",
-  nofix: "no fix yet",
-  watch: "to watch",
-  muted: "muted",
-  open: "not fully checked",
-  clear: "nothing open",
-};
-
 function halfChecked(p: ProductRow): boolean {
   return !p.baselined || beingChecked(p) || scanIncomplete(p);
 }
 
-function standing(p: ProductRow): Standing {
-  if (p.due) return p.due.level;
-  if (p.level !== "clear") return "muted";
-  return halfChecked(p) ? "open" : "clear";
-}
+const historyTitle = "Open over the last 30 days";
 
-// The numbers of products and entries of the last visit, so the placeholder has
-// as many names, and lines of them, as what replaces it.
-const productsKey = "radar.products";
-const entriesKey = "radar.entries";
+// The number of rows of the last visit, so the placeholder is as tall as what
+// replaces it.
+const rowsKey = "radar.rows";
 
-function lastCount(key: string, fallback: number): number {
+function lastRows(): number {
   try {
-    const n = Number(localStorage.getItem(key));
-    return n > 0 && n < 1000 ? n : fallback;
+    const n = parseInt(localStorage.getItem(rowsKey) ?? "", 10);
+    return n >= 0 && n < 1000 ? n : 8;
   } catch {
-    return fallback;
+    return 8;
   }
-}
-
-// RosterItem is one name. With a word it needs something and gets its mark,
-// without one it stays quiet. The wbr lets the word wrap as a whole before the
-// name breaks at a space or hyphen.
-function RosterItem({
-  mark,
-  word,
-  children,
-}: {
-  mark: string;
-  word: string;
-  children: ReactNode;
-}) {
-  if (!word) return <li>{children}</li>;
-  return (
-    <li className={`need is-${mark}`}>
-      {children}
-      <wbr />
-      <span className="word">{word}</span>
-    </li>
-  );
-}
-
-function SoftwareRoster({ products }: { products: ProductRow[] }) {
-  const rows = products
-    .map((p) => ({ p, s: standing(p) }))
-    .sort(
-      (a, b) =>
-        standings.indexOf(a.s) - standings.indexOf(b.s) ||
-        a.p.name.localeCompare(b.p.name),
-    );
-  const sums = standings
-    .map((s) => ({ s, n: rows.filter((r) => r.s === s).length }))
-    .filter(({ n }) => n > 0);
-  return (
-    <>
-      <p className="roster-sum">
-        {sums.map(({ s, n }, i) => (
-          <Fragment key={s}>
-            {i > 0 && ", "}
-            <b>{n}</b> {standingWord[s]}
-          </Fragment>
-        ))}
-      </p>
-      <ol className="roster plainlist">
-        {rows.map(({ p, s }) => (
-          <RosterItem
-            key={p.id}
-            mark={s}
-            word={s === "clear" ? "" : standingWord[s]}
-          >
-            <Link to={productUrl(p.id)}>{p.name}</Link>
-          </RosterItem>
-        ))}
-      </ol>
-    </>
-  );
-}
-
-const watchedMark: Record<WatchedRow["standing"], string> = {
-  listed: "now",
-  muted: "muted",
-  unchecked: "open",
-  clean: "",
-};
-
-function watchedWord(w: WatchedRow): string {
-  switch (w.standing) {
-    case "listed":
-      return `on ${count(w.feeds, "threat feed", "threat feeds")}`;
-    case "muted":
-      return "listed, muted";
-    case "unchecked":
-      return "not checked yet";
-    case "clean":
-      return "";
-  }
-}
-
-function NetworkRoster({ counts: c }: { counts: NetworkCounts }) {
-  if (c.entries === 0)
-    return (
-      <span className="text-muted">
-        No address is watched yet.{" "}
-        <Link to="/network" className="underline">
-          Add an address
-        </Link>
-      </span>
-    );
-  return (
-    <>
-      <ol className="roster plainlist">
-        {c.watched.map((w) => (
-          <RosterItem
-            key={w.id}
-            mark={watchedMark[w.standing]}
-            word={watchedWord(w)}
-          >
-            <Link to="/network" className="ver">
-              {w.value}
-            </Link>
-          </RosterItem>
-        ))}
-      </ol>
-      {c.lastChecked && (
-        <p className="roster-sum roster-after">
-          Checked <RelTime at={c.lastChecked} />
-        </p>
-      )}
-    </>
-  );
-}
-
-function Area({
-  name,
-  to,
-  sub,
-  children,
-}: {
-  name: string;
-  to: string;
-  sub: ReactNode;
-  children: ReactNode;
-}) {
-  return (
-    <section className="area" aria-label={name}>
-      <div>
-        <h2>
-          <Link to={to}>{name}</Link>
-        </h2>
-        <span className="l2">{sub}</span>
-      </div>
-      <div className="area-body roster-body">{children}</div>
-    </section>
-  );
 }
 
 const count = (n: number, one: string, many: string) =>
   `${n} ${n === 1 ? one : many}`;
+
+// Closing counts what has no row in the history and names what of it was not
+// fully looked at.
+function Closing({
+  data: { products, network },
+  quietProducts,
+  quietEntries,
+}: {
+  data: Overview;
+  quietProducts: ProductRow[];
+  quietEntries: WatchedRow[];
+}) {
+  const quiet = [
+    quietProducts.length > 0 &&
+      count(quietProducts.length, "product", "products"),
+    quietEntries.length > 0 &&
+      count(quietEntries.length, "address", "addresses"),
+  ].filter((s) => s !== false);
+  const unread = [
+    ...quietProducts
+      .filter(halfChecked)
+      .map((p) => <b key={`p${p.id}`}>{p.name}</b>),
+    ...quietEntries
+      .filter((w) => w.standing === "unchecked")
+      .map((w) => (
+        <b key={`w${w.id}`} className="ver">
+          {w.value}
+        </b>
+      )),
+  ];
+  return (
+    <p className="hist-closing">
+      {quiet.length > 0 &&
+        `${quiet.join(" and ")} had nothing open in these 30 days. `}
+      {unread.length > 0 && (
+        <>
+          {unread.length} {unread.length === 1 ? "is" : "are"} not fully checked
+          yet:{" "}
+          {unread.map((name, i) => (
+            <Fragment key={name.key}>
+              {i > 0 && ", "}
+              {name}
+            </Fragment>
+          ))}
+          .{" "}
+        </>
+      )}
+      {network.entries === 0 && (
+        <>
+          {products.length === 0
+            ? "Nothing on the watchlist."
+            : "No address is watched yet."}{" "}
+          <Link to="/network" className="underline">
+            Add an address
+          </Link>
+        </>
+      )}
+    </p>
+  );
+}
 
 type Item = { urgent: boolean; since: string } & (
   { product: ProductRow; due: NewestFinding } | { listing: ListingRow }
@@ -384,56 +286,19 @@ function Bone({ w }: { w: number }) {
   return <span className="bone skeleton" style={{ width: w }} />;
 }
 
-function RosterBones({ n }: { n: number }) {
-  return (
-    <ol className="roster plainlist">
-      {Array.from({ length: n }, (_, i) => (
-        <li key={i}>
-          <Bone w={90} />
-        </li>
-      ))}
-    </ol>
-  );
-}
-
 // Loading has the measures of what replaces it.
 function Loading() {
-  const [products] = useState(() => lastCount(productsKey, 40));
-  const [entries] = useState(() => lastCount(entriesKey, 4));
+  const [rows] = useState(lastRows);
   return (
     <div aria-hidden="true">
       <p className="lead say lead-line">
         <Bone w={230} />
       </p>
-      <div className="panel areas">
-        {["Software", "Network"].map((name) => (
-          <div key={name} className="area">
-            <div>
-              <div className="area-name">{name}</div>
-              <span className="l2">
-                <Bone w={70} />
-              </span>
-            </div>
-            <div className="area-body roster-body">
-              {name === "Software" ? (
-                <>
-                  <p className="roster-sum">
-                    <Bone w={280} />
-                  </p>
-                  <RosterBones n={products} />
-                </>
-              ) : (
-                <>
-                  <RosterBones n={entries} />
-                  <p className="roster-sum roster-after">
-                    <Bone w={110} />
-                  </p>
-                </>
-              )}
-            </div>
-          </div>
-        ))}
-      </div>
+      <div className="h2">{historyTitle}</div>
+      <HistoryBones n={rows} />
+      <p className="hist-closing">
+        <Bone w={420} />
+      </p>
       <div className="sec">
         <div className="h2">Needs action</div>
       </div>
@@ -461,14 +326,15 @@ function Loaded({ data }: { data: Overview }) {
   const now = items.filter((i) => i.urgent).length;
   // Nothing found is an all-clear only once everything was looked at.
   const unread = products.some(halfChecked) || network.unchecked > 0;
+  const clock = useNow();
+  const { rows, quietProducts, quietEntries } = historyRows(data, clock);
   useEffect(() => {
     try {
-      localStorage.setItem(productsKey, String(products.length));
-      localStorage.setItem(entriesKey, String(network.entries));
+      localStorage.setItem(rowsKey, String(rows.length));
     } catch {
-      // No storage: the placeholder keeps its defaults.
+      // No storage: the placeholder keeps its default.
     }
-  }, [products.length, network.entries]);
+  }, [rows.length]);
   return (
     <>
       <p className="lead say lead-line">
@@ -478,26 +344,15 @@ function Loaded({ data }: { data: Overview }) {
             : "Nothing needs action"
           : `${count(items.length, "thing needs", "things need")} action, ${now === items.length ? (now === 1 ? "now" : "all of them now") : now === 0 ? "none of them now" : `${now} of them now`}`}
       </p>
-      <div className="panel areas">
-        <Area
-          name="Software"
-          to="/software"
-          sub={count(products.length, "product", "products")}
-        >
-          {products.length === 0 ? (
-            <span className="text-muted">Nothing on the watchlist.</span>
-          ) : (
-            <SoftwareRoster products={products} />
-          )}
-        </Area>
-        <Area
-          name="Network"
-          to="/network"
-          sub={count(network.entries, "entry", "entries")}
-        >
-          <NetworkRoster counts={network} />
-        </Area>
-      </div>
+      <section aria-label={historyTitle}>
+        <h2 className="h2">{historyTitle}</h2>
+        <History rows={rows} now={clock} />
+        <Closing
+          data={data}
+          quietProducts={quietProducts}
+          quietEntries={quietEntries}
+        />
+      </section>
       <section aria-label="Needs action">
         <div className="sec">
           <h2 className="h2">Needs action</h2>

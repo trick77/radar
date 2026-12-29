@@ -121,6 +121,7 @@ export type ExposureRow = {
   action: Action;
   from: string;
   to: string | null;
+  muted: boolean;
 };
 
 // TargetCheck is how many stored advisories affect an upgrade target and how
@@ -215,7 +216,9 @@ export type Overview = {
   exposure: Record<string, ExposureRow[]>;
   activity: ActivityRow[];
   sources: SourceRow[];
-  network: NetworkCounts;
+  // ended are the listings that ended within 26 weeks, last ended first; names
+  // and entryIds are empty when their entry is gone.
+  network: NetworkCounts & { ended: ListingRow[] };
 };
 
 // NetworkCounts is how the watched entries stand. unchecked counts those
