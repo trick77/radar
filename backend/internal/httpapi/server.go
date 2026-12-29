@@ -125,6 +125,13 @@ func New(d Deps) http.Handler {
 		mux.Handle(route, login)
 	}
 
+	// The icons and the web manifest, outside the gate too: the sign-in page shows the icon, and a browser fetches the
+	// manifest without cookies even when signed in.
+	public := web.PublicAssets(d.Dist)
+	for _, p := range web.PublicAssetPaths {
+		mux.Handle("GET /"+p, public)
+	}
+
 	// MCP, outside the admin gate: it takes its own token and nothing else, and that token opens nothing else. Without
 	// one the path is a plain 404, never the gated UI's sign-in redirect or page.
 	if d.MCPToken != "" {
