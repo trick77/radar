@@ -116,6 +116,7 @@ function detail(over: Partial<ProductDetail> = {}): ProductDetail {
         action: "now",
         from: hoursAgo(24 * 43 + 12),
         to: null,
+        muted: false,
       },
     ],
     hosts: [],
