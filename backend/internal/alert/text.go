@@ -175,10 +175,7 @@ func findingMessage(in findingInput, l links) (title, body string) {
 		head = append(head, "Escalated: "+reasons(in.escalated, in.signal))
 	}
 
-	summary := in.vuln.Summary
-	if strings.TrimSpace(summary) == "" {
-		summary = in.vuln.Details
-	}
+	summary := in.vuln.Text()
 	fixed := runes(title) + runes(strings.Join(append(head, rest...), "\n"))
 	// The summary takes what is left, its line break included.
 	if budget := maxText - fixed - 1; strings.TrimSpace(summary) != "" && budget > 0 {
@@ -424,10 +421,7 @@ func groupMessage(g []groupEntry, publicURL string) (title, body string) {
 	}
 	all := rest(n)
 
-	summary := first.in.vuln.Summary
-	if strings.TrimSpace(summary) == "" {
-		summary = first.in.vuln.Details
-	}
+	summary := first.in.vuln.Text()
 	fixed := runes(title) + runes(strings.Join(append(slices.Clone(head), all...), "\n"))
 	if budget := maxText - fixed - 1; strings.TrimSpace(summary) != "" && budget > 0 {
 		head = append(head, notify.Plain(summary, budget))

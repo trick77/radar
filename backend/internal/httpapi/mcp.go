@@ -397,12 +397,17 @@ func (a *api) mcpFindingOf(rd *reader, f store.Finding) (mcpFinding, error) {
 	if err != nil {
 		return mcpFinding{}, err
 	}
+	vi, err := rd.vuln(f.VulnID)
+	if err != nil {
+		return mcpFinding{}, err
+	}
 	p := rd.byID[f.ProductID]
+	// The source's own summary, not the row's: advisory details never leave through MCP.
 	return mcpFinding{VulnID: fr.VulnID, Level: fr.Level, Action: fr.Action, ProductID: fr.ProductID,
 		ProductName: fr.ProductName, Repo: p.Repo, Image: p.Image, Component: fr.Component, Ecosystem: fr.Ecosystem,
 		Package: fr.Package, Running: fr.Running, Version: fr.Version, FixedIn: fr.FixedIn,
 		Signals: mcpSignalsOf(fr.Signals), Triggers: fr.Triggers, FirstSeen: fr.FirstSeen, URL: a.vulnURL(fr.VulnID),
-		AdvisorySummary: mcpserver.OneLine(fr.Summary, summaryRunes)}, nil
+		AdvisorySummary: mcpserver.OneLine(vi.vuln.Summary, summaryRunes)}, nil
 }
 
 // findingLines is a finding in list_findings' text: one line, and its advisory summary on a second.
