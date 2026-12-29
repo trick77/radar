@@ -120,6 +120,14 @@ function show(
 const region = (name: string) => within(screen.getByRole("region", { name }));
 const rowsOf = (name: string) => region(name).getAllByRole("listitem");
 
+// row is the action row that names product.
+const row = (product: string) =>
+  rowsOf("Needs action").find((r) =>
+    new RegExp(`\\b${product}\\b`).test(
+      within(r).getByRole("link").textContent,
+    ),
+  )!;
+
 // expectHead checks the headline and the line below it, null for none.
 function expectHead(title: string, lead: string | null) {
   expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(title);
@@ -142,9 +150,6 @@ test("lists a row per product and listing, now before soon, newest first", () =>
   );
   expect(rows[0]).toHaveTextContent("On 2 feeds: blocklist.de, CINS Army");
   expect(rows[0]).toHaveTextContent("open 2 days");
-  expect(
-    within(rows[0]).getByRole("link", { name: "198.51.100.80" }),
-  ).toHaveAttribute("href", "/network");
 
   expect(rows[1]).toHaveTextContent(
     "NowUpgrade PHP to 8.3.37Runs 8.3.30 on 1 host, closes all 3 findings",
@@ -152,13 +157,6 @@ test("lists a row per product and listing, now before soon, newest first", () =>
   expect(rows[1]).toHaveTextContent("CVE-2026-1, exploited in the wild");
   // Since the finding of an earlier version, not since the newest one.
   expect(rows[1]).toHaveTextContent("open 43 days");
-  expect(within(rows[1]).getByRole("link", { name: "PHP" })).toHaveAttribute(
-    "href",
-    "/p/php",
-  );
-  expect(
-    within(rows[1]).getByRole("link", { name: "CVE-2026-1" }),
-  ).toHaveAttribute("href", "/v/CVE-2026-1");
 
   expect(rows[2]).toHaveTextContent("SoonUpgrade Java");
   expect(rows[2]).toHaveTextContent("CVE-2026-2, high severity");
@@ -193,8 +191,6 @@ test("says what to do for several versions, libraries and no upgrade", () => {
       }),
     ],
   });
-  const row = (name: string) =>
-    region("Needs action").getAllByRole("link", { name })[0].closest("li")!;
   expect(row("PHP")).toHaveTextContent(
     "Upgrade PHP to 8.4.9Runs 8.4.1 on 2 hosts, closes the finding",
   );
@@ -210,6 +206,54 @@ test("says what to do for several versions, libraries and no upgrade", () => {
   );
   expect(row("New")).toHaveTextContent("The running version is being checked");
   expectHead("4 things need action", "All of them now");
+});
+
+test.each<[string, Partial<Overview>, string, string]>([
+  [
+    "an upgrade",
+    { products: [product()] },
+    "Upgrade PHP to 8.3.37 CVE-2026-1",
+    "/v/CVE-2026-1",
+  ],
+  [
+    "several upgrades",
+    {
+      products: [
+        product({
+          running: [
+            running({ version: "8.4.1", upgrade: upgrade() }),
+            running({ version: "8.3.30", upgrade: upgrade() }),
+          ],
+        }),
+      ],
+    },
+    "Upgrade PHP to 8.3.37 CVE-2026-1",
+    "/v/CVE-2026-1",
+  ],
+  [
+    "a shield",
+    { products: [exposed()] },
+    "Take Bazarr offline or shield it CVE-2026-7",
+    "/v/CVE-2026-7",
+  ],
+  [
+    "a listing",
+    { products: [], network: network({ listings: [listing()] }) },
+    "Check the host behind 198.51.100.80",
+    "/network",
+  ],
+])("the row of %s is one link", (_, over, name, href) => {
+  show(over);
+  const [li] = rowsOf("Needs action");
+  // The anchor of a .go row spans it, whatever is clicked.
+  expect(li).toHaveClass("go");
+  const link = within(li).getByRole("link");
+  expect(link).toHaveClass("go-link");
+  expect(link).toHaveAccessibleName(name);
+  expect(link).toHaveAttribute("href", href);
+  fireEvent.click(link);
+  expect(window.location.pathname).toBe(href);
+  window.history.replaceState(null, "", "/");
 });
 
 test("says when nothing is due now", () => {
@@ -257,8 +301,6 @@ test("says when nobody verified that a finding affects the version", () => {
       soonProduct("Java"),
     ],
   });
-  const row = (name: string) =>
-    region("Needs action").getByRole("link", { name }).closest("li")!;
   expect(row("Bazarr")).toHaveTextContent(
     "CVE-2026-7, critical severity, unverified",
   );
@@ -538,6 +580,7 @@ test("the placeholder has the page's parts and claims nothing", () => {
   const { container } = show({}, { data: undefined });
   for (const part of [".actions", ".stand", ".addr", ".changes"])
     expect(container.querySelector(`${part} .skeleton`)).not.toBeNull();
+  expect(container.querySelector(".go, a")).toBeNull();
   expect(screen.queryByText(/clean|clear|Nothing/)).toBeNull();
   expect(
     screen.getByRole("heading", { level: 1, name: "Overview" }),
