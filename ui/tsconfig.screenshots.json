@@ -1,0 +1,21 @@
+{
+  // screenshots/, run by Node as it is: relative imports carry their .ts. The
+  // two src files are what demo.ts builds on; composite wants them listed.
+  "compilerOptions": {
+    "composite": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "target": "ES2023",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "types": ["node"],
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.screenshots.tsbuildinfo",
+    "emitDeclarationOnly": true,
+    "outDir": "./node_modules/.tmp/screenshots"
+  },
+  "include": ["screenshots", "src/api/types.ts", "src/test/fixtures.ts"]
+}
