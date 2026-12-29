@@ -1,0 +1,26 @@
+<!--
+  Radar's icon: a scope, two range rings and the sweep's wedge, on the shaded
+  chip Flow and Netra use. The master: scripts/gen-icons.sh ships it as
+  /icon.svg and renders icon-192 and icon-512 from it.
+
+  The mark is painted in the page background (#1f1f1e), not knocked through:
+  on a light tab strip a hole would show light. The canvas outside the chip's
+  corners stays transparent. The mark is 67 % of the chip wide on purpose, the
+  tile's 60 %: here the chip is the whole icon.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <linearGradient id="og" x1="0" y1="0" x2="0.72" y2="1">
+    <stop offset="0" stop-color="#e08a68"/>
+    <stop offset="1" stop-color="#c25f34"/>
+  </linearGradient>
+  <g transform="translate(-10.6667 -10.6667) scale(3.55556)">
+    <rect x="3" y="3" width="18" height="18" rx="4" fill="url(#og)"/>
+    <g transform="translate(5.25 5.25) scale(0.5625)">
+      <g fill="none" stroke="#1f1f1e" stroke-width="2.5">
+        <circle cx="12" cy="12" r="9.5"/>
+        <circle cx="12" cy="12" r="4.25"/>
+      </g>
+      <path d="M12 12L12 2.5A9.5 9.5 0 0 1 18.72 5.28Z" fill="#1f1f1e"/>
+    </g>
+  </g>
+</svg>
