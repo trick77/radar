@@ -1157,6 +1157,14 @@ body {
   .vhead .btn {
     margin-left: auto;
   }
+  /* What it is in one line, right under the id. */
+  .vtitle {
+    max-width: 40em;
+    margin: 18px 0 0;
+    color: var(--color-ink);
+    font: 500 21px/1.35 var(--font-sans);
+    overflow-wrap: anywhere;
+  }
   /* What it is, in plain words: reading text, a little above the rest. */
   .vlead {
     margin-top: 22px;
