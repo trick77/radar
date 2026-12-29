@@ -178,7 +178,10 @@ type ProductRow struct {
 	Level  string         `json:"level"`
 	Newest *NewestFinding `json:"newest"`
 	// Due is Newest without the muted findings; nil when nothing unmuted is open.
-	Due       *NewestFinding `json:"due"`
+	Due *NewestFinding `json:"due"`
+	// Shield is the newest unmuted finding of level now without a stable fix: with nothing to install the product
+	// has to go offline or be shielded. Due can hide it behind an upgrade. Nil when there is none.
+	Shield    *NewestFinding `json:"shield"`
 	Baselined bool           `json:"baselined"`
 	// LatestCheck is the check of Latest; nil when it was not checked.
 	LatestCheck *TargetCheck `json:"latestCheck"`
@@ -1235,9 +1238,15 @@ func (r *reader) productRow(p store.Product, open []store.Finding) (ProductRow, 
 	if row.Newest != nil {
 		row.Level = row.Newest.Level
 	}
-	row.Due, err = r.newest(slices.DeleteFunc(slices.Clone(open), func(f store.Finding) bool {
+	unmuted := slices.DeleteFunc(slices.Clone(open), func(f store.Finding) bool {
 		_, muted := r.mutes[f.ID]
 		return muted
+	})
+	if row.Due, err = r.newest(unmuted); err != nil {
+		return ProductRow{}, err
+	}
+	row.Shield, err = r.newest(slices.DeleteFunc(unmuted, func(f store.Finding) bool {
+		return f.Level != store.LevelNow || pf.fix.Patchable(f)
 	}))
 	return row, err
 }

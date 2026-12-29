@@ -101,6 +101,66 @@ func TestNoFix_reason(t *testing.T) {
 	}
 }
 
+// TestNoFix_shield: only an open, unmuted now finding without a stable fix is one to shield from, also beside a
+// finding with an upgrade.
+func TestNoFix_shield(t *testing.T) {
+	fx := newFixture(t)
+	shield := func() *NewestFinding {
+		t.Helper()
+		return fx.overviewRow(t, "litellm").Shield
+	}
+	put := func(rs ...source.Release) {
+		t.Helper()
+		_, err := fx.st.PutReleases(ctx, "litellm", "litellm", rs, now)
+		must(t, err)
+	}
+	put(source.Release{Version: "1.98.4"}, source.Release{Version: "1.98.9"},
+		source.Release{Version: "1.99.1rc1", Prerelease: true})
+	got := shield()
+	if got == nil || got.VulnID != fx.f1.VulnID || got.Level != "nofix" || got.NoFixReason != "prerelease" ||
+		!slices.Equal(got.Triggers, []string{"kev", "critical"}) {
+		t.Fatalf("shield = %+v, want %s without a stable fix", got, fx.f1.VulnID)
+	}
+
+	// An upgrade for another finding is what is due first; it does not hide the one without a fix.
+	f2 := fx.f2
+	f2.Level, f2.Verdict, f2.FixedIn = store.LevelNow, store.VerdictAffected, "1.98.9"
+	_, _, err := fx.st.SaveFinding(ctx, &f2)
+	must(t, err)
+	row := fx.overviewRow(t, "litellm")
+	if row.Due == nil || row.Due.VulnID != f2.VulnID || row.Due.Level != store.LevelNow {
+		t.Errorf("due = %+v, want %s", row.Due, f2.VulnID)
+	}
+	if row.Shield == nil || row.Shield.VulnID != fx.f1.VulnID {
+		t.Errorf("shield beside an upgrade = %+v, want %s", row.Shield, fx.f1.VulnID)
+	}
+
+	f1 := fx.f1
+	f1.Level = store.LevelSoon
+	_, _, err = fx.st.SaveFinding(ctx, &f1)
+	must(t, err)
+	if got := shield(); got != nil {
+		t.Errorf("shield for a soon finding = %+v, want none", got)
+	}
+	f1.Level = store.LevelNow
+	_, _, err = fx.st.SaveFinding(ctx, &f1)
+	must(t, err)
+
+	must(t, fx.st.SetMute(ctx, store.Mute{FindingID: f1.ID, MutedAt: now, Level: f1.Level}))
+	if got := shield(); got != nil {
+		t.Errorf("shield for a muted finding = %+v, want none", got)
+	}
+	_, err = fx.st.ClearMuteGroup(ctx, f1.ID)
+	must(t, err)
+	if shield() == nil {
+		t.Error("no shield once unmuted")
+	}
+	put(source.Release{Version: "1.99.0"})
+	if got := shield(); got != nil {
+		t.Errorf("shield with a stable fix out = %+v, want none", got)
+	}
+}
+
 // TestNoFix_noImage: f1 whose fix release has no image yet is nofix for reason noimage and names that release; once
 // the image is out it is now again.
 func TestNoFix_noImage(t *testing.T) {
