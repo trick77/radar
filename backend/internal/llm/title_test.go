@@ -78,25 +78,47 @@ func TestTitle(t *testing.T) {
 	}
 }
 
-func TestTitle_refusedRestsAlone(t *testing.T) {
+// A refused answer rests until the details change, across the pause and a restart; it holds up nothing else.
+func TestTitle_refused(t *testing.T) {
 	e := newEnv(t, 0)
 	e.untitled("CVE-2026-1", "Stack guard bypass.")
-	e.chat.answers = map[string]string{KindTitle: "**Stack guard bypass**"}
+	e.chat.answers = map[string]string{KindTitle: "Fixed in 1.2.3"}
 	e.run()
-	if _, ok := e.output("CVE-2026-1", KindTitle); ok || e.titleCalls() != 1 {
-		t.Error("a title with markup was kept")
+	if o, ok := e.output("CVE-2026-1", KindTitle); !ok || o.Output != "" || e.titleCalls() != 1 {
+		t.Errorf("refused title = %+v, %v", o, ok)
 	}
 	if _, ok := e.output("CVE-2026-1", KindPlain); !ok {
 		t.Error("a refused title held up the texts")
 	}
 	e.chat.answers[KindTitle] = "Stack guard bypass"
+	e.now = e.now.Add(failPause)
+	e.s = New(e.s.o)
 	e.run()
 	if n := e.titleCalls(); n != 0 {
-		t.Errorf("asked again within the pause: %d", n)
+		t.Errorf("the same text asked about again: %d", n)
+	}
+	e.untitled("CVE-2026-1", "Stack guard bypass in nptl.")
+	e.run()
+	if o, _ := e.output("CVE-2026-1", KindTitle); o.Output != "Stack guard bypass" {
+		t.Errorf("title of the new text = %+v", o)
+	}
+}
+
+// A failed call stores nothing: the vuln is asked about again after the pause.
+func TestTitle_failedCallRests(t *testing.T) {
+	e := newEnv(t, 0)
+	e.untitled("CVE-2026-1", "Stack guard bypass.")
+	e.chat.answers = map[string]string{KindTitle: "Stack guard bypass"}
+	e.chat.errs = []error{errors.New("upstream 502")}
+	e.run()
+	e.chat.errs = nil
+	e.run()
+	if _, ok := e.output("CVE-2026-1", KindTitle); ok || e.titleCalls() != 1 {
+		t.Error("asked again within the pause")
 	}
 	e.now = e.now.Add(failPause)
 	e.run()
-	if o, _ := e.output("CVE-2026-1", KindTitle); o.Output != "Stack guard bypass" {
+	if o, _ := e.output("CVE-2026-1", KindTitle); o.Output != "Stack guard bypass" || o.InputHash != TitleHash("Stack guard bypass.") {
 		t.Errorf("title after the pause = %+v", o)
 	}
 }
@@ -145,13 +167,26 @@ func TestCheckTitle(t *testing.T) {
 		`Injection through the "q" parameter`:                           `Injection through the "q" parameter`,
 		"TLS 1.3 session\u202e reuse":                                   "TLS 1.3 session reuse",
 		`""`:                                                            "",
+		"Prototype pollution via __proto__ in merge()":                  "Prototype pollution via __proto__ in merge()",
+		"__proto__ pollution through __proto__":                         "__proto__ pollution through __proto__",
+		"Stored XSS via <script> in the comment field":                  "Stored XSS via <script> in the comment field",
+		"Injection via filter[] and {{template}} | $(cmd) #anchor":      "Injection via filter[] and {{template}} | $(cmd) #anchor",
+		"DSA-signature forgery in verify()":                             "DSA-signature forgery in verify()",
+		"Admin port bound to 0.0.0.0 by default":                        "Admin port bound to 0.0.0.0 by default",
+		"Path traversal via ..":                                         "Path traversal via ..",
+		"Wildcard match of *.example.com":                               "Wildcard match of *.example.com",
+		"**Header leak in the proxy.**":                                 "Header leak in the proxy",
+		"## *Header leak*":                                              "Header leak",
+		`"__Header leak__"`:                                             "Header leak",
+		"`Header leak`":                                                 "Header leak",
+		"Leak in `foo` via **bar**":                                     "Leak in foo via bar",
 	} {
 		if got, err := checkTitle(raw, ids); err != nil || got != want {
 			t.Errorf("%q = %q, %v; want %q", raw, got, err, want)
 		}
 	}
-	for _, raw := range []string{"", " \n", "Header leak\nin the proxy", strings.Repeat("overflow ", 11), "Leak in `foo`",
-		"<b>Header leak</b>", "Header leak (cve-2026-77)", "GO-2026-0001 header leak", "Header leak in 1.82.0", "None", "1 2"} {
+	for _, raw := range []string{"", " \n", "Header leak\nin the proxy", strings.Repeat("overflow ", 11), "[Header leak](https://x.example)",
+		"<b>Header leak</b>", "Header leak (cve-2026-77)", "Header leak, GHSA-aaaa-bbbb-cccc", "``` Header leak", "GO-2026-0001 header leak", "Header leak in 1.82.0", "None", "1 2"} {
 		if got, err := checkTitle(raw, ids); err == nil {
 			t.Errorf("%q kept as %q", raw, got)
 		}

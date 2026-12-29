@@ -12,6 +12,7 @@ import (
 
 	"github.com/trick77/toolkit/mcpserver"
 
+	"github.com/trick77/radar/internal/llm"
 	"github.com/trick77/radar/internal/patch"
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
@@ -1002,13 +1003,17 @@ func (r *reader) vuln(id string) (*vulnInfo, error) {
 }
 
 // title is the language model's title of a vuln with details but no summary; "" when it has a summary, no text at
-// all or no title yet.
+// all or no title of its present text: a title is rewritten only while a finding is open, and a merge can bring one
+// written for the other vuln's text.
 func (r *reader) title(v store.Vuln) (string, error) {
-	if strings.TrimSpace(v.Summary) != "" || strings.TrimSpace(v.Details) == "" {
+	if !llm.NeedsTitle(v) {
 		return "", nil
 	}
-	o, _, err := r.st.LLMOutput(r.ctx, v.ID, "title")
-	return o.Output, err
+	o, ok, err := r.st.LLMOutput(r.ctx, v.ID, llm.KindTitle)
+	if err != nil || !ok || o.InputHash != llm.TitleHash(v.Details) {
+		return "", err
+	}
+	return o.Output, nil
 }
 
 // watchedPackages is the set of every package a component of the current watchlist is known by.
