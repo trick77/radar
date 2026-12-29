@@ -154,13 +154,23 @@ export function headline(
   const level = (["now", "soon"] as const).find((lv) =>
     upgrades.some((u) => u.level === lv),
   );
+  const ups = upgrades.filter((u) => u.level === level);
+  const n = ups.length;
+  const title = `${inWords(n)} ${n === 1 ? "upgrade" : "upgrades"} to do ${level}`;
+  // What is exploited and has no fix goes before any upgrade.
+  const exposed = o.products.filter((p) => p.shield && !findingsStale(p));
+  if (exposed.length > 0)
+    return {
+      title:
+        exposed.length === 1
+          ? `Take ${exposed[0].name} offline or shield it`
+          : `Take ${inWords(exposed.length).toLowerCase()} products offline or shield them`,
+      sub: level ? `${title}. ${openText}` : openText,
+    };
   if (level) {
-    const ups = upgrades.filter((u) => u.level === level);
-    const n = ups.length;
-    const title = `${inWords(n)} ${n === 1 ? "upgrade" : "upgrades"} to do ${level}`;
     // What is most urgent goes first, also when nothing can be installed.
     const stuck = o.products.filter(
-      (p) => (p.level === "now" || p.shield) && !findingsStale(p),
+      (p) => p.level === "now" && !findingsStale(p),
     );
     if (level === "soon" && stuck.length > 0) {
       const who =
@@ -356,18 +366,34 @@ function Todo({
   reload: () => void;
 }) {
   const n = p.newest;
+  const ups = p.running.flatMap((r) =>
+    r.upgrade ? [{ r, u: r.upgrade }] : [],
+  );
+  const lessUrgent = ups
+    .filter(({ u }) => u.level !== level)
+    .map(({ r, u }) => (
+      <span key={r.version} className="l2">
+        Less urgent: <span className="ver">{r.version}</span>
+        {u.version ? (
+          <>
+            {" "}
+            to <span className="ver">{u.version}</span>
+          </>
+        ) : (
+          `, update ${names(u.components)}`
+        )}
+      </span>
+    ));
   if (level === "nofix") {
     const w = noFixWords(n?.nofixReason, n?.fixedIn ?? "", n?.nofixRelease);
     return (
       <div className="todo">
         <div className="todo-act todo-quiet capitalize-first">{w.text}</div>
         <span className="l2">{w.sub}</span>
+        {lessUrgent}
       </div>
     );
   }
-  const ups = p.running.flatMap((r) =>
-    r.upgrade ? [{ r, u: r.upgrade }] : [],
-  );
   if (level === "watch") {
     return (
       <div className="todo">
@@ -403,21 +429,7 @@ function Todo({
       {due.map(({ r, u }) => (
         <UpgradeTodo key={r.version} p={p} r={r} u={u} reload={reload} />
       ))}
-      {ups
-        .filter(({ u }) => u.level !== level)
-        .map(({ r, u }) => (
-          <span key={r.version} className="l2">
-            Less urgent: <span className="ver">{r.version}</span>
-            {u.version ? (
-              <>
-                {" "}
-                to <span className="ver">{u.version}</span>
-              </>
-            ) : (
-              `, update ${names(u.components)}`
-            )}
-          </span>
-        ))}
+      {lessUrgent}
     </>
   );
 }
