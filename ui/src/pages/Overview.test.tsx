@@ -166,7 +166,7 @@ test("lists a row per product and listing, now before soon, newest first", () =>
       listings: [listing(), listing({ id: 2, muted: true })],
     }),
   });
-  expectHead("3 things need action", "2 of them now");
+  expectHead("3 actions needed", "2 of them now");
   const rows = rowsOf("Needs action");
   expect(rows).toHaveLength(3);
 
@@ -230,7 +230,7 @@ test("says what to do for several versions, libraries and no upgrade", () => {
     "No upgrade known yet for NoneNo release with the fix known",
   );
   expect(row("New")).toHaveTextContent("The running version is being checked");
-  expectHead("4 things need action", "All of them now");
+  expectHead("4 actions needed", "All of them now");
 });
 
 test.each<[string, Partial<Overview>, string, string]>([
@@ -295,15 +295,15 @@ test("names a vulnerability nobody described once", () => {
 
 test("says when nothing is due now", () => {
   const { unmount } = show({ products: [soonProduct("Java")] });
-  expectHead("1 thing needs action", "It can wait a little");
+  expectHead("1 action needed", "It can wait a little");
   unmount();
   show({ products: [soonProduct("Java"), soonProduct("Boot")] });
-  expectHead("2 things need action", "None of them now");
+  expectHead("2 actions needed", "None of them now");
 });
 
 test("what has no fix but an exploit is to be taken offline", () => {
   show({ products: [exposed()] });
-  expectHead("1 thing needs action", "It cannot wait");
+  expectHead("1 action needed", "It cannot wait");
   const [row] = rowsOf("Needs action");
   expect(row).toHaveTextContent(
     "No fixTake Bazarr offline or shield itRuns 1.6.2 on 1 host. No release fixes it yet: only in prerelease 1.6.3-beta.11",
@@ -322,7 +322,7 @@ test("what is exploited in a component asks whether the product uses it", () => 
       },
     ],
   });
-  expectHead("1 thing needs action", "It cannot wait");
+  expectHead("1 action needed", "It cannot wait");
   const [row] = rowsOf("Needs action");
   expect(row).toHaveTextContent(
     "No fixCheck whether Bazarr uses opensshRuns 1.6.2 on 1 host. No release fixes it yet",
@@ -396,7 +396,7 @@ test("a shield row for a version just replaced says it is being checked", () => 
 
 test("a product can have an upgrade and need a shield", () => {
   show({ products: [{ ...soonProduct("Java"), shield: exposed().shield }] });
-  expectHead("2 things need action", "1 of them now");
+  expectHead("2 actions needed", "1 of them now");
   const rows = rowsOf("Needs action");
   expect(rows[0]).toHaveTextContent("Take Java offline or shield it");
   expect(rows[1]).toHaveTextContent("Upgrade Java to 8.3.37");
@@ -429,7 +429,7 @@ test("what is muted needs no action", () => {
 
 test("a critical without a fix or an exploit waits and asks for nothing", () => {
   show({ products: [product(), bazarr()] });
-  expectHead("1 thing needs action", "It cannot wait");
+  expectHead("1 action needed", "It cannot wait");
   expect(rowsOf("Needs action")).toHaveLength(1);
   expect(rowsOf("Software").map((r) => r.textContent)).toEqual([
     "1needs action nowPHP",
@@ -829,7 +829,7 @@ test.each<[string, Partial<Overview>]>([
 
 test("nothing found and everything checked is an all-clear", () => {
   show({ products: [product(clear)] });
-  expectHead("Nothing needs action", null);
+  expectHead("No action needed", null);
   expect(
     region("Needs action").getByText(/Nothing to install/),
   ).toBeInTheDocument();
