@@ -9,7 +9,7 @@ new comes up.
 The network gets the same watch: public addresses, domains and subnets are checked against threat feeds, and a listing
 raises an alert.
 
-![The overview: five things that need action, each with the upgrade to install and why, then key figures, how every product and every watched address stands, and what changed](docs/img/overview.png)
+![The overview: five actions needed, each with the upgrade to install and why, then key figures, how every product and every watched address stands, and what changed](docs/img/overview.png)
 
 - **The running versions, not the latest ones.** A finding counts when it affects a version that is run. The version
   comes from an agent on the host or is set by hand in the UI.

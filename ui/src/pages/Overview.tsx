@@ -942,10 +942,10 @@ function Loaded({ data }: { data: Overview }) {
     <div ref={page}>
       <h1 className="title">
         {items.length > 0
-          ? `${count(items.length, "thing needs", "things need")} action`
+          ? `${count(items.length, "action", "actions")} needed`
           : unread
             ? "Nothing found so far"
-            : "Nothing needs action"}
+            : "No action needed"}
       </h1>
       {(items.length > 0 || unread) && (
         <p className="lead lead-line">
