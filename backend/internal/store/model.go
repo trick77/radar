@@ -253,8 +253,9 @@ type HookDelivery struct {
 	GaveUpAt *time.Time
 }
 
-// HookCompose is a finding of a third-party image a compose stack of Repo starts, as owed or pushed to the hook. It
-// outlives the finding, so the finding is not pushed twice.
+// HookCompose is a finding of a third-party image a compose stack of Repo starts, as owed or pushed to the hook. A
+// pushed one lasts while its vuln has an open finding (PruneHookComposes), so it is not pushed twice; a finding that
+// resolves and opens again is pushed again.
 //
 // Table: hook_compose
 type HookCompose struct {
@@ -527,8 +528,8 @@ type Mute struct {
 type Activity struct {
 	ID int64
 	At time.Time
-	// Kind is finding-new, finding-resolved, level-up, kev, exploit, release, alert-sent, alert-failed, muted,
-	// unmuted, source-error, listing-new, listing-feed or listing-resolved.
+	// Kind is finding-new, finding-resolved, level-up, kev, exploit, release, fix-available, alert-sent, alert-failed,
+	// hook-sent, hook-failed, muted, unmuted, source-error, listing-new, listing-feed or listing-resolved.
 	Kind      string
 	ProductID string
 	VulnID    string

@@ -110,7 +110,7 @@ func (o owed) row(now time.Time) store.HookCompose {
 		Tag: o.tag, CheckedAt: now}
 }
 
-// tagQuery is one question to a registry: the lowest tag of the variant (prefix and suffix) in repository carrying
+// tagQuery is one question about a repository's tags: the lowest tag of the variant (prefix and suffix) in repository carrying
 // fixedIn, within the release line a floating tag follows ("" = any).
 type tagQuery struct {
 	repository, prefix, line, suffix, fixedIn string
@@ -263,7 +263,7 @@ func (p *Pass) due(ctx context.Context, items []owed, now time.Time) ([]owed, er
 	for _, h := range rows {
 		stored[keyOf(h)] = h
 	}
-	tags := tagReader{p: p, tags: map[tagQuery]string{}, failed: map[string]bool{}}
+	tags := tagReader{p: p, tags: map[string][]string{}}
 	var out []owed
 	for _, it := range items {
 		h, ok := stored[it.key]
@@ -294,43 +294,35 @@ func (p *Pass) due(ctx context.Context, items []owed, now time.Time) ([]owed, er
 	return out, nil
 }
 
-// tagReader asks the registries for one Run: each query once, a repository that failed not again.
+// tagReader reads the registries for one Run: each repository once, whatever is asked about it.
 type tagReader struct {
-	p      *Pass
-	tags   map[tagQuery]string
-	failed map[string]bool
+	p    *Pass
+	tags map[string][]string // by repository; none for one that is missing or could not be read
 }
 
 // lowest is the tag of the lowest version answering q, "" when there is none or the repository cannot be read.
 func (r tagReader) lowest(ctx context.Context, q tagQuery) string {
-	if tag, ok := r.tags[q]; ok {
-		return tag
+	tags, ok := r.tags[q.repository]
+	if !ok {
+		tags = r.read(ctx, q.repository)
+		r.tags[q.repository] = tags
 	}
-	if r.failed[q.repository] {
-		return ""
-	}
-	valid, tagOf := tagRule(q)
-	compare := func(a, b string) int {
-		c, _ := vercmp.Compare(q.scheme, a, b) // both passed valid
-		return c
-	}
+	return lowestTag(q, tags)
+}
+
+// read is every tag of repository: each counts as a version of its own, so the Lister leaves none out.
+func (r tagReader) read(ctx context.Context, repository string) []string {
 	rctx, cancel := context.WithTimeout(ctx, registryTimeout)
 	defer cancel()
-	versions, found, err := r.p.o.Registry.Versions(rctx, q.repository, valid,
-		func(a, b string) bool { return compare(a, b) < 0 })
+	tags, _, err := r.p.o.Registry.Versions(rctx, repository, func(tag string) (string, bool) { return tag, true },
+		func(a, b string) bool { return a < b })
 	if err != nil {
-		r.failed[q.repository] = true
 		if ctx.Err() == nil {
-			r.p.o.Log.Warn("registry tags not read", "repository", q.repository, logging.Err(err))
+			r.p.o.Log.Warn("registry tags not read", "repository", repository, logging.Err(err))
 		}
-		return ""
+		return nil
 	}
-	tag := ""
-	if found && len(versions) > 0 {
-		tag = tagOf(slices.MinFunc(versions, compare))
-	}
-	r.tags[q] = tag
-	return tag
+	return tags
 }
 
 // queue queues the deliveries of due, which is ordered by repo: apart by repo, findingsPerDelivery each at most.
