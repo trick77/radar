@@ -298,6 +298,18 @@ func TestOwnImages_waitsForUpstream(t *testing.T) {
 	e.wantPushes(1)
 
 	upstream(fresh)
+	// Muted and then more urgent: a push of its own, not a line of the group's.
+	e.vuln("GHSA-2", "x")
+	f := e.ownFinding(fresh, "GHSA-2", store.LevelSoon, "0.23.0", "high")
+	e.mute(f.ID, store.LevelSoon)
+	e.ownFinding(fresh, "GHSA-2", store.LevelNow, "0.23.0", "critical")
+	e.run()
+	e.wantPushes(2)
+	if m := e.snd.sent[1]; !strings.Contains(m.Body, "Fixed in 0․23․0, waits for upstream's next build of cosign") {
+		t.Errorf("escalation = %+v", m)
+	}
+	e.snd.sent = e.snd.sent[:1]
+
 	e.ownFinding(fresh, "GHSA-1", store.LevelNow, "0.23.0", "kev")
 	e.run()
 	e.run()

@@ -280,15 +280,18 @@ func due(status string, retry bool) bool {
 // else in the slow pass the failed ones. The SBOM part reads the image config too (labels: repo, revision); the npm
 // part reads package-lock.json at the revision. A part that fails leaves the components stored by the other part
 // and by an earlier read alone. An image outside own_images and one whose registry wants a login fail their own scan
-// only, any other inspect error the registry source too. changed is true when components or the scan's state changed.
+// only, any other inspect error the registry source too. An SBOM that is stale (ImageScan.SBOMStale) is read again in
+// the slow pass; until that succeeds its contents stay valid. changed is true when components or the scan's state
+// changed.
 func (p *Poller) scanImage(ctx context.Context, ps *pass, r store.ReportedImage, prev *store.ImageScan,
 	retry bool) (sc store.ImageScan, changed bool, err error) {
 	st := p.o.Store
 	sc = store.ImageScan{ProductID: r.ProductID, Digest: r.Digest, Version: r.Version}
-	readSBOM, readNPM := true, true
+	readSBOM, readNPM, refresh := true, true, false
 	if prev != nil && prev.Version == r.Version {
 		sc = *prev
-		readSBOM, readNPM = due(sc.SBOMStatus, retry), due(sc.NPMStatus, retry)
+		refresh = retry && sc.SBOMStatus == scanOK && sc.SBOMStale
+		readSBOM, readNPM = refresh || due(sc.SBOMStatus, retry), due(sc.NPMStatus, retry)
 	}
 	if !readSBOM && !readNPM {
 		return sc, false, nil
@@ -345,8 +348,11 @@ func (p *Poller) scanImage(ctx context.Context, ps *pass, r store.ReportedImage,
 				if err := st.SetBundled(ctx, r.ProductID, r.Version, store.PartSBOM, sbomBundled(c, sc.Repo)); err != nil {
 					return sc, false, err
 				}
-				sc.SBOMStatus, sc.SBOMError, changed = scanOK, "", true
+				sc.SBOMStatus, sc.SBOMError, sc.SBOMStale, changed = scanOK, "", false, true
 			}
+		}
+		if refresh && sc.SBOMStatus != scanOK {
+			sc.SBOMStatus, sc.SBOMAt, sc.SBOMError = prev.SBOMStatus, prev.SBOMAt, prev.SBOMError
 		}
 	}
 	if readNPM {
@@ -454,8 +460,19 @@ func ociArch(arch string) string {
 
 // sbomBundled maps the packages of c's SBOM to bundled components: a Go module (or "stdlib") by its path, a Debian
 // source package as "deb:<name>"; a package at several versions (two binaries built with different module versions)
-// gets a component per version (copies). repo is the image's GitHub repo, "" when unknown (upstreamPrograms).
+// gets a component per version (copies). repo is the image's GitHub repo, "" when unknown. Its owner tells the image's
+// own programs from those of upstream (upstreamPrograms); in an image without a single own one the module paths tell
+// nothing (a fork, a vanity path), so all count as own. A foreign tool compiled in the own Containerfile looks like a
+// copied one: the SBOM does not tell the two apart.
 func sbomBundled(c ImageContent, repo string) []store.Bundled {
+	owner, _, _ := strings.Cut(repo, "/")
+	own := false
+	for _, programs := range c.Programs {
+		own = own || slices.ContainsFunc(programs, func(p sbom.Program) bool { return p.Main != "" && ownModule(p.Main, owner) })
+	}
+	if !own {
+		owner = ""
+	}
 	var all []store.Bundled
 	for _, pk := range c.Packages {
 		var comp string
@@ -468,16 +485,16 @@ func sbomBundled(c ImageContent, repo string) []store.Bundled {
 			continue
 		}
 		all = append(all, store.Bundled{Component: comp, Ecosystem: pk.Ecosystem, Name: pk.Name, Version: pk.Version,
-			Upstream: upstreamPrograms(pk.Name, c.Programs[pk], repo)})
+			Upstream: upstreamPrograms(pk.Name, c.Programs[pk], owner)})
 	}
 	return copies(all)
 }
 
 // upstreamPrograms names the programs the Go package name is compiled into, sorted and joined by ", ", when every one
 // is copied ready-built from upstream: only their maker's next build can raise the package. "" when the repo can raise
-// it itself: one program is its own or not known, or name is a program's main module, whose version the repo picks.
-func upstreamPrograms(name string, programs []sbom.Program, repo string) string {
-	owner, _, _ := strings.Cut(repo, "/")
+// it itself: one program is owner's or not known, or name is a program's main module, whose version the repo picks. Also
+// "" without an owner.
+func upstreamPrograms(name string, programs []sbom.Program, owner string) string {
 	if owner == "" {
 		return ""
 	}
@@ -502,6 +519,8 @@ func ownModule(main, owner string) bool {
 // copies names the components of one package found at several versions in one image, the same rule for every
 // ecosystem: sorted ascending under the bundled scheme, the first keeps its plain name, every further one is
 // "<name>#2", "<name>#3", …. The name does not carry the version, so bumping one copy keeps its findings and mutes.
+// Copies only in upstream's programs come after the image's own: by version alone the two would swap names when upstream
+// overtakes, and a mute on what nobody here can fix would silence the own copy.
 // Repeated (ecosystem, version) pairs collapse; components come in the order their plain names first appear.
 func copies(all []store.Bundled) []store.Bundled {
 	byComp := map[string][]store.Bundled{}
@@ -522,6 +541,11 @@ func copies(all []store.Bundled) []store.Bundled {
 			switch {
 			case a.Ecosystem != b.Ecosystem:
 				return cmp.Compare(a.Ecosystem, b.Ecosystem)
+			case (a.Upstream == "") != (b.Upstream == ""):
+				if a.Upstream == "" {
+					return -1
+				}
+				return 1
 			case bundledLower(a.Ecosystem, a.Version, b.Version):
 				return -1
 			case bundledLower(a.Ecosystem, b.Version, a.Version):
