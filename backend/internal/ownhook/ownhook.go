@@ -83,6 +83,16 @@ func (p *Pass) due(ctx context.Context) ([]item, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A mute holds for the vuln on the component, whatever the running version. The alerter copies it to a version that
+	// just appeared, but its plan may have failed before this pass.
+	type group struct{ product, vuln, component string }
+	mutedAt := map[group]int{}
+	for _, f := range findings {
+		if m, ok := mutes[f.ID]; ok {
+			g := group{f.ProductID, f.VulnID, f.Component}
+			mutedAt[g] = max(mutedAt[g], store.LevelRank(m.Level))
+		}
+	}
 	pkgs := map[string]map[string][]store.ComponentPackage{}
 	var out []item
 	for _, f := range findings {
@@ -90,7 +100,8 @@ func (p *Pass) due(ctx context.Context) ([]item, error) {
 		if !ok || store.LevelRank(f.Level) <= store.LevelRank(pushed[f.ID].Level) {
 			continue
 		}
-		if _, muted := mutes[f.ID]; muted {
+		if _, muted := mutes[f.ID]; muted ||
+			mutedAt[group{f.ProductID, f.VulnID, f.Component}] >= store.LevelRank(f.Level) {
 			continue
 		}
 		if a := patch.Action(f.Level, patch.ForProduct(prod).Patchable(f)); a != store.LevelNow && a != store.LevelSoon {
@@ -150,21 +161,27 @@ func (p *Pass) finding(prod store.Product, f store.Finding, pkgs []store.Compone
 	return hf
 }
 
-// queue queues one delivery of items, all of one repo, with an activity each.
+// queue queues one delivery of items, all of one repo, with one activity: one per finding would push the changes off
+// the overview when a release has many.
 func (p *Pass) queue(ctx context.Context, items []item, now time.Time) error {
 	payload := hook.Payload{Schema: 1}
 	rows := make([]store.HookFinding, 0, len(items))
-	acts := make([]store.Activity, 0, len(items))
 	for _, it := range items {
 		payload.Findings = append(payload.Findings, it.hf)
 		rows = append(rows, store.HookFinding{FindingID: it.f.ID, Level: it.f.Level})
-		acts = append(acts, store.Activity{At: now, Kind: "hook-sent", ProductID: it.f.ProductID, VulnID: it.f.VulnID,
-			Text: fmt.Sprintf("Sent to the hook for %s: %s in %s %s, %s", it.prod.Repo, it.f.VulnID, it.prod.Name,
-				it.f.Running, it.f.Component)})
+	}
+	first := items[0]
+	act := store.Activity{At: now, Kind: "hook-sent", ProductID: first.f.ProductID}
+	if len(items) == 1 {
+		act.VulnID = first.f.VulnID
+		act.Text = fmt.Sprintf("Sent to the hook for %s: %s in %s %s, %s", first.prod.Repo, first.f.VulnID,
+			first.prod.Name, first.f.Running, first.f.Component)
+	} else {
+		act.Text = fmt.Sprintf("Sent to the hook for %s: %d findings", first.prod.Repo, len(items))
 	}
 	b, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
-	return p.o.Store.QueueFindingHook(ctx, rows, b, acts, now)
+	return p.o.Store.QueueFindingHook(ctx, rows, b, []store.Activity{act}, now)
 }

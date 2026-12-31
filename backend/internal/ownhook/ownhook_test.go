@@ -186,6 +186,29 @@ func TestRun_oneDeliveryPerRepo(t *testing.T) {
 	e.run()
 	e.want("trick77/loom CVE-2099-0001 1.0.0 now",
 		"trick77/radar CVE-2099-0001 1.0.0 soon, trick77/radar CVE-2099-0002 1.0.0 soon")
+
+	acts, err := e.st.RecentActivity(t.Context(), 100)
+	e.must(err)
+	acts = slices.DeleteFunc(acts, func(a store.Activity) bool {
+		return a.Kind != "hook-sent" || a.ProductID == "trick77-loom"
+	})
+	if len(acts) != 1 || acts[0].Text != "Sent to the hook for trick77/radar: 2 findings" {
+		t.Errorf("activity = %+v, want one for the delivery", acts)
+	}
+}
+
+// The mute of a version still running holds for one that just appeared, up to the level it was set at.
+func TestRun_muteHoldsForANewVersion(t *testing.T) {
+	e := newEnv(t)
+	f := e.finding("radar", vuln1, "1.0.0", store.LevelSoon, "0.23.0")
+	e.must(e.st.SetMute(t.Context(), store.Mute{FindingID: f.ID, MutedAt: t0, Level: f.Level}))
+	e.finding("radar", vuln1, "1.1.0", store.LevelSoon, "0.23.0")
+	e.run()
+	e.want()
+
+	e.finding("radar", vuln1, "1.1.0", store.LevelNow, "0.23.0")
+	e.run()
+	e.want("trick77/radar CVE-2099-0001 1.1.0 now")
 }
 
 func TestRun_nothingToSend(t *testing.T) {
