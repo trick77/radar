@@ -129,7 +129,7 @@ func (p *Pass) Run(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if ctx.Err() != nil {
+		if cancelled(ctx) {
 			return nil
 		}
 		if err := p.queue(ctx, due, now); err != nil {
@@ -142,6 +142,9 @@ func (p *Pass) Run(ctx context.Context) error {
 	}
 	return p.o.Store.DeleteWaitingHookComposes(ctx, keep)
 }
+
+// cancelled reports whether ctx has ended: Run then stops without an error, the next pass picks up the rest.
+func cancelled(ctx context.Context) bool { return ctx.Err() != nil }
 
 // owed lists the findings the hook is to hear of, one per key (the highest level of several), ordered by key.
 func (p *Pass) owed(ctx context.Context, now time.Time) ([]owed, error) {
@@ -266,7 +269,7 @@ func (p *Pass) due(ctx context.Context, items []owed, now time.Time) ([]owed, er
 			continue
 		}
 		it.tag = tags.lowest(ctx, it.query)
-		if ctx.Err() != nil {
+		if cancelled(ctx) {
 			return nil, nil
 		}
 		if it.tag != "" {
