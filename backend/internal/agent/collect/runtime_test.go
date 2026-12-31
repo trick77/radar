@@ -110,7 +110,7 @@ func TestContainers_docker(t *testing.T) {
 	want := []agentwire.Container{
 		{Runtime: "docker", Socket: sock, Name: "app", Image: "ghcr.io/acme/app:2.1", ImageID: "sha256:bbb",
 			RepoDigests: []string{"ghcr.io/acme/app@sha256:2222"}, VersionLabel: "2.1.0-container",
-			VersionEnv: map[string]string{"GO_VERSION": "1.27.4"}},
+			VersionEnv: map[string]string{"GO_VERSION": "1.27.4"}, ComposeProject: "acme"},
 		{Runtime: "docker", Socket: sock, Name: "db", Image: "sha256:ccc", ImageID: "sha256:ccc"},
 		{Runtime: "docker", Socket: sock, Name: "web", Image: "nginx:1.27", ImageID: "sha256:aaa",
 			RepoDigests: []string{"nginx@sha256:1111"}, VersionLabel: "1.27.3",
@@ -132,11 +132,42 @@ func TestContainers_podman(t *testing.T) {
 	if err != nil || warnings != nil {
 		t.Fatalf("Containers: %v, warnings %q", err, warnings)
 	}
-	want := []agentwire.Container{{Runtime: "podman", Socket: sock, Name: "redis", Image: "docker.io/library/redis:7",
-		ImageID: "sha256:ddd", RepoDigests: []string{"docker.io/library/redis@sha256:3333"}, VersionLabel: "7.4.1",
-		VersionEnv: map[string]string{"REDIS_VERSION": "7.4.1"}}}
+	want := []agentwire.Container{
+		{Runtime: "podman", Socket: sock, Name: "cache", Image: "docker.io/library/redis:7", ImageID: "sha256:ddd",
+			RepoDigests: []string{"docker.io/library/redis@sha256:3333"}, VersionLabel: "7.4.1",
+			VersionEnv: map[string]string{"REDIS_VERSION": "7.4.1"}, ComposeProject: "shop"},
+		{Runtime: "podman", Socket: sock, Name: "redis", Image: "docker.io/library/redis:7", ImageID: "sha256:ddd",
+			RepoDigests: []string{"docker.io/library/redis@sha256:3333"}, VersionLabel: "7.4.1",
+			VersionEnv: map[string]string{"REDIS_VERSION": "7.4.1"}},
+	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Containers =\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+// A container not started by compose goes out without the compose_project key.
+func TestContainers_composeProjectOnWire(t *testing.T) {
+	h, _ := fakeAPI(t, "docker", false)
+	got, _, err := New(serve(t, h)).Containers(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	projects := map[string]any{} // container name → compose_project, only where the key is there
+	for _, c := range got {
+		b, err := json.Marshal(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var keys map[string]any
+		if err := json.Unmarshal(b, &keys); err != nil {
+			t.Fatal(err)
+		}
+		if p, ok := keys["compose_project"]; ok {
+			projects[c.Name] = p
+		}
+	}
+	if len(got) != 3 || !reflect.DeepEqual(projects, map[string]any{"app": "acme"}) {
+		t.Errorf("compose_project of %d containers = %v, want app's alone", len(got), projects)
 	}
 }
 

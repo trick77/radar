@@ -42,6 +42,9 @@ type Container struct {
 	// NGINX_VERSION=1.31.10); never the container's own environment, that holds secrets. Optional, so Schema stays 1:
 	// an old hub ignores it, an old agent omits it.
 	VersionEnv map[string]string `json:"version_env,omitempty"`
+	// ComposeProject is the container's label com.docker.compose.project, "" when it was not started by compose.
+	// Optional, so Schema stays 1: an old hub ignores it, an old agent omits it.
+	ComposeProject string `json:"compose_project,omitempty"`
 }
 
 // Package is one installed package the agent found.
