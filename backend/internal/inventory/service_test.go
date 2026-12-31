@@ -212,6 +212,34 @@ func TestIngest_skipsOddEntries(t *testing.T) {
 	}
 }
 
+func TestIngest_composeProject(t *testing.T) {
+	limit := strings.Repeat("x", maxString)
+	for _, tc := range []struct{ name, project, want string }{
+		{"stored", "media", "media"},
+		{"at the limit", limit, limit},
+		{"over-long", limit + "x", ""},
+		{"newline", "media\nx", ""},
+		{"delete character", "media\x7f", ""},
+		{"not reported", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newSvcEnv(t, testWatchlist)
+			c := ctr("proxy", "litellm:1.98.4")
+			c.ComposeProject = tc.project
+			e.ingest(t, e.host(t, "web1"), report([]agentwire.Container{c}, nil))
+			if ims := e.images(t); len(ims) != 1 || ims[0].ComposeProject != tc.want {
+				t.Errorf("images = %+v, want one with compose project %q", ims, tc.want)
+			}
+			if err := e.svc.Remap(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if ims := e.images(t); len(ims) != 1 || ims[0].ComposeProject != tc.want {
+				t.Errorf("images after a remap = %+v, want one with compose project %q", ims, tc.want)
+			}
+		})
+	}
+}
+
 func TestIngest_failedSockets(t *testing.T) {
 	e := newSvcEnv(t, testWatchlist)
 	h := e.host(t, "web1")
