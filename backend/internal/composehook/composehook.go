@@ -11,12 +11,11 @@ import (
 	"log/slog"
 	"net/url"
 	"slices"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/trick77/ship/kit/logging"
 
+	"github.com/trick77/radar/internal/hook"
 	"github.com/trick77/radar/internal/inventory"
 	"github.com/trick77/radar/internal/patch"
 	"github.com/trick77/radar/internal/store"
@@ -31,11 +30,6 @@ const (
 	recheck = time.Hour
 	// registryTimeout bounds one read of a repository's tags.
 	registryTimeout = 60 * time.Second
-	// maxField is the longest text field the receiver takes, in runes.
-	maxField = 300
-	// findingsPerDelivery keeps a delivery of findings well under the 256 KiB the receiver takes: a finding is a few
-	// hundred bytes, which leaves each more than 2.5 KiB.
-	findingsPerDelivery = 100
 )
 
 // Lister reads a repository's version tags; *registry.Client is one.
@@ -67,28 +61,6 @@ func New(o Options) *Pass {
 		o.Now = time.Now
 	}
 	return &Pass{o: o}
-}
-
-// hookFinding is one finding of the payload, the same JSON as package alert's.
-type hookFinding struct {
-	Repo      string   `json:"repo"`
-	Image     string   `json:"image"`
-	ProductID string   `json:"product_id"`
-	VulnID    string   `json:"vuln_id"`
-	Level     string   `json:"level"`
-	Triggers  []string `json:"triggers"`
-	Ecosystem string   `json:"ecosystem"`
-	Package   string   `json:"package"`
-	Version   string   `json:"version"`
-	FixedIn   string   `json:"fixed_in"`
-	Running   string   `json:"running"`
-	URL       string   `json:"url"`
-}
-
-// hookPayload is the JSON body of a delivery.
-type hookPayload struct {
-	Schema   int           `json:"schema"`
-	Findings []hookFinding `json:"findings"`
 }
 
 // key identifies what is pushed once: a finding's fix for an image of a repo's stack.
@@ -235,21 +207,12 @@ func owes(c store.ComposeContainer, prod store.Product, fx patch.Product, f stor
 		return owed{}, false
 	}
 	image := withoutDigest(c.Image)
-	for _, s := range []string{c.Repo, image, repoOf(image), f.VulnID, f.Running, f.FixedIn} {
-		if !accepted(s) {
-			return owed{}, false
-		}
+	if !hook.Accepted(c.Repo, image, repoOf(image), f.VulnID, f.Running, f.FixedIn) {
+		return owed{}, false
 	}
 	return owed{key: key{c.Repo, image, f.VulnID, f.FixedIn}, f: f, query: tagQuery{repository: ref.Repository(),
 		prefix: prefix, line: lineOf(lead, f.Running), suffix: suffix, fixedIn: f.FixedIn,
 		scheme: patch.Scheme(prod.Kind)}}, true
-}
-
-// accepted reports whether the receiver takes s as a field, by its own rule: no control characters, maxField runes at
-// most. Images and repos come from agents and image labels, so one it refuses must not get into a delivery.
-func accepted(s string) bool {
-	return utf8.RuneCountInString(s) <= maxField &&
-		!strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f })
 }
 
 // due picks the items to push now, with their tag: the ones waiting whose tag is out, and the ones pushed at a lower
@@ -325,30 +288,23 @@ func (r tagReader) read(ctx context.Context, repository string) []string {
 	return tags
 }
 
-// queue queues the deliveries of due, which is ordered by repo: apart by repo, findingsPerDelivery each at most.
+// queue queues the deliveries of due, which is ordered by repo.
 func (p *Pass) queue(ctx context.Context, due []owed, now time.Time) error {
-	for len(due) > 0 {
-		n := slices.IndexFunc(due, func(it owed) bool { return it.repo != due[0].repo })
-		if n < 0 {
-			n = len(due)
+	for _, items := range hook.Batches(due, func(it owed) string { return it.repo }) {
+		if err := p.queueDelivery(ctx, items, now); err != nil {
+			return err
 		}
-		for items := range slices.Chunk(due[:n], findingsPerDelivery) {
-			if err := p.queueDelivery(ctx, items, now); err != nil {
-				return err
-			}
-		}
-		due = due[n:]
 	}
 	return nil
 }
 
 // queueDelivery queues one delivery of items, all of one repo, with an activity each.
 func (p *Pass) queueDelivery(ctx context.Context, items []owed, now time.Time) error {
-	payload := hookPayload{Schema: 1}
+	payload := hook.Payload{Schema: 1}
 	rows := make([]store.HookCompose, 0, len(items))
 	acts := make([]store.Activity, 0, len(items))
 	for _, it := range items {
-		hf := hookFinding{Repo: it.repo, Image: it.image, ProductID: it.f.ProductID, VulnID: it.vulnID,
+		hf := hook.Finding{Repo: it.repo, Image: it.image, ProductID: it.f.ProductID, VulnID: it.vulnID,
 			Level: it.f.Level, Triggers: append([]string{}, it.f.Triggers...), Ecosystem: Ecosystem,
 			Package: repoOf(it.image), Version: it.f.Running, FixedIn: it.fixedIn, Running: it.f.Running}
 		if p.o.PublicURL != "" {

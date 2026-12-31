@@ -28,6 +28,7 @@ import (
 	"github.com/trick77/radar/internal/httpapi"
 	"github.com/trick77/radar/internal/inventory"
 	"github.com/trick77/radar/internal/llm"
+	"github.com/trick77/radar/internal/ownhook"
 	"github.com/trick77/radar/internal/poll"
 	"github.com/trick77/radar/internal/registry"
 	"github.com/trick77/radar/internal/source"
@@ -267,7 +268,8 @@ func serve(log *slog.Logger) error {
 		return err
 	}
 	alerter := alert.New(alert.Options{Store: st, Sender: sender, Log: log.With("area", "alert"),
-		PublicURL: cfg.PublicURL, Secret: secret, Hook: cfg.HookURL != ""})
+		PublicURL: cfg.PublicURL, Secret: secret})
+	ownHooks := ownhook.New(ownhook.Options{Store: st, Hook: cfg.HookURL != "", PublicURL: cfg.PublicURL})
 	hooks := hook.New(hook.Options{Store: st, URL: cfg.HookURL, Token: cfg.HookToken,
 		Log: log.With("area", "hook")})
 	// The poller ends with the run context; stop it before the store closes, also when the server fails to start.
@@ -316,6 +318,9 @@ func serve(log *slog.Logger) error {
 			AfterPass: func(ctx context.Context) {
 				if err := alerter.Run(ctx); err != nil && ctx.Err() == nil {
 					log.Error("alerts", logging.Err(err))
+				}
+				if err := ownHooks.Run(ctx); err != nil && ctx.Err() == nil {
+					log.Error("own-image hook", logging.Err(err))
 				}
 				if err := composeHooks.Run(ctx); err != nil && ctx.Err() == nil {
 					log.Error("compose hook", logging.Err(err))

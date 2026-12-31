@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/trick77/radar/internal/hook"
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
 	"github.com/trick77/radar/internal/store/storetest"
@@ -158,12 +159,12 @@ func (e *env) run() {
 }
 
 // deliveries decodes the pending hook deliveries, oldest first.
-func (e *env) deliveries() []hookPayload {
+func (e *env) deliveries() []hook.Payload {
 	e.t.Helper()
 	hooks, err := e.st.PendingHooks(e.t.Context())
 	e.must(err)
 	slices.SortFunc(hooks, func(a, b store.HookDelivery) int { return int(a.ID - b.ID) })
-	out := make([]hookPayload, len(hooks))
+	out := make([]hook.Payload, len(hooks))
 	for i, h := range hooks {
 		e.must(json.Unmarshal([]byte(h.Payload), &out[i]))
 	}
@@ -355,7 +356,7 @@ func TestRun_wordPrefixedTag(t *testing.T) {
 func TestRun_splitsALargeDelivery(t *testing.T) {
 	e := newEnv(t)
 	e.stack()
-	for i := range findingsPerDelivery + 1 {
+	for i := range hook.FindingsPerDelivery + 1 {
 		e.finding(fmt.Sprintf("CVE-2099-%04d", i+1), store.LevelSoon, "9.19.0")
 	}
 	e.run()
@@ -369,7 +370,7 @@ func TestRun_splitsALargeDelivery(t *testing.T) {
 			seen[f.VulnID] = true
 		}
 	}
-	if !slices.Equal(sizes, []int{findingsPerDelivery, 1}) || len(seen) != findingsPerDelivery+1 {
+	if !slices.Equal(sizes, []int{hook.FindingsPerDelivery, 1}) || len(seen) != hook.FindingsPerDelivery+1 {
 		t.Errorf("sizes = %v with %d vulns", sizes, len(seen))
 	}
 }
@@ -425,7 +426,7 @@ func TestRun_nothingToSend(t *testing.T) {
 		"digest only":             func(e *env) { e.report(third("gotenberg/gotenberg"+digest, "loom"), ownC("loom", "loom")) },
 		"tag of another version":  func(e *env) { e.report(third("gotenberg/gotenberg:8-chromium", "loom"), ownC("loom", "loom")) },
 		"ref the receiver refuses": func(e *env) {
-			e.report(third("gotenberg/"+strings.Repeat("x", maxField)+":9-chromium", "loom"), ownC("loom", "loom"))
+			e.report(third("gotenberg/"+strings.Repeat("x", hook.MaxField)+":9-chromium", "loom"), ownC("loom", "loom"))
 		},
 		"host gone silent": func(e *env) { e.now = t0.Add(8 * 24 * time.Hour) },
 		"no hook":          func(e *env) { e.opts.Hook = false },

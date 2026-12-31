@@ -5,12 +5,10 @@ package alert
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -82,9 +80,6 @@ type Options struct {
 	Secret []byte
 	// Now is time.Now when nil.
 	Now func() time.Time
-	// Hook is true when a hook endpoint is configured: alerts for own images with a patchable now or soon finding
-	// queue a hook delivery with them.
-	Hook bool
 }
 
 // Alerter plans and sends the alerts.
@@ -263,13 +258,8 @@ func (a *Alerter) Plan(ctx context.Context) error {
 // Once done, the parts read incompletely are kept as the summary's notes.
 func (p *planner) scanned(ctx context.Context, productID string) (done bool, err error) {
 	scans, err := p.st.ImageScans(ctx, productID)
-	if err != nil || len(scans) == 0 {
+	if err != nil || !store.ScansDone(scans) {
 		return false, err
-	}
-	for _, sc := range scans {
-		if sc.SBOMStatus == "" || sc.NPMStatus == "" {
-			return false, nil
-		}
 	}
 	p.scanNotes[productID] = scanNotes(scans)
 	return true, nil
@@ -322,82 +312,9 @@ func (p *planner) released(ctx context.Context, prod store.Product, f store.Find
 	return version, version != "" && fx.Release(f) == "", nil
 }
 
-// hookFinding is one finding of a hook payload: identifiers and versions only, never advisory or LLM text.
-type hookFinding struct {
-	Repo      string   `json:"repo"`
-	Image     string   `json:"image"`
-	ProductID string   `json:"product_id"`
-	VulnID    string   `json:"vuln_id"`
-	Level     string   `json:"level"`
-	Triggers  []string `json:"triggers"`
-	Ecosystem string   `json:"ecosystem"`
-	Package   string   `json:"package"`
-	Version   string   `json:"version"`
-	FixedIn   string   `json:"fixed_in"`
-	Running   string   `json:"running"`
-	URL       string   `json:"url"`
-}
-
-// hookPayload is the JSON body of a hook delivery.
-type hookPayload struct {
-	Schema   int           `json:"schema"`
-	Findings []hookFinding `json:"findings"`
-}
-
-// hookItem is a finding with its product, as a hook payload is made of.
-type hookItem struct {
-	prod store.Product
-	f    store.Finding
-}
-
-// hookPayload is the hook delivery of an alert about items: their own-image findings that are now or soon and
-// patchable. nil (no delivery) without a hook endpoint or when no item qualifies.
-func (p *planner) hookPayload(ctx context.Context, items []hookItem) ([]byte, error) {
-	if !p.a.o.Hook {
-		return nil, nil
-	}
-	var out []hookFinding
-	for _, it := range items {
-		if it.prod.Origin != store.OriginImage {
-			continue
-		}
-		action, err := p.action(ctx, it.prod, it.f)
-		if err != nil {
-			return nil, err
-		}
-		if action != store.LevelNow && action != store.LevelSoon {
-			continue
-		}
-		hf := hookFinding{Repo: it.prod.Repo, Image: it.prod.Image, ProductID: it.prod.ID, VulnID: it.f.VulnID,
-			Level: it.f.Level, Triggers: append([]string{}, it.f.Triggers...), Version: it.f.Version,
-			FixedIn: it.f.FixedIn, Running: it.f.Running}
-		if base := p.a.o.PublicURL; base != "" {
-			hf.URL = base + "/v/" + url.PathEscape(it.f.VulnID)
-		}
-		c, ok, err := p.component(ctx, it.prod, it.f.Component)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			pkgs, err := p.st.Packages(ctx, c.ID)
-			if err != nil {
-				return nil, err
-			}
-			if len(pkgs) > 0 {
-				hf.Ecosystem, hf.Package = pkgs[0].Ecosystem, pkgs[0].Name
-			}
-		}
-		out = append(out, hf)
-	}
-	if len(out) == 0 {
-		return nil, nil
-	}
-	return json.Marshal(hookPayload{Schema: 1, Findings: out})
-}
-
 // pushGroups queues the collected own-image pushes: one per vuln over every finding of it due in this plan, the
 // first finding's first fresh trigger its dedup, every other fresh trigger (and each no-fix marker) a covered row in
-// the same transaction, with a hook delivery when one of them is patchable now or soon.
+// the same transaction.
 func (p *planner) pushGroups(ctx context.Context) error {
 	for _, vulnID := range slices.Sorted(maps.Keys(p.groups)) {
 		g := p.groups[vulnID]
@@ -411,7 +328,6 @@ func (p *planner) pushGroups(ctx context.Context) error {
 		title, body := groupMessage(g, p.a.o.PublicURL)
 		cover := fmt.Sprintf(coveredByGroup, notify.Plain(vulnID, maxID))
 		var rows []store.Alert
-		items := make([]hookItem, 0, len(g))
 		for i, e := range g {
 			ts := e.keys()
 			if i == 0 {
@@ -423,15 +339,10 @@ func (p *planner) pushGroups(ctx context.Context) error {
 			if e.in.noFix {
 				rows = append(rows, p.coveredRow(e.in.finding, triggerNoFix, pushedNoFix))
 			}
-			items = append(items, hookItem{e.in.product, e.in.finding})
 		}
-		payload, err := p.hookPayload(ctx, items)
-		if err != nil {
-			return err
-		}
-		if _, err := p.queueHook(ctx, &store.Alert{FindingID: first.ID, ProductID: first.ProductID,
+		if _, err := p.queueSummary(ctx, &store.Alert{FindingID: first.ID, ProductID: first.ProductID,
 			Dedup: findingDedup(first.ID, g[0].keys()[0]), Level: first.Level, Title: title, Body: body,
-			CreatedAt: p.now, Covered: p.a.o.Sender == nil}, rows, payload); err != nil {
+			CreatedAt: p.now, Covered: p.a.o.Sender == nil}, rows); err != nil {
 			return err
 		}
 	}
@@ -439,8 +350,8 @@ func (p *planner) pushGroups(ctx context.Context) error {
 }
 
 // pushFixGroups queues the collected own-image fix-available pushes: one per vuln over every finding of it whose fix
-// appeared in this plan, dedup by the first one's key, a covered row of its key for each other, with a hook
-// delivery of those patchable now or soon, then the activity fix-available per finding.
+// appeared in this plan, dedup by the first one's key, a covered row of its key for each other, then the activity
+// fix-available per finding.
 func (p *planner) pushFixGroups(ctx context.Context) error {
 	for _, vulnID := range slices.Sorted(maps.Keys(p.fixGroups)) {
 		g := p.fixGroups[vulnID]
@@ -452,20 +363,12 @@ func (p *planner) pushFixGroups(ctx context.Context) error {
 		title, body := groupMessage(g, p.a.o.PublicURL)
 		cover := fmt.Sprintf(coveredByGroup, notify.Plain(vulnID, maxID))
 		rows := make([]store.Alert, 0, len(g)-1)
-		items := make([]hookItem, 0, len(g))
-		for i, e := range g {
-			if i > 0 {
-				rows = append(rows, p.coveredRow(e.in.finding, e.key, cover))
-			}
-			items = append(items, hookItem{e.in.product, e.in.finding})
+		for _, e := range g[1:] {
+			rows = append(rows, p.coveredRow(e.in.finding, e.key, cover))
 		}
-		payload, err := p.hookPayload(ctx, items)
-		if err != nil {
-			return err
-		}
-		queued, err := p.queueHook(ctx, &store.Alert{FindingID: first.ID, ProductID: first.ProductID,
+		queued, err := p.queueSummary(ctx, &store.Alert{FindingID: first.ID, ProductID: first.ProductID,
 			Dedup: findingDedup(first.ID, g[0].key), Level: first.Level, Title: title, Body: body,
-			CreatedAt: p.now, Covered: p.a.o.Sender == nil}, rows, payload)
+			CreatedAt: p.now, Covered: p.a.o.Sender == nil}, rows)
 		if err != nil {
 			return err
 		}
@@ -516,13 +419,6 @@ func (p *planner) queueSummary(ctx context.Context, al *store.Alert, covered []s
 	return p.st.QueueSummary(ctx, al, covered)
 }
 
-// queueHook is store.QueueSummaryHook: queueSummary with a hook delivery of payload when it is not empty.
-func (p *planner) queueHook(ctx context.Context, al *store.Alert, covered []store.Alert, payload []byte) (bool,
-	error) {
-	clear(p.alerts)
-	return p.st.QueueSummaryHook(ctx, al, covered, payload, p.now)
-}
-
 // fix reads a product's patchability facts through the plan's cache.
 func (p *planner) fix(ctx context.Context, prod store.Product) (patch.Product, error) {
 	if fx, ok := p.fixes[prod.ID]; ok {
@@ -567,12 +463,8 @@ func (p *planner) push(ctx context.Context, al *store.Alert, in findingInput) er
 	if in.noFix {
 		marker = []store.Alert{p.coveredRow(in.finding, triggerNoFix, pushedNoFix)}
 	}
-	payload, err := p.hookPayload(ctx, []hookItem{{in.product, in.finding}})
-	if err != nil {
-		return err
-	}
 	al.Covered = p.a.o.Sender == nil
-	queued, err := p.queueHook(ctx, al, marker, payload)
+	queued, err := p.queueSummary(ctx, al, marker)
 	if err == nil && queued {
 		p.pushed[in.finding.ID] = true
 	}
@@ -853,17 +745,9 @@ func (p *planner) baseline(ctx context.Context, prod store.Product, open []store
 		return err
 	}
 	title, body := baselineMessage(prod, counts, listed, p.scanNotes[prod.ID])
-	items := make([]hookItem, 0, len(open))
-	for _, f := range open {
-		items = append(items, hookItem{prod, f})
-	}
-	payload, err := p.hookPayload(ctx, items)
-	if err != nil {
-		return err
-	}
-	_, err = p.queueHook(ctx, &store.Alert{ProductID: prod.ID,
+	_, err = p.queueSummary(ctx, &store.Alert{ProductID: prod.ID,
 		Dedup: fmt.Sprintf("baseline:%s:%d", prod.ID, prod.BaselineAt.Unix()), Title: title, Body: body,
-		CreatedAt: p.now, Covered: p.a.o.Sender == nil}, cover, payload)
+		CreatedAt: p.now, Covered: p.a.o.Sender == nil}, cover)
 	return err
 }
 

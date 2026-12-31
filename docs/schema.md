@@ -2,7 +2,7 @@
 
 # Database schema
 
-37 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+38 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## activity
 
@@ -233,12 +233,11 @@ Go types:
 
 Go types:
 
-- `store.HookDelivery` (internal/store): HookDelivery is a POST to the configured hook URL: findings, queued together with the alert they go with, or texts.
+- `store.HookDelivery` (internal/store): HookDelivery is a POST to the configured hook URL: findings or texts.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
 | `id` | INTEGER | no |  | 1 |
-| `alert_id` | INTEGER | yes |  |  |
 | `payload` | TEXT | no |  |  |
 | `created_at` | INTEGER | no |  |  |
 | `sent_at` | INTEGER | yes |  |  |
@@ -247,9 +246,21 @@ Go types:
 | `last_attempt` | INTEGER | yes |  |  |
 | `gave_up_at` | INTEGER | yes |  |  |
 
+## hook_finding
+
+Go types:
+
+- `store.HookFinding` (internal/store): HookFinding is an own-image finding pushed to the hook. It lasts while the finding is open (PruneHookFindings), so it is pushed once per running version, and again only at a higher level.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `finding_id` | INTEGER | no |  | 1 |
+| `level` | TEXT | no |  |  |
+| `queued_at` | INTEGER | no |  |  |
+
 Foreign keys:
 
-- `alert_id` → `alert` (`id`), on delete SET NULL
+- `finding_id` → `finding` (`id`), on delete CASCADE
 
 ## hook_text
 
@@ -916,7 +927,6 @@ erDiagram
     }
     hook_delivery {
         INTEGER id PK
-        INTEGER alert_id FK
         TEXT payload
         INTEGER created_at
         INTEGER sent_at
@@ -924,6 +934,11 @@ erDiagram
         TEXT last_error
         INTEGER last_attempt
         INTEGER gave_up_at
+    }
+    hook_finding {
+        INTEGER finding_id PK, FK
+        TEXT level
+        INTEGER queued_at
     }
     hook_text {
         TEXT vuln_id PK
@@ -1184,7 +1199,7 @@ erDiagram
     finding }o--o| finding : "successor_id"
     finding }o--|| product : "product_id"
     finding }o--|| vuln : "vuln_id"
-    hook_delivery }o--o| alert : "alert_id"
+    hook_finding |o--|| finding : "finding_id"
     hook_text }o--|| hook_delivery : "delivery_id"
     host_image }o--o| product : "product_id"
     host_image }o--|| host : "host_id"

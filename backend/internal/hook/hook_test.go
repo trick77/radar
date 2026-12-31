@@ -85,11 +85,12 @@ func openStore(t *testing.T) *store.Store {
 	return st
 }
 
-func queue(t *testing.T, st *store.Store, dedup, payload string, at time.Time) {
+// queue queues a delivery of payload; image tells the compose rows it is queued with apart.
+func queue(t *testing.T, st *store.Store, image, payload string, at time.Time) {
 	t.Helper()
-	a := &store.Alert{ProductID: "p", Dedup: dedup, Level: store.LevelNow, Title: "t", Body: "b", CreatedAt: at}
-	if ok, err := st.QueueAlertHook(t.Context(), a, []byte(payload), at); err != nil || !ok {
-		t.Fatalf("queue %s = %v, %v", dedup, ok, err)
+	rows := []store.HookCompose{{Repo: "trick77/p", Image: image, VulnID: "CVE-2026-1", FixedIn: "1"}}
+	if err := st.QueueComposeHook(t.Context(), rows, []byte(payload), nil, at); err != nil {
+		t.Fatalf("queue %s: %v", image, err)
 	}
 }
 
