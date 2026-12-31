@@ -37,7 +37,7 @@ func (fx *fixture) seedHosts(t *testing.T) {
 		Images: []store.HostImage{
 			{Socket: "/run/docker.sock", Container: "litellm", Runtime: "docker", Image: "ghcr.io/berriai/litellm:1.98.4",
 				Digest: "sha256:aaa", ImageID: "sha256:111", VersionLabel: "1.98.4", ProductID: "litellm",
-				Version: "1.98.4", VersionSource: "tag"},
+				Version: "1.98.4", VersionSource: "tag", ComposeProject: "ai"},
 			{Socket: "/run/docker.sock", Container: "api", Runtime: "docker", Image: "acme/api:latest",
 				ProductID: "boot"},
 			{Socket: "/run/docker.sock", Container: "redis", Runtime: "docker", Image: "redis:7"},
@@ -85,12 +85,16 @@ func TestHost_detail(t *testing.T) {
 	if d.Host.Name != "web1" || d.Host.State != "ok" || d.Host.Images != 3 {
 		t.Errorf("host = %+v", d.Host)
 	}
-	var status []string
+	var status, projects []string
 	for _, im := range d.Images {
 		status = append(status, im.Container+":"+im.Status)
+		projects = append(projects, im.Container+":"+im.ComposeProject)
 	}
 	if want := []string{"api:version-unknown", "litellm:assigned", "redis:unassigned"}; !reflect.DeepEqual(status, want) {
 		t.Errorf("images = %v, want %v", status, want)
+	}
+	if want := []string{"api:", "litellm:ai", "redis:"}; !reflect.DeepEqual(projects, want) {
+		t.Errorf("compose projects = %v, want %v", projects, want)
 	}
 	if len(d.Packages) != 2 || d.Packages[0].Product == nil || d.Packages[1].Product != nil {
 		t.Errorf("packages = %+v", d.Packages)

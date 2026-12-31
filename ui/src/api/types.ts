@@ -485,6 +485,8 @@ export type HostImageRow = {
   product: ProductRef | null;
   status: "assigned" | "version-unknown" | "unassigned";
   lastSeen: string;
+  // composeProject is the container's compose project, "" when none.
+  composeProject: string;
   // also are the further products the container feeds through a version
   // variable (the wordpress image's PHP); absent when none.
   also?: AlsoRow[];
