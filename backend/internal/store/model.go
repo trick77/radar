@@ -233,13 +233,11 @@ type HookText struct {
 	Text string
 }
 
-// HookDelivery is a POST to the configured hook URL: findings, queued together with the alert they go with, or texts.
+// HookDelivery is a POST to the configured hook URL: findings or texts.
 //
 // Table: hook_delivery
 type HookDelivery struct {
 	ID int64
-	// AlertID is nil for texts and compose images and once the alert is gone; the delivery keeps its own payload.
-	AlertID *int64
 	// Payload is the JSON body.
 	Payload   string
 	CreatedAt time.Time
@@ -251,6 +249,18 @@ type HookDelivery struct {
 	LastAttempt *time.Time
 	// GaveUpAt is when the delivery was dropped for good; nil while it may still go.
 	GaveUpAt *time.Time
+}
+
+// HookFinding is an own-image finding pushed to the hook. It lasts while the finding is open (PruneHookFindings), so
+// it is pushed once per running version, and again only at a higher level.
+//
+// Table: hook_finding
+type HookFinding struct {
+	FindingID int64
+	// Level is the level it was last pushed at.
+	Level string
+	// QueuedAt is when it was last queued for the hook.
+	QueuedAt time.Time
 }
 
 // HookCompose is a finding of a third-party image a compose stack of Repo starts, as owed or pushed to the hook. A

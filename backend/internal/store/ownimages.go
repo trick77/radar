@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -301,61 +302,17 @@ func (s *Store) ReportedOwnImages(ctx context.Context) ([]ReportedImage, error) 
 	return out, rows.Err()
 }
 
-// QueueAlertHook is QueueAlert with a hook delivery of payload queued in the same transaction, only when the alert
-// was queued (its Dedup was new). An empty payload queues no delivery.
-func (s *Store) QueueAlertHook(ctx context.Context, a *Alert, payload []byte, now time.Time) (queued bool, err error) {
-	if len(payload) == 0 {
-		return s.QueueAlert(ctx, a)
-	}
-	a.Covered, a.SentAt = false, nil
-	err = s.inTx(ctx, func(tx *sql.Tx) error {
-		if queued, err = insertAlert(ctx, tx, a); err != nil || !queued {
-			return err
-		}
-		_, err := insertHook(ctx, tx, &a.ID, payload, now)
-		return err
+// ScansDone reports whether an own image's contents are known: it has a scan and no part of one is still pending.
+func ScansDone(scans []ImageScan) bool {
+	return len(scans) > 0 && !slices.ContainsFunc(scans, func(sc ImageScan) bool {
+		return sc.SBOMStatus == "" || sc.NPMStatus == ""
 	})
-	if err != nil {
-		return false, err
-	}
-	return queued, nil
 }
 
-// QueueSummaryHook is QueueSummary with a hook delivery of payload queued in the same transaction, only when the
-// summary was stored (its Dedup was new; a covered summary counts). An empty payload queues no delivery.
-func (s *Store) QueueSummaryHook(ctx context.Context, summary *Alert, covered []Alert, payload []byte,
-	now time.Time) (queued bool, err error) {
-	if len(payload) == 0 {
-		return s.QueueSummary(ctx, summary, covered)
-	}
-	if summary.Covered {
-		asCovered(summary)
-	} else {
-		summary.SentAt = nil
-	}
-	err = s.inTx(ctx, func(tx *sql.Tx) error {
-		if queued, err = insertAlert(ctx, tx, summary); err != nil || !queued {
-			return err
-		}
-		for i := range covered {
-			asCovered(&covered[i])
-			if _, err := insertAlert(ctx, tx, &covered[i]); err != nil {
-				return err
-			}
-		}
-		_, err := insertHook(ctx, tx, &summary.ID, payload, now)
-		return err
-	})
-	if err != nil {
-		return false, err
-	}
-	return queued, nil
-}
-
-// insertHook queues a delivery and returns its id; alertID nil = it goes with no alert.
-func insertHook(ctx context.Context, tx *sql.Tx, alertID *int64, payload []byte, now time.Time) (id int64, err error) {
-	err = tx.QueryRowContext(ctx, `INSERT INTO hook_delivery (alert_id, payload, created_at) VALUES (?, ?, ?)
-		RETURNING id`, alertID, string(payload), now.Unix()).Scan(&id)
+// insertHook queues a delivery and returns its id.
+func insertHook(ctx context.Context, tx *sql.Tx, payload []byte, now time.Time) (id int64, err error) {
+	err = tx.QueryRowContext(ctx, `INSERT INTO hook_delivery (payload, created_at) VALUES (?, ?) RETURNING id`,
+		string(payload), now.Unix()).Scan(&id)
 	return id, err
 }
 
@@ -395,7 +352,7 @@ func (s *Store) UnsentHookTexts(ctx context.Context, limit int) ([]HookText, err
 // QueueHookTexts queues a delivery of payload and marks the texts it carries as queued, in one transaction.
 func (s *Store) QueueHookTexts(ctx context.Context, texts []HookText, payload []byte, now time.Time) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
-		id, err := insertHook(ctx, tx, nil, payload, now)
+		id, err := insertHook(ctx, tx, payload, now)
 		if err != nil {
 			return err
 		}
@@ -412,7 +369,7 @@ func (s *Store) QueueHookTexts(ctx context.Context, texts []HookText, payload []
 
 // PendingHooks lists the hook deliveries neither sent nor given up, oldest first.
 func (s *Store) PendingHooks(ctx context.Context) ([]HookDelivery, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, alert_id, payload, created_at, sent_at, attempts, last_error,
+	rows, err := s.db.QueryContext(ctx, `SELECT id, payload, created_at, sent_at, attempts, last_error,
 		last_attempt, gave_up_at FROM hook_delivery WHERE sent_at IS NULL AND gave_up_at IS NULL
 		ORDER BY created_at, id`)
 	if err != nil {
@@ -423,16 +380,12 @@ func (s *Store) PendingHooks(ctx context.Context) ([]HookDelivery, error) {
 	for rows.Next() {
 		var (
 			h                HookDelivery
-			alertID          sql.NullInt64
 			created          int64
 			sent, last, gave sql.NullInt64
 		)
-		if err := rows.Scan(&h.ID, &alertID, &h.Payload, &created, &sent, &h.Attempts, &h.LastError, &last,
+		if err := rows.Scan(&h.ID, &h.Payload, &created, &sent, &h.Attempts, &h.LastError, &last,
 			&gave); err != nil {
 			return nil, err
-		}
-		if alertID.Valid {
-			h.AlertID = &alertID.Int64
 		}
 		h.CreatedAt, h.SentAt, h.LastAttempt, h.GaveUpAt = unixTime(created), ptrFromNull(sent), ptrFromNull(last),
 			ptrFromNull(gave)

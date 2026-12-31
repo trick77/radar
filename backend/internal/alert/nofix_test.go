@@ -221,7 +221,6 @@ func TestPlan_libraryNoFixThenFixAppearsOnce(t *testing.T) {
 	} {
 		t.Run(tc.lvl, func(t *testing.T) {
 			e := newEnv(t)
-			e.a.o.Hook = true
 			e.library()
 			e.vuln("CVE-2026-1", "Heap overflow")
 			f := e.libFinding("1.82.0", "CVE-2026-1", tc.lvl, "", tc.trigger)
@@ -273,7 +272,6 @@ func TestPlan_libraryNoFixThenFixAppearsOnce(t *testing.T) {
 			e.libFinding("1.82.0", "CVE-2026-1", tc.lvl, "1.3.2", tc.trigger)
 			e.run()
 			e.wantPushes(2)
-			e.wantHooks(0) // not an own image
 		})
 	}
 }

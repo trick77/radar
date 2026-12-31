@@ -77,7 +77,7 @@ func (s *Store) QueueComposeHook(ctx context.Context, rows []HookCompose, payloa
 		return errors.New("store: compose hook without payload or rows")
 	}
 	return s.inTx(ctx, func(tx *sql.Tx) error {
-		if _, err := insertHook(ctx, tx, nil, payload, now); err != nil {
+		if _, err := insertHook(ctx, tx, payload, now); err != nil {
 			return err
 		}
 		for _, h := range rows {
@@ -89,13 +89,7 @@ func (s *Store) QueueComposeHook(ctx context.Context, rows []HookCompose, payloa
 				return err
 			}
 		}
-		for _, a := range acts {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO activity (at, kind, product_id, vuln_id, text)
-				VALUES (?, ?, ?, ?, ?)`, a.At.Unix(), a.Kind, a.ProductID, a.VulnID, a.Text); err != nil {
-				return err
-			}
-		}
-		return nil
+		return insertActivities(ctx, tx, acts)
 	})
 }
 

@@ -226,6 +226,34 @@ func TestUpsertAdvisory_bridgeMerges(t *testing.T) {
 	}
 }
 
+// Of two findings that collide in a merge the one that stays counts as pushed when either was, or the hook hears of it
+// twice.
+func TestUpsertAdvisory_mergeKeepsHookFinding(t *testing.T) {
+	const older, newer = "PYSEC-1", "WPV-2"
+	for _, pushed := range []string{older, newer} {
+		t.Run(pushed, func(t *testing.T) {
+			s := open(t)
+			addProduct(t, s, "p")
+			upsert(t, s, source.Advisory{Source: "osv", ID: older}, t0)
+			upsert(t, s, source.Advisory{Source: "wpvuln", ID: newer}, t0.Add(time.Hour))
+			fs := map[string]Finding{older: saveAt(t, s, older, "1", t0), newer: saveAt(t, s, newer, "1", t0.Add(time.Hour))}
+			if err := s.QueueFindingHook(t.Context(), []HookFinding{{FindingID: fs[pushed].ID, Level: LevelSoon}},
+				[]byte(`{}`), nil, t0); err != nil {
+				t.Fatal(err)
+			}
+			upsert(t, s, source.Advisory{Source: "ghsa", ID: "GHSA-X", Aliases: []string{older, newer}}, t0)
+			got, err := s.HookFindings(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := fs[older].ID
+			if want := map[int64]HookFinding{id: {FindingID: id, Level: LevelSoon, QueuedAt: t0}}; !reflect.DeepEqual(got, want) {
+				t.Errorf("pushed = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
 // A compose-image row follows its vuln to the new id; of two that collide the queued one stays.
 func TestUpsertAdvisory_movesHookComposes(t *testing.T) {
 	const pysec, wpv, ghsa = "PYSEC-1", "WPV-2", "GHSA-X"

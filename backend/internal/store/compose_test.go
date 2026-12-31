@@ -182,7 +182,7 @@ func TestQueueComposeHook(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(hooks) != 1 || hooks[0].AlertID != nil || hooks[0].Payload != `{"n":1}` || !hooks[0].CreatedAt.Equal(t1) {
+	if len(hooks) != 1 || hooks[0].Payload != `{"n":1}` || !hooks[0].CreatedAt.Equal(t1) {
 		t.Errorf("hooks = %+v", hooks)
 	}
 	got, err := s.RecentActivity(ctx, 10)

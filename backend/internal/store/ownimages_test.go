@@ -425,78 +425,13 @@ func TestReportedOwnImages(t *testing.T) {
 	}
 }
 
-// hookRows is every hook delivery as "alert id|payload|sent".
-func hookRows(t *testing.T, s *Store) []string {
-	t.Helper()
-	return dump(t, s.DB(), `SELECT coalesce(alert_id, 0), payload, sent_at IS NOT NULL FROM hook_delivery ORDER BY id`)
-}
-
-func TestQueueAlertHook(t *testing.T) {
-	s := open(t)
-	ctx := t.Context()
-	a := Alert{ProductID: "p", Dedup: "f1:kev", Level: LevelNow, Title: "t", Body: "b", CreatedAt: t0}
-	queued, err := s.QueueAlertHook(ctx, &a, []byte(`{"vuln":"CVE-1"}`), t0)
-	if err != nil || !queued || a.ID == 0 {
-		t.Fatalf("queue = %v, %v, id %d", queued, err, a.ID)
-	}
-	dup := Alert{Dedup: "f1:kev", Level: LevelNow, Title: "t", Body: "b", CreatedAt: t0}
-	if queued, err := s.QueueAlertHook(ctx, &dup, []byte(`{"again":true}`), t0); err != nil || queued {
-		t.Errorf("duplicate = %v, %v", queued, err)
-	}
-	plain := Alert{Dedup: "f2:kev", Level: LevelNow, Title: "t", Body: "b", CreatedAt: t0}
-	if queued, err := s.QueueAlertHook(ctx, &plain, nil, t0); err != nil || !queued {
-		t.Errorf("without payload = %v, %v", queued, err)
-	}
-	if got, want := hookRows(t, s), []string{fmt.Sprintf(`%d|{"vuln":"CVE-1"}|0`, a.ID)}; !reflect.DeepEqual(got, want) {
-		t.Errorf("hooks = %v, want %v", got, want)
-	}
-	if pending, _ := s.PendingAlerts(ctx); len(pending) != 2 {
-		t.Errorf("pending alerts = %v, want both", pending)
-	}
-
-	// Deleting the alert keeps the delivery.
-	if _, err := s.DB().ExecContext(ctx, `DELETE FROM alert WHERE id = ?`, a.ID); err != nil {
-		t.Fatal(err)
-	}
-	hooks, err := s.PendingHooks(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []HookDelivery{{ID: hooks[0].ID, Payload: `{"vuln":"CVE-1"}`, CreatedAt: t0}}; !reflect.DeepEqual(hooks, want) {
-		t.Errorf("after the alert went = %+v\nwant %+v", hooks, want)
-	}
-}
-
-func TestQueueSummaryHook(t *testing.T) {
-	s := open(t)
-	ctx := t.Context()
-	sum := Alert{ProductID: "p", Dedup: "component:p:c:1", Level: LevelSoon, Title: "t", Body: "b", CreatedAt: t0}
-	covered := []Alert{{FindingID: 0, ProductID: "p", Dedup: "c1", Level: LevelSoon, Title: "t", Body: "b", CreatedAt: t0}}
-	queued, err := s.QueueSummaryHook(ctx, &sum, covered, []byte(`{"n":1}`), t0)
-	if err != nil || !queued {
-		t.Fatalf("summary = %v, %v", queued, err)
-	}
-	again := Alert{ProductID: "p", Dedup: "component:p:c:1", Level: LevelSoon, Title: "t", Body: "b", CreatedAt: t0}
-	if queued, err := s.QueueSummaryHook(ctx, &again, []Alert{{Dedup: "c2", Level: LevelSoon, Title: "t", Body: "b",
-		CreatedAt: t0}}, []byte(`{"n":2}`), t0); err != nil || queued {
-		t.Errorf("duplicate summary = %v, %v", queued, err)
-	}
-	if got, want := hookRows(t, s), []string{fmt.Sprintf(`%d|{"n":1}|0`, sum.ID)}; !reflect.DeepEqual(got, want) {
-		t.Errorf("hooks = %v, want %v", got, want)
-	}
-	if got := dump(t, s.DB(), `SELECT dedup, covered FROM alert ORDER BY dedup`); !reflect.DeepEqual(got,
-		[]string{"c1|1", "component:p:c:1|0"}) {
-		t.Errorf("alerts = %v", got)
-	}
-}
-
 func TestHookDeliveries(t *testing.T) {
 	s := open(t)
 	ctx := t.Context()
 	var hookIDs []int64
 	for i, at := range []time.Time{t0.Add(time.Minute), t0, t0.Add(2 * time.Minute)} {
-		a := Alert{Dedup: fmt.Sprint("d", i), Level: LevelNow, Title: "t", Body: "b", CreatedAt: at}
-		if _, err := s.QueueAlertHook(ctx, &a, []byte(fmt.Sprint(i)), at); err != nil {
+		if err := s.QueueComposeHook(ctx, []HookCompose{composeRow(fmt.Sprint("CVE-2099-", i))},
+			[]byte(fmt.Sprint(i)), nil, at); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -534,7 +469,7 @@ func TestHookDeliveries(t *testing.T) {
 	hooks, _ = s.PendingHooks(ctx)
 	last := t0.Add(time.Hour)
 	if len(hooks) != 1 || hooks[0].ID != hookIDs[0] || hooks[0].Attempts != 1 || hooks[0].LastError != "timeout" ||
-		!reflect.DeepEqual(hooks[0].LastAttempt, &last) || hooks[0].AlertID == nil {
+		!reflect.DeepEqual(hooks[0].LastAttempt, &last) {
 		t.Errorf("pending = %+v", hooks)
 	}
 	if n, lastErr, _ := s.FailingHooks(ctx); n != 1 || lastErr != "timeout" {

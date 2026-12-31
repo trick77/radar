@@ -371,10 +371,16 @@ func mergeFindings(ctx context.Context, tx *sql.Tx, into, from string) error {
 		case err != nil:
 			return err
 		case m.firstSeen < otherSeen:
+			if err := moveHookFinding(ctx, tx, m.id, otherID); err != nil {
+				return err
+			}
 			if _, err := tx.ExecContext(ctx, `DELETE FROM finding WHERE id = ?`, otherID); err != nil {
 				return err
 			}
 		default:
+			if err := moveHookFinding(ctx, tx, otherID, m.id); err != nil {
+				return err
+			}
 			if _, err := tx.ExecContext(ctx, `DELETE FROM finding WHERE id = ?`, m.id); err != nil {
 				return err
 			}

@@ -8,10 +8,9 @@ import (
 	"github.com/trick77/radar/internal/store"
 )
 
-// The language model's title is for the UI's rows: a push and the hook say what the source wrote.
+// The language model's title is for the UI's rows: a push says what the source wrote.
 func TestTitleIsNeverSent(t *testing.T) {
 	e := newEnv(t)
-	e.a.o.Hook = true
 	own := e.ownImage("radar")
 	e.baselined("litellm")
 	ctx := t.Context()
@@ -33,11 +32,5 @@ func TestTitleIsNeverSent(t *testing.T) {
 		if !strings.Contains(m.Body, "Stack guard bypass") || strings.Contains(m.Title+m.Body, "MODEL TITLE") {
 			t.Errorf("push = %+v", m)
 		}
-	}
-	if h := e.wantHooks(1); strings.Contains(h[0].Payload, "MODEL TITLE") {
-		t.Errorf("hook = %s", h[0].Payload)
-	}
-	if texts, err := e.st.UnsentHookTexts(ctx, 10); err != nil || len(texts) != 0 {
-		t.Errorf("hook texts = %+v, %v", texts, err)
 	}
 }
