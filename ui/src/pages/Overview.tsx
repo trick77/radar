@@ -656,6 +656,7 @@ const tones: Record<string, "bad" | "warn" | "ok"> = {
   "hook-failed": "warn",
   "finding-resolved": "ok",
   "fix-available": "ok",
+  "hook-sent": "ok",
   "listing-resolved": "ok",
 };
 

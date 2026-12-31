@@ -397,6 +397,7 @@ export function hostImage(over: Partial<HostImageRow> = {}): HostImageRow {
     product: { id: "litellm", name: "LiteLLM" },
     status: "assigned",
     lastSeen: hoursAgo(0.21),
+    composeProject: "",
     ...over,
   };
 }

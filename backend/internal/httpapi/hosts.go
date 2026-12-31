@@ -68,6 +68,8 @@ type HostImageRow struct {
 	Product       *ProductRef `json:"product"` // null = not assigned
 	Status        string      `json:"status"`  // assigned | version-unknown | unassigned
 	LastSeen      string      `json:"lastSeen"`
+	// ComposeProject is the container's compose project, "" when none.
+	ComposeProject string `json:"composeProject"`
 	// Also are the further products the container feeds through a version variable (the wordpress image's PHP);
 	// Product, Version and Status are the primary one's. Omitted when none.
 	Also []AlsoRow `json:"also,omitempty"`
@@ -231,7 +233,8 @@ func (a *api) host(w http.ResponseWriter, r *http.Request) {
 	for _, im := range images {
 		row := HostImageRow{Container: im.Container, Runtime: im.Runtime, Socket: im.Socket,
 			Image: im.Image, Digest: im.Digest, VersionLabel: im.VersionLabel, Version: im.Version,
-			VersionSource: im.VersionSource, Product: productRef(im.ProductID, names), Status: imageStatus(im), LastSeen: ts(im.LastSeen)}
+			VersionSource: im.VersionSource, Product: productRef(im.ProductID, names), Status: imageStatus(im), LastSeen: ts(im.LastSeen),
+			ComposeProject: im.ComposeProject}
 		for _, x := range im.Extra {
 			row.Also = append(row.Also, AlsoRow{Product: *productRef(x.ProductID, names), Version: x.Version,
 				VersionSource: x.VersionSource})

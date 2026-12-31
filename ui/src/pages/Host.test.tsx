@@ -92,6 +92,23 @@ test("header, meta and the three image statuses", async () => {
   ).toBeInTheDocument();
 });
 
+test("a container's compose project stands after its runtime", async () => {
+  getHostMock.mockResolvedValue(
+    detail({
+      images: [
+        hostImage({ container: "loom-db", composeProject: "loom" }),
+        hostImage({ container: "standalone" }),
+      ],
+    }),
+  );
+  render(<HostPage id="web1" />);
+  const project = await screen.findByTitle("Compose project");
+  expect(project).toHaveTextContent(/^loom$/);
+  expect(project.closest(".l2")).toHaveTextContent(/^docker · loom$/);
+  expect(rowOf("loom-db").getByTitle("Compose project")).toBe(project);
+  expect(rowOf("standalone").getByText("docker")).toHaveTextContent(/^docker$/);
+});
+
 test("a collection error and the packages section", async () => {
   getHostMock.mockResolvedValue(
     detail({

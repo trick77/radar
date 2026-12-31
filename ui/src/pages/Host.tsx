@@ -137,7 +137,15 @@ function ImagesTable({ images }: { images: HostImageRow[] }) {
             <tr key={`${im.runtime}/${im.socket}/${im.container}`}>
               <Cell className="cell-head">
                 {im.container}
-                {im.runtime && <span className="l2">{im.runtime}</span>}
+                {(im.runtime || im.composeProject) && (
+                  <span className="l2">
+                    {im.runtime}
+                    {im.runtime && im.composeProject && " · "}
+                    {im.composeProject && (
+                      <span title="Compose project">{im.composeProject}</span>
+                    )}
+                  </span>
+                )}
               </Cell>
               <Cell label="Image" className="cell-wide">
                 <span className="code" title={im.image}>
