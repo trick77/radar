@@ -1,3 +1,5 @@
 [
-  {"Id": "p1", "Names": ["/redis"], "Image": "docker.io/library/redis:7", "ImageID": "sha256:ddd", "Labels": null}
+  {"Id": "p1", "Names": ["/redis"], "Image": "docker.io/library/redis:7", "ImageID": "sha256:ddd", "Labels": null},
+  {"Id": "p2", "Names": ["/cache"], "Image": "docker.io/library/redis:7", "ImageID": "sha256:ddd",
+   "Labels": {"com.docker.compose.project": "shop"}}
 ]

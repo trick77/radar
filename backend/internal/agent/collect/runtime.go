@@ -34,6 +34,8 @@ const (
 	maxBody = 32 << 20
 	// versionLabel is the OCI image version annotation.
 	versionLabel = "org.opencontainers.image.version"
+	// composeLabel is the project name compose sets on the containers it starts.
+	composeLabel = "com.docker.compose.project"
 )
 
 // Runtime talks to one Docker-compatible API socket (Docker, or Podman's compat API).
@@ -125,13 +127,14 @@ func (r *Runtime) Containers(ctx context.Context) ([]agentwire.Container, []stri
 			ver = im.Labels[versionLabel]
 		}
 		out = append(out, agentwire.Container{
-			Runtime:      kind,
-			Socket:       r.socket,
-			Name:         name,
-			Image:        c.Image,
-			RepoDigests:  im.RepoDigests,
-			ImageID:      c.ImageID,
-			VersionLabel: ver,
+			Runtime:        kind,
+			Socket:         r.socket,
+			Name:           name,
+			Image:          c.Image,
+			RepoDigests:    im.RepoDigests,
+			ImageID:        c.ImageID,
+			VersionLabel:   ver,
+			ComposeProject: c.Labels[composeLabel], // never the image's label
 		})
 	}
 	warnings := r.addVersionEnv(ctx, out)
