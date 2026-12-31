@@ -16,59 +16,86 @@ import (
 // Package is one component, keyed as OSV keys advisories: Go module path or "stdlib", Debian source package.
 type Package struct{ Ecosystem, Name, Version string }
 
+// Program is a Go binary in the image: its path and its main module, each "" when the SBOM does not tell.
+type Program struct{ Path, Main string }
+
 const spdxPredicate = "https://spdx.dev/Document"
 
 type document struct {
-	SPDXVersion string `json:"spdxVersion"`
-	Packages    *[]struct {
-		ExternalRefs []struct {
-			ReferenceType    string `json:"referenceType"`
-			ReferenceLocator string `json:"referenceLocator"`
-		} `json:"externalRefs"`
-	} `json:"packages"`
+	SPDXVersion   string     `json:"spdxVersion"`
+	Packages      *[]element `json:"packages"`
+	Relationships []struct {
+		From string `json:"spdxElementId"`
+		Type string `json:"relationshipType"`
+	} `json:"relationships"`
+}
+
+type element struct {
+	ID           string `json:"SPDXID"`
+	Name         string `json:"name"`
+	SourceInfo   string `json:"sourceInfo"`
+	ExternalRefs []struct {
+		ReferenceType    string `json:"referenceType"`
+		ReferenceLocator string `json:"referenceLocator"`
+	} `json:"externalRefs"`
+}
+
+// binary is the path of the Go binary syft read the package from, "" when it names none.
+func (e element) binary() string {
+	_, path, _ := strings.Cut(e.SourceInfo, "from go module information: ")
+	return strings.TrimSpace(path)
 }
 
 // Parse reads an SPDX 2.x JSON document, bare or wrapped in an in-toto statement
-// ({"predicateType":"https://spdx.dev/Document","predicate":{…}}), and returns its packages by purl.
-func Parse(data []byte) ([]Package, error) {
+// ({"predicateType":"https://spdx.dev/Document","predicate":{…}}), and returns its packages by purl, with the programs
+// each Go package is compiled into: one per occurrence.
+func Parse(data []byte) ([]Package, map[Package][]Program, error) {
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(data, &top); err != nil {
-		return nil, fmt.Errorf("sbom: %w", err)
+		return nil, nil, fmt.Errorf("sbom: %w", err)
 	}
 	raw := json.RawMessage(data)
 	if pred, ok := top["predicate"]; ok {
 		var pt string
 		if p, ok := top["predicateType"]; ok {
 			if err := json.Unmarshal(p, &pt); err != nil {
-				return nil, fmt.Errorf("sbom: predicateType: %w", err)
+				return nil, nil, fmt.Errorf("sbom: predicateType: %w", err)
 			}
 		}
 		if pt != spdxPredicate {
-			return nil, fmt.Errorf("sbom: in-toto predicate %q is not SPDX", pt)
+			return nil, nil, fmt.Errorf("sbom: in-toto predicate %q is not SPDX", pt)
 		}
 		raw = pred
 	}
 	var doc document
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, fmt.Errorf("sbom: %w", err)
+		return nil, nil, fmt.Errorf("sbom: %w", err)
 	}
 	if doc.SPDXVersion != "" && !strings.HasPrefix(doc.SPDXVersion, "SPDX-2.") {
-		return nil, fmt.Errorf("sbom: unsupported %q", doc.SPDXVersion)
+		return nil, nil, fmt.Errorf("sbom: unsupported %q", doc.SPDXVersion)
 	}
 	if doc.Packages == nil {
-		return nil, errors.New("sbom: document has no packages")
+		return nil, nil, errors.New("sbom: document has no packages")
 	}
+	mains := mainModules(doc)
 	seen := map[Package]bool{}
 	var out []Package
+	programs := map[Package][]Program{}
 	for _, p := range *doc.Packages {
 		for _, ref := range p.ExternalRefs {
 			if ref.ReferenceType != "purl" {
 				continue
 			}
 			pkg, ok := fromPurl(ref.ReferenceLocator)
-			if ok && !seen[pkg] {
+			if !ok {
+				continue
+			}
+			if !seen[pkg] {
 				seen[pkg] = true
 				out = append(out, pkg)
+			}
+			if pkg.Ecosystem == "Go" {
+				programs[pkg] = append(programs[pkg], Program{Path: p.binary(), Main: mains[p.binary()]})
 			}
 		}
 	}
@@ -76,7 +103,31 @@ func Parse(data []byte) ([]Package, error) {
 		return cmp.Or(cmp.Compare(a.Ecosystem, b.Ecosystem), cmp.Compare(a.Name, b.Name),
 			cmp.Compare(a.Version, b.Version))
 	})
-	return out, nil
+	return out, programs, nil
+}
+
+// mainModules is each Go binary's main module by the binary's path: the one module in it that is no dependency of
+// another. A binary with none or several is left out.
+func mainModules(doc document) map[string]string {
+	dependency := map[string]bool{}
+	for _, r := range doc.Relationships {
+		if r.Type == "DEPENDENCY_OF" {
+			dependency[r.From] = true
+		}
+	}
+	found := map[string][]string{}
+	for _, p := range *doc.Packages {
+		if path := p.binary(); path != "" && p.Name != "stdlib" && !dependency[p.ID] {
+			found[path] = append(found[path], p.Name)
+		}
+	}
+	out := map[string]string{}
+	for path, names := range found {
+		if len(names) == 1 {
+			out[path] = names[0]
+		}
+	}
+	return out
 }
 
 // debianDistro is a distro qualifier with a numeric major: debian-12, debian-12.5.

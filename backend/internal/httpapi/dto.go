@@ -98,17 +98,20 @@ type FindingRow struct {
 	// FixRelease is the lowest stable product release that carries the fix, left out when it is not known: FixedIn
 	// is the advisory's version, which may be a pre-release or never have shipped.
 	FixRelease string `json:"fixRelease,omitempty"`
-	// NoFixReason says why there is no stable fix: "prerelease", "older-line", "noimage" or "unknown". Set for every
-	// Action "nofix" and for a watch finding without one; left out when there is a fix to install.
+	// NoFixReason says why there is no stable fix: "prerelease", "older-line", "noimage", "upstream" or "unknown". Set
+	// for every Action "nofix" and for a watch finding without one; left out when there is a fix to install.
 	NoFixReason string `json:"nofixReason,omitempty"`
 	// NoFixRelease is the release carrying the fix whose image is not out yet; set with NoFixReason "noimage" only.
-	NoFixRelease string   `json:"nofixRelease,omitempty"`
-	Triggers     []string `json:"triggers"`
-	Signals      Signals  `json:"signals"`
-	Needs        string   `json:"needs"`
-	FirstSeen    string   `json:"firstSeen"`
-	ResolvedAt   *string  `json:"resolvedAt"`
-	Muted        bool     `json:"muted"`
+	NoFixRelease string `json:"nofixRelease,omitempty"`
+	// Upstream names the programs copied from upstream that the package is in ("cosign, docker-compose"); set with
+	// NoFixReason "upstream" only.
+	Upstream   string   `json:"upstream,omitempty"`
+	Triggers   []string `json:"triggers"`
+	Signals    Signals  `json:"signals"`
+	Needs      string   `json:"needs"`
+	FirstSeen  string   `json:"firstSeen"`
+	ResolvedAt *string  `json:"resolvedAt"`
+	Muted      bool     `json:"muted"`
 }
 
 // RunningRow is a product version in use with where it stands against the releases and its line's support.
@@ -163,9 +166,10 @@ type NewestFinding struct {
 	// Triggers say why the finding has its level.
 	Triggers []string `json:"triggers"`
 	FixedIn  string   `json:"fixedIn"`
-	// NoFixReason and NoFixRelease are the FindingRow's.
+	// NoFixReason, NoFixRelease and Upstream are the FindingRow's.
 	NoFixReason  string `json:"nofixReason,omitempty"`
 	NoFixRelease string `json:"nofixRelease,omitempty"`
+	Upstream     string `json:"upstream,omitempty"`
 	// Component is the package the finding is in when the product is an own image: Radar does not know whether the
 	// image uses a package bundled in it. Empty for any other product, whose components the watchlist names.
 	Component string `json:"component,omitempty"`
@@ -1055,24 +1059,27 @@ func (pf *productFacts) action(f store.Finding) string {
 	return patch.Action(f.Level, pf.fix.Patchable(f))
 }
 
-// noFix is why f has no stable fix, and the release still without an image; both "" when it can be patched or its
-// product is gone.
-func (r *reader) noFix(f store.Finding) (reason, release string, err error) {
+// noFix is why f has no stable fix, with the release still without an image or the upstream programs it waits for; all
+// "" when it can be patched or its product is gone.
+func (r *reader) noFix(f store.Finding) (reason, release, upstream string, err error) {
 	p, ok := r.byID[f.ProductID]
 	if !ok {
-		return "", "", nil
+		return "", "", "", nil
 	}
 	pf, err := r.productFacts(p)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	if pf.fix.Patchable(f) {
-		return "", "", nil
+		return "", "", "", nil
 	}
-	if reason = pf.fix.Reason(f); reason == patch.ReasonNoImage {
+	switch reason = pf.fix.Reason(f); reason {
+	case patch.ReasonNoImage:
 		release = pf.fix.NoImageRelease(f)
+	case patch.ReasonUpstream:
+		upstream = f.Upstream
 	}
-	return reason, release, nil
+	return reason, release, upstream, nil
 }
 
 // findingRow builds a FindingRow.
@@ -1085,7 +1092,7 @@ func (r *reader) findingRow(f store.Finding) (FindingRow, error) {
 	if err != nil {
 		return FindingRow{}, err
 	}
-	reason, noFixRelease, err := r.noFix(f)
+	reason, noFixRelease, upstream, err := r.noFix(f)
 	if err != nil {
 		return FindingRow{}, err
 	}
@@ -1108,7 +1115,7 @@ func (r *reader) findingRow(f store.Finding) (FindingRow, error) {
 		Version: f.Version, Running: f.Running,
 		Verdict: f.Verdict, FixedIn: f.FixedIn, CleanIn: f.CleanIn, FixKnown: f.FixKnown, Level: f.Level,
 		Action: action, FixRelease: fixRelease, NoFixReason: reason, NoFixRelease: noFixRelease,
-		Triggers: list(f.Triggers), Signals: vi.signals, Needs: vi.needs, FirstSeen: ts(f.FirstSeen),
+		Upstream: upstream, Triggers: list(f.Triggers), Signals: vi.signals, Needs: vi.needs, FirstSeen: ts(f.FirstSeen),
 		ResolvedAt: tsPtr(f.ResolvedAt), Muted: muted,
 	}, nil
 }
@@ -1376,7 +1383,7 @@ func (r *reader) newest(open []store.Finding) (*NewestFinding, error) {
 	if err != nil {
 		return nil, err
 	}
-	reason, release, err := r.noFix(*top)
+	reason, release, upstream, err := r.noFix(*top)
 	if err != nil {
 		return nil, err
 	}
@@ -1386,7 +1393,7 @@ func (r *reader) newest(open []store.Finding) (*NewestFinding, error) {
 	}
 	return &NewestFinding{VulnID: top.VulnID, Summary: rowSummary(vi.vuln, vi.title), Level: action, Verdict: top.Verdict,
 		FirstSeen: ts(top.FirstSeen), Triggers: list(top.Triggers), FixedIn: top.FixedIn, NoFixReason: reason,
-		NoFixRelease: release, Component: component}, nil
+		NoFixRelease: release, Upstream: upstream, Component: component}, nil
 }
 
 // componentRows builds the product's components, the self component first, then by name.

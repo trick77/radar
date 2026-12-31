@@ -92,11 +92,13 @@ export function upgradeFor(
 // noFixWords is what a finding without a stable release to patch to says
 // instead of an upgrade: text for a cell or the Fix tile, sub for the line
 // under the tile. A missing reason (an older hub) reads as unknown. release is
-// the version without an image, named for "noimage" in place of fixedIn.
+// the version without an image, named for "noimage" in place of fixedIn;
+// upstream the programs an "upstream" one waits for.
 export function noFixWords(
   reason: NofixReason | undefined,
   fixedIn: string,
   release?: string,
+  upstream?: string,
 ): { text: string; sub: string } {
   switch (reason) {
     case "prerelease":
@@ -113,6 +115,11 @@ export function noFixWords(
       return {
         text: "no image yet",
         sub: `fixed in ${release || fixedIn}, no image yet`,
+      };
+    case "upstream":
+      return {
+        text: "waits for upstream",
+        sub: `fixed in ${fixedIn}, waits for upstream's next build of ${upstream}`,
       };
     default:
       return { text: "no fix yet", sub: "no release with the fix known" };

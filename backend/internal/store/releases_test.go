@@ -134,9 +134,9 @@ func TestComponentVersions(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []ComponentVersion{
-		{"boot", "tomcat", "3.3.0", "10.0.0"},
-		{"boot", "spring-core", "3.4.0", "6.2.0"},
-		{"boot", "tomcat", "3.4.0", "10.1.1"},
+		{"boot", "tomcat", "3.3.0", "10.0.0", ""},
+		{"boot", "spring-core", "3.4.0", "6.2.0", ""},
+		{"boot", "tomcat", "3.4.0", "10.1.1", ""},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("component versions = %v, want %v", got, want)

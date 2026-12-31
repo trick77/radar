@@ -372,6 +372,9 @@ type ComponentVersion struct {
 	Component string
 	Running   string
 	Version   string
+	// Upstream names the programs a bundled package is compiled into when every one is copied ready-built from
+	// upstream (only their maker's next build can raise it); empty when the image's own repo can.
+	Upstream string
 }
 
 // Release is a published version of a product's component.
@@ -476,6 +479,8 @@ type Finding struct {
 	// SuccessorID is the finding that inherited this one's alerts and mute after the running version changed; 0
 	// when none did.
 	SuccessorID int64
+	// Upstream is the Upstream of the component version the finding is about, read with it and never saved.
+	Upstream string
 }
 
 // Alert is a push notification, queued until it is sent.

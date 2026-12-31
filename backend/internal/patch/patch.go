@@ -108,7 +108,8 @@ func Stable(sc vercmp.Scheme, rels []store.Release) []string {
 type Product struct {
 	Scheme vercmp.Scheme
 	// Bundled marks an own image (kind image): every component is a package bundled in it, without a release list;
-	// a finding is patchable when its fixed version is known, and that version is its release.
+	// a finding is patchable when its fixed version is known, and that version is its release, unless the package is
+	// only in programs copied from upstream (store.Finding.Upstream).
 	Bundled bool
 	// Self is the self component's name, "" without one.
 	Self string
@@ -176,12 +177,18 @@ const (
 	// ReasonNoImage: a stable release carries the fix, but the product's image repository (watchlist registry) has no
 	// tag for it yet; NoImageRelease names it.
 	ReasonNoImage = "noimage"
+	// ReasonUpstream: the fix is out, but the package is only in programs an own image copies ready-built from
+	// upstream: it comes with their maker's next build. store.Finding.Upstream names them.
+	ReasonUpstream = "upstream"
 	// ReasonUnknown: no fixed version is known, or no release carrying it is stored yet.
 	ReasonUnknown = "unknown"
 )
 
 // Reason is why f, a finding whose action is ActionNoFix, has no stable fix.
 func (p Product) Reason(f store.Finding) string {
+	if p.Bundled && f.FixedIn != "" && f.Upstream != "" {
+		return ReasonUpstream
+	}
 	sc, _ := p.installed(f)
 	if f.FixedIn == "" || !vercmp.Valid(sc, f.FixedIn) {
 		return ReasonUnknown
@@ -288,9 +295,13 @@ func (p Product) FixedBelow(f store.Finding) bool {
 // parse, and when it cannot be decided (f is not of the self component, no self release is stored). Also "" when the
 // fix shipped on an older line only (FixedBelow): a newer release is no evidence of a fix, and neither is f's clean
 // version (its check ignores f's own vuln). Once upstream fixes the running line, the advisory's fixed version moves
-// above the running one and the search below applies. Of an own image (Bundled) it is f's fixed version.
+// above the running one and the search below applies. Of an own image (Bundled) it is f's fixed version,
+// "" when only upstream can build it in (ReasonUpstream).
 func (p Product) Release(f store.Finding) string {
 	if p.Bundled {
+		if f.Upstream != "" {
+			return ""
+		}
 		return f.FixedIn
 	}
 	if p.Self == "" || f.Component != p.Self || !p.known {

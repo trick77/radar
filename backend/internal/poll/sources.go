@@ -99,10 +99,12 @@ type ImageContent struct {
 	// Labels are the image config's labels; nil when none.
 	Labels map[string]string
 	// HasSBOM is false when the image carries no SBOM attestation; SBOMErr is set when it carries one that could
-	// not be read or parsed. Packages is the SBOM's packages when HasSBOM and SBOMErr is nil.
+	// not be read or parsed. Packages is the SBOM's packages when HasSBOM and SBOMErr is nil, Programs the binaries
+	// its Go packages are compiled into.
 	HasSBOM  bool
 	SBOMErr  error
 	Packages []sbom.Package
+	Programs map[sbom.Package][]sbom.Program
 }
 
 // KnownRecord is what the store holds of one OSV record: its modified time, the packages its affected list names,
@@ -393,7 +395,7 @@ func (s *realSources) InspectImage(ctx context.Context, repository, digest, arch
 	case img.SBOM == nil:
 	default:
 		out.HasSBOM = true
-		out.Packages, out.SBOMErr = sbom.Parse(img.SBOM)
+		out.Packages, out.Programs, out.SBOMErr = sbom.Parse(img.SBOM)
 	}
 	return out, nil
 }

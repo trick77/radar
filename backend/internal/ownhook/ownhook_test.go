@@ -219,6 +219,10 @@ func TestRun_nothingToSend(t *testing.T) {
 			f := e.finding("radar", vuln1, "1.0.0", store.LevelSoon, "0.23.0")
 			e.must(e.st.SetMute(e.t.Context(), store.Mute{FindingID: f.ID, MutedAt: t0, Level: f.Level}))
 		},
+		"only in a program from upstream": func(e *env) {
+			e.must(e.st.SetBundled(e.t.Context(), "trick77-radar", "1.0.0", store.PartSBOM, []store.Bundled{{Component: comp,
+				Ecosystem: "Go", Name: comp, Version: "v0.20.0", Upstream: "cosign"}}))
+		},
 		"scan pending":  func(e *env) { e.scan("trick77-radar", "") },
 		"no repo":       func(e *env) { e.must(e.st.SetProductRepo(e.t.Context(), "trick77-radar", "")) },
 		"not baselined": func(e *env) { e.exec(`UPDATE product SET baseline_at = NULL`) },

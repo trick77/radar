@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -341,7 +342,7 @@ func (p *Poller) scanImage(ctx context.Context, ps *pass, r store.ReportedImage,
 			case !c.HasSBOM:
 				sc.SBOMStatus, sc.SBOMError = scanMissing, ""
 			default:
-				if err := st.SetBundled(ctx, r.ProductID, r.Version, store.PartSBOM, sbomBundled(c.Packages)); err != nil {
+				if err := st.SetBundled(ctx, r.ProductID, r.Version, store.PartSBOM, sbomBundled(c, sc.Repo)); err != nil {
 					return sc, false, err
 				}
 				sc.SBOMStatus, sc.SBOMError, changed = scanOK, "", true
@@ -451,12 +452,12 @@ func ociArch(arch string) string {
 	return a
 }
 
-// sbomBundled maps an SBOM's packages to bundled components: a Go module (or "stdlib") by its path, a Debian source
-// package as "deb:<name>"; a package at several versions (two binaries built with different module versions) gets
-// a component per version (copies).
-func sbomBundled(pkgs []sbom.Package) []store.Bundled {
+// sbomBundled maps the packages of c's SBOM to bundled components: a Go module (or "stdlib") by its path, a Debian
+// source package as "deb:<name>"; a package at several versions (two binaries built with different module versions)
+// gets a component per version (copies). repo is the image's GitHub repo, "" when unknown (upstreamPrograms).
+func sbomBundled(c ImageContent, repo string) []store.Bundled {
 	var all []store.Bundled
-	for _, pk := range pkgs {
+	for _, pk := range c.Packages {
 		var comp string
 		switch {
 		case pk.Ecosystem == "Go":
@@ -466,9 +467,36 @@ func sbomBundled(pkgs []sbom.Package) []store.Bundled {
 		default:
 			continue
 		}
-		all = append(all, store.Bundled{Component: comp, Ecosystem: pk.Ecosystem, Name: pk.Name, Version: pk.Version})
+		all = append(all, store.Bundled{Component: comp, Ecosystem: pk.Ecosystem, Name: pk.Name, Version: pk.Version,
+			Upstream: upstreamPrograms(pk.Name, c.Programs[pk], repo)})
 	}
 	return copies(all)
+}
+
+// upstreamPrograms names the programs the Go package name is compiled into, sorted and joined by ", ", when every one
+// is copied ready-built from upstream: only their maker's next build can raise the package. "" when the repo can raise
+// it itself: one program is its own or not known, or name is a program's main module, whose version the repo picks.
+func upstreamPrograms(name string, programs []sbom.Program, repo string) string {
+	owner, _, _ := strings.Cut(repo, "/")
+	if owner == "" {
+		return ""
+	}
+	var names []string
+	for _, p := range programs {
+		if p.Path == "" || p.Main == "" || p.Main == name || ownModule(p.Main, owner) {
+			return ""
+		}
+		names = append(names, path.Base(p.Path))
+	}
+	slices.Sort(names)
+	return strings.Join(slices.Compact(names), ", ")
+}
+
+// ownModule reports whether the main module main is owner's: under github.com/<owner>/, or a name without a host.
+func ownModule(main, owner string) bool {
+	host, rest, _ := strings.Cut(main, "/")
+	o, _, _ := strings.Cut(rest, "/")
+	return !strings.Contains(host, ".") || host == "github.com" && strings.EqualFold(o, owner)
 }
 
 // copies names the components of one package found at several versions in one image, the same rule for every
