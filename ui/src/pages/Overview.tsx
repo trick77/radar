@@ -176,6 +176,10 @@ function upgrades(p: ProductRow, level: Action): What[] {
       <>
         Update <span className="ver">{names(u.components)}</span> in {p.name}
       </>
+    ) : p.origin === "image" ? (
+      <>
+        Deploy {p.name} <span className="ver">{u.version}</span>
+      </>
     ) : (
       <>
         Upgrade {p.name} to <span className="ver">{u.version}</span>
@@ -200,8 +204,9 @@ function inShort(i: Item): string {
       : `${name}, take offline or shield`;
   const [first] = dueUpgrades(i.product, i.due.level);
   if (!first) return `${name}, no upgrade known yet`;
-  return first.libs
-    ? `${name}, update ${names(first.u.components, 1)}`
+  if (first.libs) return `${name}, update ${names(first.u.components, 1)}`;
+  return i.product.origin === "image"
+    ? `${name}, deploy ${first.u.version}`
     : `${name}, upgrade to ${first.u.version}`;
 }
 

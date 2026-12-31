@@ -372,6 +372,18 @@ func (c *Client) Versions(ctx context.Context, repository string, valid func(tag
 	return versions, true, nil
 }
 
+// Digest returns the digest tag points at in repository (as for Resolve), "" for a missing repository or tag.
+func (c *Client) Digest(ctx context.Context, repository, tag string) (string, error) {
+	r, err := parseRepository(repository)
+	if err != nil {
+		return "", err
+	}
+	if err := c.checkLiteral(r); err != nil {
+		return "", err
+	}
+	return c.manifestDigest(ctx, r, tag)
+}
+
 // Resolve returns the version among candidates whose tag has the digest, "" when none has.
 //
 // repository is the normalised form (docker.io/library/wordpress, ghcr.io/berriai/litellm), digest the image's repo

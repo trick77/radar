@@ -130,6 +130,13 @@ export function noFixWords(
 // upgrade target (a prerelease, an older line, a release without an image) is
 // named, small, after the note.
 export function UpgradeCell({ f }: { f: FindingRow }) {
+  if (f.deploy)
+    return (
+      <>
+        <span className="font-sans">deploy</span>{" "}
+        <span className="fix">{f.deploy}</span>
+      </>
+    );
   if (isWaiting(f)) {
     const named = (f.nofixReason === "noimage" && f.nofixRelease) || f.fixedIn;
     return (

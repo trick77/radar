@@ -320,6 +320,16 @@ func TestResolveNoMatch(t *testing.T) {
 	}
 }
 
+func TestDigest(t *testing.T) {
+	srv := serve(t, &fakeRegistry{tags: []string{"latest"}, digests: map[string]string{"latest": wantDigest}})
+	for tag, want := range map[string]string{"latest": wantDigest, "gone": ""} {
+		if got, err := newPlainClient(nil, nil).Digest(context.Background(), hostOf(srv)+"/a/b", tag); err != nil ||
+			got != want {
+			t.Errorf("Digest(%s) = %q, %v; want %q", tag, got, err, want)
+		}
+	}
+}
+
 func TestVersions(t *testing.T) {
 	reg := &fakeRegistry{
 		tags:     []string{"1.110.4", "v1.110.4", "0.9.0", "sha256-abc.sig", "1.2.0-lts", "latest", "1.111.0"},

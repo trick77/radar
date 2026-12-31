@@ -69,6 +69,8 @@ func (r *reader) upgrade(p store.Product, pf *productFacts, running string, open
 			if t.version = productTarget(pf, f); t.version == "" {
 				continue
 			}
+		} else {
+			t.version = f.Deploy // an own image's release that has the fix already
 		}
 		targets = append(targets, t)
 		urgent = urgent || f.Level != store.LevelWatch

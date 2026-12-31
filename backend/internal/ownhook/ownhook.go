@@ -1,5 +1,5 @@
 // Package ownhook queues hook deliveries for the findings of the own images: each open now or soon finding that can be
-// patched, once per running version. It goes by the stored state, not by alerts: an alert is held back for a version
+// patched and whose fix is not released yet, once per running version. It goes by the stored state, not by alerts: an alert is held back for a version
 // told of through another one, so a release that still has the vuln would never reach the receiver.
 package ownhook
 
@@ -99,6 +99,9 @@ func (p *Pass) due(ctx context.Context) ([]item, error) {
 		prod, ok := products[f.ProductID]
 		if !ok || store.LevelRank(f.Level) <= store.LevelRank(pushed[f.ID].Level) {
 			continue
+		}
+		if f.Deploy != "" {
+			continue // fixed in the repo and released: the receiver would find nothing to do
 		}
 		if _, muted := mutes[f.ID]; muted ||
 			mutedAt[group{f.ProductID, f.VulnID, f.Component}] >= store.LevelRank(f.Level) {

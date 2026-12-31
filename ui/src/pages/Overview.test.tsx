@@ -208,6 +208,17 @@ test("says what to do for several versions, libraries and no upgrade", () => {
           running({ upgrade: upgrade({ version: "", components: ["zlib"] }) }),
         ],
       }),
+      product({
+        id: "own",
+        name: "paradroid",
+        origin: "image",
+        running: [
+          running({
+            version: "0.1.23",
+            upgrade: upgrade({ version: "0.1.25" }),
+          }),
+        ],
+      }),
       product({ id: "none", name: "None", running: [running()] }),
       product({
         id: "new",
@@ -226,11 +237,14 @@ test("says what to do for several versions, libraries and no upgrade", () => {
   expect(row("Lib")).toHaveTextContent(
     "Update zlib in LibRuns 8.3.30 on 1 host",
   );
+  expect(row("paradroid")).toHaveTextContent(
+    "Deploy paradroid 0.1.25Runs 0.1.23 on 1 host, closes the finding",
+  );
   expect(row("None")).toHaveTextContent(
     "No upgrade known yet for NoneNo release with the fix known",
   );
   expect(row("New")).toHaveTextContent("The running version is being checked");
-  expectHead("4 actions needed", "All of them now");
+  expectHead("5 actions needed", "All of them now");
 });
 
 test.each<[string, Partial<Overview>, string, string]>([

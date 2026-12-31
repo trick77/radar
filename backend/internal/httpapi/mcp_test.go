@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/trick77/radar/internal/patch"
 	"github.com/trick77/radar/internal/source"
 	"github.com/trick77/radar/internal/store"
 	"github.com/trick77/radar/internal/vercmp"
@@ -378,6 +379,43 @@ func TestUpstreamFinding(t *testing.T) {
 		if text := fx.call(t, tool, args).text(); !strings.Contains(text, waits) {
 			t.Errorf("%s = %q, lacks %q", tool, text, waits)
 		}
+	}
+}
+
+// A release has the fix, also of what waited for upstream: every answer names it, and the version's upgrade is that
+// release rather than the package.
+func TestDeployFinding(t *testing.T) {
+	fx := newFixture(t)
+	o := fx.ownImages(t)
+	must(t, fx.st.SetBundled(t.Context(), ownRadar, "1.4.0", store.PartSBOM, []store.Bundled{
+		{Component: "golang.org/x/net", Ecosystem: "Go", Name: "golang.org/x/net", Version: "0.30.0", Upstream: "cosign"}}))
+	_, err := fx.st.DB().ExecContext(t.Context(), `UPDATE finding SET deploy = '1.5.0' WHERE id = ?`, o.g1.ID)
+	must(t, err)
+
+	var list FindingList
+	fx.getJSON(t, "/api/v1/findings?level=now&product="+ownRadar, &list)
+	if len(list.Findings) != 1 || list.Findings[0].Deploy != "1.5.0" || list.Findings[0].NoFixReason != "" ||
+		list.Findings[0].Upstream != "" {
+		t.Errorf("findings = %+v", list.Findings)
+	}
+	const deploy = ", fixed in 0.31.0, released in 1.5.0, only to be deployed"
+	for tool, args := range map[string]map[string]any{"list_findings": {"repo": "trick77/radar"},
+		"get_vulnerability": {"id": o.g1.VulnID}} {
+		if text := fx.call(t, tool, args).text(); !strings.Contains(text, deploy) {
+			t.Errorf("%s = %q, lacks %q", tool, text, deploy)
+		}
+	}
+
+	image := &productFacts{scheme: vercmp.Semver, fix: patch.Product{Scheme: vercmp.Semver, Bundled: true}}
+	dropped := store.Finding{VulnID: "A", Component: "x", Running: "1.4.0", Level: store.LevelNow, Deploy: "1.5.0"}
+	open := store.Finding{VulnID: "B", Component: "y", Running: "1.4.0", Level: store.LevelSoon, FixedIn: "2"}
+	rd, err := newReader(t.Context(), fx.st, now)
+	must(t, err)
+	up, err := rd.upgrade(store.Product{ID: ownRadar}, image, "1.4.0", []store.Finding{dropped, open})
+	must(t, err)
+	if up == nil || up.Version != "1.5.0" || up.Closes != 1 || up.Open != 2 || up.ComponentsFirst ||
+		!slices.Equal(up.Components, []string{"y"}) {
+		t.Errorf("upgrade = %+v", up)
 	}
 }
 

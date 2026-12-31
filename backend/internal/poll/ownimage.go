@@ -39,9 +39,10 @@ const (
 const maxReason = 300
 
 // ownImages scans the reported digests of every own-image product (scanImage), prunes the scans and bundled
-// component versions of digests and versions no host reports any more (scanProduct), fetches the bundled advisories (every fast
-// pass; in a slow pass only when a scan changed the content) and records per product whether its scan is complete
-// (imageOK). retry is the slow pass: parts that failed are read again.
+// component versions of digests and versions no host reports any more (scanProduct), reads each one's newest release
+// (imageRelease), fetches the bundled advisories (every fast pass; in a slow pass only when a scan changed the content)
+// and records per product whether its scan is complete (imageOK). retry is the slow pass: parts that failed are read
+// again.
 func (p *Poller) ownImages(ctx context.Context, ps *pass, retry bool) error {
 	st := p.o.Store
 	prods, err := st.Products(ctx)
@@ -74,6 +75,9 @@ func (p *Poller) ownImages(ctx context.Context, ps *pass, retry bool) error {
 		}
 		scans[prod.ID] = got
 		content = content || changed
+		if err := p.imageRelease(ctx, ps, prod, byProduct[prod.ID], got, retry); err != nil {
+			return err
+		}
 	}
 	if content {
 		ps.changed = true
@@ -311,14 +315,7 @@ func (p *Poller) scanImage(ctx context.Context, ps *pass, r store.ReportedImage,
 				// The registry answered: a failure streak here would hide those of the other images, and one from
 				// before ends.
 				ps.succeed(SrcRegistry)
-				host, _, _ := strings.Cut(r.Repository, "/")
-				if errors.Is(err, registry.ErrLoginRejected) {
-					sc.SBOMError = "login for " + host + " rejected: check BACKEND_REGISTRY_AUTH"
-					p.warnLogin("registry login rejected", r.Repository, host)
-				} else {
-					sc.SBOMError = "login required: set BACKEND_REGISTRY_AUTH for " + host
-					p.warnLogin("registry login required", r.Repository, host)
-				}
+				sc.SBOMError = p.loginRefused(err, r.Repository)
 			case !errors.Is(err, ErrNotOwnImage):
 				ps.fail(SrcRegistry, err)
 			}
@@ -389,6 +386,17 @@ func (p *Poller) scanImage(ctx context.Context, ps *pass, r store.ReportedImage,
 		changed = true
 	}
 	return sc, changed, nil
+}
+
+// loginRefused logs the registry.ErrLoginRequired err of repository (warnLogin) and returns what to do about it.
+func (p *Poller) loginRefused(err error, repository string) string {
+	host, _, _ := strings.Cut(repository, "/")
+	if errors.Is(err, registry.ErrLoginRejected) {
+		p.warnLogin("registry login rejected", repository, host)
+		return "login for " + host + " rejected: check BACKEND_REGISTRY_AUTH"
+	}
+	p.warnLogin("registry login required", repository, host)
+	return "login required: set BACKEND_REGISTRY_AUTH for " + host
 }
 
 // warnLogin logs msg, what is wrong with the login for repository at the registry on host, unless it was the last

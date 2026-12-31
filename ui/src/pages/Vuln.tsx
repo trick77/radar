@@ -216,6 +216,8 @@ export function verdictTitle(v: VulnDetail): string {
     return `${levelLabel.nofix}: ${w.sub}`;
   }
   if (v.level === "now" || v.level === "soon") {
+    if (open.every((f) => f.deploy))
+      return `${levelLabel[v.level]}: deploy ${uniq(open.map((f) => `${f.productName} ${f.deploy}`)).join(", ")}`;
     const parts = [...new Set(open.map(partOf))];
     if (fix.version && !waiting && parts.length === 1) {
       const { target } = upgradeOf(v.findings, fix);

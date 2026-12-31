@@ -76,6 +76,9 @@ type Sources interface {
 	// amd64). The error is a hard failure: the config was not read, the labels are unknown. A repository the
 	// operator's own_images do not cover is refused with ErrNotOwnImage.
 	InspectImage(ctx context.Context, repository, digest, arch string) (ImageContent, error)
+	// LatestImage is the digest an own image's tag latest points at, "" when it has none; ErrNotOwnImage as for
+	// InspectImage.
+	LatestImage(ctx context.Context, repository string) (digest string, err error)
 	// NPMPackages lists the npm production packages of package-lock.json in ship.yaml's ui.dir of repo
 	// ("owner/name") at revision; hasUI is false when ship.yaml has no ui section.
 	NPMPackages(ctx context.Context, repo, revision string) (pkgs []repofile.Package, hasUI bool, err error)
@@ -118,8 +121,10 @@ type KnownRecord struct {
 	Withdrawn bool
 }
 
-// ImageInspector reads an own image's labels and SBOM attestation; *registry.Client is one.
+// ImageInspector reads an own image's labels and SBOM attestation, and the digest a tag of it points at ("" for a
+// missing tag); *registry.Client is one.
 type ImageInspector interface {
+	Digest(ctx context.Context, repository, tag string) (string, error)
 	Inspect(ctx context.Context, repository, digest, arch string) (registry.Image, error)
 }
 
@@ -378,11 +383,8 @@ func NewSources(c *source.Client, cfg SourceConfig) Sources {
 
 // InspectImage implements Sources.
 func (s *realSources) InspectImage(ctx context.Context, repository, digest, arch string) (ImageContent, error) {
-	if s.ownImage == nil || !s.ownImage(repository) {
-		return ImageContent{}, fmt.Errorf("registry: %s: %w", repository, ErrNotOwnImage)
-	}
-	if s.inspector == nil {
-		return ImageContent{}, errors.New("registry: no client configured")
+	if err := s.mayInspect(repository); err != nil {
+		return ImageContent{}, err
 	}
 	img, err := s.inspector.Inspect(ctx, repository, digest, arch)
 	if err != nil {
@@ -398,6 +400,26 @@ func (s *realSources) InspectImage(ctx context.Context, repository, digest, arch
 		out.Packages, out.Programs, out.SBOMErr = sbom.Parse(img.SBOM)
 	}
 	return out, nil
+}
+
+// mayInspect refuses a repository that is no own image, and every one without a registry client.
+func (s *realSources) mayInspect(repository string) error {
+	if s.ownImage == nil || !s.ownImage(repository) {
+		return fmt.Errorf("registry: %s: %w", repository, ErrNotOwnImage)
+	}
+	if s.inspector == nil {
+		return errors.New("registry: no client configured")
+	}
+	return nil
+}
+
+// LatestImage implements Sources.
+func (s *realSources) LatestImage(ctx context.Context, repository string) (string, error) {
+	if err := s.mayInspect(repository); err != nil {
+		return "", err
+	}
+	digest, err := s.inspector.Digest(ctx, repository, "latest")
+	return digest, s.scrub(err)
 }
 
 // NPMPackages implements Sources.

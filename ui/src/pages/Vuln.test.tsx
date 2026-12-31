@@ -540,6 +540,34 @@ test.each<[string, Partial<FindingRow>, string, string]>([
   );
 });
 
+test("a fix that is released asks to deploy it, not to raise the package", async () => {
+  const v = java();
+  v.level = "soon";
+  v.findings = [
+    finding({
+      productName: "paradroid",
+      component: "stdlib",
+      version: "1.27.4",
+      running: "0.1.23",
+      fixedIn: "1.27.5",
+      fixRelease: "0.1.25",
+      deploy: "0.1.25",
+      level: "soon",
+      action: "soon",
+    }),
+  ];
+  getVulnMock.mockResolvedValue(v);
+  render(<VulnPage id="CVE-2026-1" />);
+  expect(
+    await screen.findByRole("heading", {
+      name: "Patch soon: deploy paradroid 0.1.25",
+    }),
+  ).toBeInTheDocument();
+  expect(document.querySelector(".fixfacts dl")).toHaveTextContent(
+    "Fixed in0.1.25released, deploy paradroid",
+  );
+});
+
 test("an unknown vuln shows Not found, other errors say so", async () => {
   getVulnMock.mockRejectedValue(
     Object.assign(new Error("not found"), { status: 404 }),

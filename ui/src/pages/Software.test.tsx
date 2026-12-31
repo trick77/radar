@@ -500,7 +500,7 @@ test.each<[string, Parameters<typeof product>[0], RegExp]>([
   [
     "an own image",
     { origin: "image", running: [running({ upgrade: upgrade() })] },
-    /Upgrade to 8\.3\.37/,
+    /Deploy 8\.3\.37/,
   ],
 ])("no Done for %s", (_, over, text) => {
   const o = overview({ products: [product(over)] });

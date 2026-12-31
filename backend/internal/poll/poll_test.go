@@ -59,6 +59,9 @@ type fake struct {
 	content    map[string]ImageContent
 	inspectErr map[string]error
 	inspected  []string
+	// latest and latestErr answer LatestImage.
+	latest    string
+	latestErr error
 	// npm answers NPMPackages per "repo@revision", npmNoUI says no ui section, npmErr fails one; npmAsked lists them.
 	npm      map[string][]repofile.Package
 	npmNoUI  map[string]bool
@@ -81,6 +84,12 @@ func (f *fake) CVEText(_ context.Context, cve string) (CVEText, bool, error) {
 	f.textAsked = append(f.textAsked, cve)
 	text, ok := f.texts[cve]
 	return text, ok, f.textErr[cve]
+}
+
+func (f *fake) LatestImage(context.Context, string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.latest, f.latestErr
 }
 
 func (f *fake) InspectImage(_ context.Context, repository, digest, arch string) (ImageContent, error) {

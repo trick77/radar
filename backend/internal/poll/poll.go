@@ -121,6 +121,9 @@ type Poller struct {
 	// the map is bounded by the own images seen. In memory, a restart warns once more.
 	loginMu     sync.Mutex
 	loginWarned map[string]string
+	// releaseTried holds per own-image product the digest of a newest release that could not be read
+	// (imagerelease.go): only the slow pass asks for it again. In memory, a restart asks once more.
+	releaseTried map[string]string
 }
 
 // New returns a Poller with o's zero fields defaulted.
@@ -148,7 +151,7 @@ func New(o Options) *Poller {
 	}
 	return &Poller{o: o, fastOK: map[string]bool{}, slowOK: map[string]bool{}, ingestAt: map[string]int64{},
 		imageOK: map[string]bool{}, textNext: map[string]time.Time{}, kick: make(chan struct{}, 1),
-		loginWarned: map[string]string{}}
+		loginWarned: map[string]string{}, releaseTried: map[string]string{}}
 }
 
 // Kick asks for an early pass because a running version changed outside a pass: a fast pass, or all three when

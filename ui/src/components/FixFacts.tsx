@@ -28,13 +28,15 @@ export function FixFacts({
   const reason = nofixReason(f);
   // A fix that is no upgrade target (a prerelease, an older line, no image)
   // is said in words, never named as the version to go to.
-  const stable = f.fixedIn !== "" && !isWaiting(f) && reason !== "older-line";
+  const stable =
+    !!f.deploy ||
+    (f.fixedIn !== "" && !isWaiting(f) && reason !== "older-line");
   const words = noFixWords(reason, f.fixedIn, f.nofixRelease, f.upstream);
   const up = upgradeFor(f.fixedIn, f.cleanIn, f.fixKnown, f.fixRelease);
-  const fixNote =
-    up.note && up.target !== f.fixedIn
-      ? "fixed, nothing else known"
-      : "first fixed";
+  let fixNote = "first fixed";
+  if (f.deploy) fixNote = `released, deploy ${f.productName}`;
+  else if (up.note && up.target !== f.fixedIn)
+    fixNote = "fixed, nothing else known";
   const part = f.component !== f.productId && f.version !== f.running;
   // A fix the advisory names but no release is known to carry is still named.
   const waitNote =
@@ -73,12 +75,14 @@ export function FixFacts({
               ? "your version"
               : "possibly your version"}
           </dd>
-          <dd className="l2">{alsoHit(stable, reason)}</dd>
+          <dd className="l2">
+            {f.deploy ? "not the newest release" : alsoHit(stable, reason)}
+          </dd>
         </div>
         <div>
           <dt>Fixed in</dt>
           {stable ? (
-            <dd className="ver fix">{up.target}</dd>
+            <dd className="ver fix">{f.deploy ?? up.target}</dd>
           ) : (
             <dd>{words.text}</dd>
           )}
