@@ -1,6 +1,7 @@
 package composehook
 
 import (
+	"cmp"
 	"regexp"
 	"strings"
 
@@ -65,36 +66,47 @@ func inLine(line, version string) bool {
 	return line == "" || version == line || strings.HasPrefix(version, line+".")
 }
 
-// tagRule is the rule for the registry tags that answer q. valid takes a tag that is exactly q's prefix, a release of
-// q's line at or above its fixedIn, with or without "v", and q's suffix, and gives that release; one naming fewer
-// numbers than fixedIn floats (9.19-chromium) and does not count. tagOf is the tag valid saw for a version, the one
-// without "v" when there are both.
-func tagRule(q tagQuery) (valid func(tag string) (string, bool), tagOf func(version string) string) {
-	fields := numericFields(trimV(q.fixedIn))
-	seen := map[string]string{}
-	valid = func(tag string) (string, bool) {
-		base, ok := strings.CutPrefix(tag, q.prefix)
-		if !ok {
-			return "", false
-		}
-		if base, ok = strings.CutSuffix(base, q.suffix); !ok {
-			return "", false
-		}
-		v := trimV(base)
-		// What is left behind a "-" is another variant, which some schemes would read as part of the version.
-		if strings.Contains(v, "-") || numericFields(v) < max(fields, 1) || !inLine(q.line, v) ||
-			!vercmp.Valid(q.scheme, v) || vercmp.Prerelease(q.scheme, v) {
-			return "", false
-		}
-		if c, err := vercmp.Compare(q.scheme, v, q.fixedIn); err != nil || c < 0 {
-			return "", false
-		}
-		if _, dup := seen[v]; !dup || base == v {
-			seen[v] = tag
-		}
-		return v, true
+// tagRule gives the release tag stands for when it answers q: it is exactly q's prefix, a release of q's line at or
+// above its fixedIn, with or without "v", and q's suffix. One naming fewer numbers than fixedIn floats (9.19-chromium)
+// and does not count.
+func tagRule(q tagQuery, tag string) (version string, ok bool) {
+	base, ok := strings.CutPrefix(tag, q.prefix)
+	if !ok {
+		return "", false
 	}
-	return valid, func(version string) string { return seen[version] }
+	if base, ok = strings.CutSuffix(base, q.suffix); !ok {
+		return "", false
+	}
+	v := trimV(base)
+	// What is left behind a "-" is another variant, which some schemes would read as part of the version.
+	if strings.Contains(v, "-") || numericFields(v) < max(numericFields(trimV(q.fixedIn)), 1) || !inLine(q.line, v) ||
+		!vercmp.Valid(q.scheme, v) || vercmp.Prerelease(q.scheme, v) {
+		return "", false
+	}
+	if c, err := vercmp.Compare(q.scheme, v, q.fixedIn); err != nil || c < 0 {
+		return "", false
+	}
+	return v, true
+}
+
+// lowestTag is the one of tags with the lowest version answering q, "" when none does. Whatever the order of tags,
+// versions that rank equal go by their text, and of one version's tags the one without "v" wins.
+func lowestTag(q tagQuery, tags []string) string {
+	var lowest, lowestVersion string
+	for _, tag := range tags {
+		v, ok := tagRule(q, tag)
+		if !ok {
+			continue
+		}
+		if lowest != "" {
+			c, _ := vercmp.Compare(q.scheme, v, lowestVersion) // both passed tagRule
+			if cmp.Or(c, cmp.Compare(v, lowestVersion), cmp.Compare(len(tag), len(lowest))) >= 0 {
+				continue
+			}
+		}
+		lowest, lowestVersion = tag, v
+	}
+	return lowest
 }
 
 // numericFields counts the dot-separated numbers v starts with.

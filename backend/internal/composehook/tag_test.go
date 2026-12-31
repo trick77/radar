@@ -1,6 +1,7 @@
 package composehook
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/trick77/radar/internal/vercmp"
@@ -112,29 +113,36 @@ func TestTagRule(t *testing.T) {
 			if sc == "" {
 				sc = vercmp.Dotted
 			}
-			valid, tagOf := tagRule(tagQuery{prefix: tc.prefix, line: tc.line, suffix: tc.suffix, fixedIn: tc.fixedIn, scheme: sc})
-			got, ok := valid(tc.tag)
-			if got != tc.want || ok != (tc.want != "") {
-				t.Fatalf("valid(%q) = %q, %v, want %q", tc.tag, got, ok, tc.want)
-			}
-			if ok && tagOf(got) != tc.tag {
-				t.Errorf("tagOf(%q) = %q, want %q", got, tagOf(got), tc.tag)
+			q := tagQuery{prefix: tc.prefix, line: tc.line, suffix: tc.suffix, fixedIn: tc.fixedIn, scheme: sc}
+			if got, ok := tagRule(q, tc.tag); got != tc.want || ok != (tc.want != "") {
+				t.Errorf("tagRule(%q) = %q, %v, want %q", tc.tag, got, ok, tc.want)
 			}
 		})
 	}
 }
 
-func TestTagRule_prefersTagWithoutV(t *testing.T) {
-	for _, tags := range [][]string{{"v9.19.0-x", "9.19.0-x"}, {"9.19.0-x", "v9.19.0-x"}} {
-		valid, tagOf := tagRule(tagQuery{suffix: "-x", fixedIn: "9.19.0", scheme: vercmp.Dotted})
-		for _, tag := range tags {
-			if _, ok := valid(tag); !ok {
-				t.Fatalf("%q not valid", tag)
+func TestLowestTag(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		tags []string
+		want string
+	}{
+		{"by version, not by text", []string{"9.100.0-x", "9.20.0-x", "9.18.0-x"}, "9.20.0-x"},
+		{"without v first", []string{"v9.19.0-x", "9.19.0-x"}, "9.19.0-x"},
+		{"with v only", []string{"9.20.0-x", "v9.19.0-x"}, "v9.19.0-x"},
+		{"none fits", []string{"9.19.0", "9.18.0-x"}, ""},
+		{"no tags", nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := tagQuery{suffix: "-x", fixedIn: "9.19.0", scheme: vercmp.Dotted}
+			tags := slices.Clone(tc.tags)
+			for range 2 {
+				if got := lowestTag(q, tags); got != tc.want {
+					t.Errorf("lowestTag(%v) = %q, want %q", tags, got, tc.want)
+				}
+				slices.Reverse(tags)
 			}
-		}
-		if got := tagOf("9.19.0"); got != "9.19.0-x" {
-			t.Errorf("%v: tagOf = %q", tags, got)
-		}
+		})
 	}
 }
 

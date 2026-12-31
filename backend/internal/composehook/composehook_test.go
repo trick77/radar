@@ -26,12 +26,13 @@ const (
 
 var t0 = time.Date(2026, 12, 7, 5, 0, 0, 0, time.UTC)
 
-// fakeLister answers every repository with tags, or with err.
+// fakeLister answers every repository with tags, as missing, or with err.
 type fakeLister struct {
-	tags   []string
-	err    error
-	onCall func()
-	calls  []string // the repositories asked
+	tags    []string
+	missing bool
+	err     error
+	onCall  func()
+	calls   []string // the repositories asked
 }
 
 func (l *fakeLister) Versions(_ context.Context, repository string, valid func(string) (string, bool),
@@ -40,7 +41,7 @@ func (l *fakeLister) Versions(_ context.Context, repository string, valid func(s
 	if l.onCall != nil {
 		l.onCall()
 	}
-	if l.err != nil {
+	if l.err != nil || l.missing {
 		return nil, false, l.err
 	}
 	var out []string
@@ -285,7 +286,7 @@ func TestRun_floatingTagStaysInItsLine(t *testing.T) {
 	e.finding(ghsa, store.LevelSoon, "9.19.0")
 	e.reg.tags = []string{"10.0.0-chromium"}
 	e.run()
-	e.want(1, 2) // two questions: only the full version's tag may go to the next major
+	e.want(1, 1) // only the full version's tag may go to the next major
 	got := e.deliveries()[0].Findings
 	if len(got) != 1 || got[0].Image != "gotenberg/gotenberg:9.18.0-chromium" {
 		t.Errorf("findings = %+v, want the full version's only", got)
@@ -294,10 +295,49 @@ func TestRun_floatingTagStaysInItsLine(t *testing.T) {
 	e.reg.tags = append(e.reg.tags, "9.19.0-chromium")
 	e.now = t0.Add(recheck)
 	e.run()
-	e.want(2, 3)
+	e.want(2, 2)
 	if got := e.deliveries()[1].Findings; len(got) != 1 || got[0].Image != image {
 		t.Errorf("findings = %+v, want the floating tag's", got)
 	}
+}
+
+func TestRun_readsARepositoryOnce(t *testing.T) {
+	const libre = "gotenberg/gotenberg:9.18.0-libreoffice"
+	questions := func(t *testing.T) *env {
+		e := newEnv(t)
+		e.report(third(image, "loom"), third(libre, "loom"), ownC("loom", "loom"))
+		e.finding(ghsa, store.LevelSoon, "9.19.0")
+		e.finding(otherID, store.LevelSoon, "9.18.1")
+		return e
+	}
+	tagsOf := func(e *env) map[string]string {
+		got := map[string]string{}
+		for _, h := range e.rows() {
+			got[h.Image+" "+h.FixedIn] = h.Tag
+		}
+		return got
+	}
+
+	t.Run("variants and fixed versions", func(t *testing.T) {
+		e := questions(t)
+		e.reg.tags = []string{"9.18.1-chromium", "9.18.1-libreoffice", "9.19.0-chromium", "9.19.0-libreoffice"}
+		e.run()
+		e.want(1, 1)
+		want := map[string]string{image + " 9.18.1": "9.18.1-chromium", image + " 9.19.0": "9.19.0-chromium",
+			libre + " 9.18.1": "9.18.1-libreoffice", libre + " 9.19.0": "9.19.0-libreoffice"}
+		if got := tagsOf(e); !reflect.DeepEqual(got, want) {
+			t.Errorf("tags = %v\nwant %v", got, want)
+		}
+	})
+	t.Run("missing repository", func(t *testing.T) {
+		e := questions(t)
+		e.reg.missing = true
+		e.run()
+		e.want(0, 1)
+		if rows := e.rows(); len(rows) != 4 {
+			t.Errorf("rows = %+v, want four waiting", rows)
+		}
+	})
 }
 
 func TestRun_wordPrefixedTag(t *testing.T) {
@@ -471,7 +511,7 @@ func TestRun_registryError(t *testing.T) {
 	e.reg.err = nil
 	e.now = t0.Add(recheck)
 	e.run()
-	e.want(1, 3)
+	e.want(1, 2)
 }
 
 func TestRun_cancelledStoresNothing(t *testing.T) {

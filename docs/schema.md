@@ -216,7 +216,7 @@ Checks:
 
 Go types:
 
-- `store.HookCompose` (internal/store): HookCompose is a finding of a third-party image a compose stack of Repo starts, as owed or pushed to the hook. It outlives the finding, so the finding is not pushed twice.
+- `store.HookCompose` (internal/store): HookCompose is a finding of a third-party image a compose stack of Repo starts, as owed or pushed to the hook. A pushed one lasts while its vuln has an open finding (PruneHookComposes), so it is not pushed twice; a finding that resolves and opens again is pushed again.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
