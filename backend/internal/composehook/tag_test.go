@@ -8,9 +8,14 @@ import (
 
 func TestVariant(t *testing.T) {
 	for _, tc := range []struct {
-		tag, suffix, lead string
-		bad               bool
+		tag, prefix, lead, suffix string
+		bad                       bool
 	}{
+		{tag: "main-v1.98.4-stable", prefix: "main-", lead: "1.98.4", suffix: "-stable"},
+		{tag: "Release-1.98", prefix: "Release-", lead: "1.98"},
+		{tag: "main-stable", suffix: "-main-stable"},
+		{tag: "main-9..1", bad: true},
+		{tag: "stable", suffix: "-stable"},
 		{tag: "9-chromium", suffix: "-chromium", lead: "9"},
 		{tag: "9.18", lead: "9.18"},
 		{tag: "9.18.0-chromium", suffix: "-chromium", lead: "9.18.0"},
@@ -24,9 +29,24 @@ func TestVariant(t *testing.T) {
 		{tag: "9..1", bad: true},
 		{tag: "9.", bad: true},
 	} {
-		suffix, lead, ok := variant(tc.tag)
-		if suffix != tc.suffix || lead != tc.lead || ok == tc.bad {
-			t.Errorf("variant(%q) = %q, %q, %v, want %q, %q, %v", tc.tag, suffix, lead, ok, tc.suffix, tc.lead, !tc.bad)
+		prefix, lead, suffix, ok := variant(tc.tag)
+		if prefix != tc.prefix || lead != tc.lead || suffix != tc.suffix || ok == tc.bad {
+			t.Errorf("variant(%q) = %q, %q, %q, %v, want %q, %q, %q, %v", tc.tag, prefix, lead, suffix, ok,
+				tc.prefix, tc.lead, tc.suffix, !tc.bad)
+		}
+	}
+}
+
+func TestLineOf(t *testing.T) {
+	for _, tc := range []struct{ lead, running, want string }{
+		{"9", "9.18.0", "9"},
+		{"8.3", "8.3.30", "8.3"},
+		{"8.3", "v8.3.30", "8.3"},
+		{"9.18.0", "9.18.0", ""},
+		{"", "9.18.0", ""},
+	} {
+		if got := lineOf(tc.lead, tc.running); got != tc.want {
+			t.Errorf("lineOf(%q, %q) = %q, want %q", tc.lead, tc.running, got, tc.want)
 		}
 	}
 }
@@ -52,10 +72,21 @@ func TestLeadFits(t *testing.T) {
 
 func TestTagRule(t *testing.T) {
 	for _, tc := range []struct {
-		name, suffix, fixedIn, tag string
-		scheme                     vercmp.Scheme
-		want                       string // "" = not valid
+		name, prefix, line, suffix, fixedIn, tag string
+		scheme                                   vercmp.Scheme
+		want                                     string // "" = not valid
 	}{
+		{name: "in the major", line: "9", suffix: "-chromium", fixedIn: "9.19.0", tag: "9.19.0-chromium", want: "9.19.0"},
+		{name: "next major", line: "9", suffix: "-chromium", fixedIn: "9.19.0", tag: "10.0.0-chromium"},
+		{name: "in the minor", line: "8.3", suffix: "-fpm", fixedIn: "8.3.31", tag: "8.3.31-fpm", want: "8.3.31"},
+		{name: "next minor", line: "8.3", suffix: "-fpm", fixedIn: "8.3.31", tag: "8.4.0-fpm"},
+		{name: "minor that starts alike", line: "8.3", suffix: "-fpm", fixedIn: "8.3.31", tag: "8.30.0-fpm"},
+		{name: "the line itself", line: "9", fixedIn: "9", tag: "9", want: "9"},
+		{name: "prefix with v", prefix: "main-", suffix: "-stable", fixedIn: "1.98.5", tag: "main-v1.98.5-stable", want: "1.98.5"},
+		{name: "prefix without v", prefix: "main-", suffix: "-stable", fixedIn: "1.98.5", tag: "main-1.98.5-stable", want: "1.98.5"},
+		{name: "prefix missing", prefix: "main-", suffix: "-stable", fixedIn: "1.98.5", tag: "v1.98.5-stable"},
+		{name: "other prefix", prefix: "main-", suffix: "-stable", fixedIn: "1.98.5", tag: "dev-v1.98.5-stable"},
+		{name: "prefix not wanted", suffix: "-stable", fixedIn: "1.98.5", tag: "main-v1.98.5-stable"},
 		{name: "the fix", suffix: "-chromium", fixedIn: "9.19.0", tag: "9.19.0-chromium", want: "9.19.0"},
 		{name: "with v", suffix: "-chromium", fixedIn: "9.19.0", tag: "v9.19.0-chromium", want: "9.19.0"},
 		{name: "above the fix", suffix: "-chromium", fixedIn: "9.19.0", tag: "9.20.1-chromium", want: "9.20.1"},
@@ -81,7 +112,7 @@ func TestTagRule(t *testing.T) {
 			if sc == "" {
 				sc = vercmp.Dotted
 			}
-			valid, tagOf := tagRule(sc, tc.suffix, tc.fixedIn)
+			valid, tagOf := tagRule(tagQuery{prefix: tc.prefix, line: tc.line, suffix: tc.suffix, fixedIn: tc.fixedIn, scheme: sc})
 			got, ok := valid(tc.tag)
 			if got != tc.want || ok != (tc.want != "") {
 				t.Fatalf("valid(%q) = %q, %v, want %q", tc.tag, got, ok, tc.want)
@@ -95,7 +126,7 @@ func TestTagRule(t *testing.T) {
 
 func TestTagRule_prefersTagWithoutV(t *testing.T) {
 	for _, tags := range [][]string{{"v9.19.0-x", "9.19.0-x"}, {"9.19.0-x", "v9.19.0-x"}} {
-		valid, tagOf := tagRule(vercmp.Dotted, "-x", "9.19.0")
+		valid, tagOf := tagRule(tagQuery{suffix: "-x", fixedIn: "9.19.0", scheme: vercmp.Dotted})
 		for _, tag := range tags {
 			if _, ok := valid(tag); !ok {
 				t.Fatalf("%q not valid", tag)

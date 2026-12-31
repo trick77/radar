@@ -7,26 +7,34 @@ import (
 	"github.com/trick77/radar/internal/vercmp"
 )
 
-// numericRe is a version's leading run of dot-separated numbers.
-var numericRe = regexp.MustCompile(`^\d+(?:\.\d+)*`)
+var (
+	// numericRe is a version's leading run of dot-separated numbers.
+	numericRe = regexp.MustCompile(`^\d+(?:\.\d+)*`)
+	// wordPrefixRe is an alphabetic "word-" ahead of the version, by the rule package inventory reads versions with.
+	wordPrefixRe = regexp.MustCompile(`^([A-Za-z]+-)v?\d`)
+)
 
-// variant splits the tag a container runs into the image variant (suffix) and the version it names (lead, without its
-// "v"): "9-chromium" → "-chromium", "9". A tag without a leading version is all variant ("alpine" → "-alpine"); no tag
-// and "latest" name neither. ok is false for a tag whose numbers are no version ("9..1").
-func variant(tag string) (suffix, lead string, ok bool) {
+// variant splits the tag a container runs into the image variant (prefix and suffix) and the version it names (lead,
+// without its "v"): "9-chromium" → "", "9", "-chromium"; "main-v1.98.4-stable" → "main-", "1.98.4", "-stable". A tag
+// without a version is all suffix ("alpine" → "-alpine"); no tag and "latest" name nothing. ok is false for a tag whose
+// numbers are no version ("9..1").
+func variant(tag string) (prefix, lead, suffix string, ok bool) {
 	if tag == "" || tag == "latest" {
-		return "", "", true
+		return "", "", "", true
 	}
-	rest := trimV(tag)
+	if m := wordPrefixRe.FindStringSubmatch(tag); m != nil {
+		prefix = m[1]
+	}
+	rest := trimV(tag[len(prefix):])
 	lead = numericRe.FindString(rest)
 	if lead == "" {
-		return "-" + tag, "", true
+		return "", "", "-" + tag, true
 	}
 	suffix = rest[len(lead):]
 	if suffix == "." || strings.HasPrefix(suffix, "..") {
-		return "", "", false
+		return "", "", "", false
 	}
-	return suffix, lead, true
+	return prefix, lead, suffix, true
 }
 
 // trimV drops the "v" of a tag like v1.2.3; other words keep theirs.
@@ -40,29 +48,45 @@ func trimV(tag string) string {
 // leadFits reports whether a tag naming lead can be the running version: 9 fits 9.18.0, 9.1 does not. A tag that
 // disagrees with it (a date tag, a container not recreated since) says nothing about the tag to wait for.
 func leadFits(lead, running string) bool {
-	return lead == "" || lead == running || strings.HasPrefix(running, lead+".")
+	return inLine(lead, running)
 }
 
-// tagRule is the rule for the registry tags that carry the fix fixedIn in the variant suffix. valid takes a tag that
-// is exactly a release at or above fixedIn, with or without "v", plus suffix, and gives that release; one naming fewer
+// lineOf is the release line a floating tag follows: its lead when that names fewer numbers than running (9, 8.3), ""
+// for a tag that names the full version or none, which follows no line.
+func lineOf(lead, running string) string {
+	if numericFields(lead) < numericFields(trimV(running)) {
+		return lead
+	}
+	return ""
+}
+
+// inLine reports whether version is of the release line: 8.3.31 is of 8.3, 8.4.0 is not. Every version is of line "".
+func inLine(line, version string) bool {
+	return line == "" || version == line || strings.HasPrefix(version, line+".")
+}
+
+// tagRule is the rule for the registry tags that answer q. valid takes a tag that is exactly q's prefix, a release of
+// q's line at or above its fixedIn, with or without "v", and q's suffix, and gives that release; one naming fewer
 // numbers than fixedIn floats (9.19-chromium) and does not count. tagOf is the tag valid saw for a version, the one
 // without "v" when there are both.
-func tagRule(sc vercmp.Scheme, suffix, fixedIn string) (valid func(tag string) (string, bool),
-	tagOf func(version string) string) {
-	fields := numericFields(trimV(fixedIn))
+func tagRule(q tagQuery) (valid func(tag string) (string, bool), tagOf func(version string) string) {
+	fields := numericFields(trimV(q.fixedIn))
 	seen := map[string]string{}
 	valid = func(tag string) (string, bool) {
-		base, ok := strings.CutSuffix(tag, suffix)
+		base, ok := strings.CutPrefix(tag, q.prefix)
 		if !ok {
+			return "", false
+		}
+		if base, ok = strings.CutSuffix(base, q.suffix); !ok {
 			return "", false
 		}
 		v := trimV(base)
 		// What is left behind a "-" is another variant, which some schemes would read as part of the version.
-		if strings.Contains(v, "-") || numericFields(v) < max(fields, 1) || !vercmp.Valid(sc, v) ||
-			vercmp.Prerelease(sc, v) {
+		if strings.Contains(v, "-") || numericFields(v) < max(fields, 1) || !inLine(q.line, v) ||
+			!vercmp.Valid(q.scheme, v) || vercmp.Prerelease(q.scheme, v) {
 			return "", false
 		}
-		if c, err := vercmp.Compare(sc, v, fixedIn); err != nil || c < 0 {
+		if c, err := vercmp.Compare(q.scheme, v, q.fixedIn); err != nil || c < 0 {
 			return "", false
 		}
 		if _, dup := seen[v]; !dup || base == v {
