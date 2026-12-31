@@ -323,6 +323,7 @@ func TestReassign(t *testing.T) {
 	llm := img("llm", "", "")
 	env := map[string]string{"LITELLM_VERSION": "1.5"}
 	llm.VersionEnv = env
+	llm.ComposeProject = "ai"
 	put(t, s, h.ID, HostReport{HasImages: true, Images: []HostImage{llm},
 		HasPackages: true, Packages: []HostPackage{{Ecosystem: "deb", Name: "php8.3", Version: "8.3.1"}}},
 		hostT0, hostOld, hostOld)
@@ -346,8 +347,9 @@ func TestReassign(t *testing.T) {
 	if rv := running(t, s, "php")["8.3.1/"+SourceAgent]; rv.Hosts != 1 || !rv.Since.Equal(t1) {
 		t.Errorf("php agent row = %+v", rv)
 	}
-	if ims, _ := s.HostImages(ctx, h.ID); len(ims) != 1 || !reflect.DeepEqual(ims[0].VersionEnv, env) {
-		t.Errorf("images = %+v, want the reported variables kept", ims)
+	if ims, _ := s.HostImages(ctx, h.ID); len(ims) != 1 || !reflect.DeepEqual(ims[0].VersionEnv, env) ||
+		ims[0].ComposeProject != "ai" {
+		t.Errorf("images = %+v, want the reported variables and compose project kept", ims)
 	}
 
 	// Unassigning ("" = NULL) drops the version again.
@@ -361,6 +363,13 @@ func TestReassign(t *testing.T) {
 	}
 	if got := agentRows(t, s, "litellm"); len(got) != 0 {
 		t.Errorf("litellm agent rows = %v", got)
+	}
+
+	// A later report brings the compose project up to date.
+	llm.ComposeProject = "chat"
+	put(t, s, h.ID, HostReport{HasImages: true, Images: []HostImage{llm}}, t1, hostOld, hostOld)
+	if ims, _ := s.HostImages(ctx, h.ID); len(ims) != 1 || ims[0].ComposeProject != "chat" {
+		t.Errorf("images = %+v, want compose project chat", ims)
 	}
 }
 

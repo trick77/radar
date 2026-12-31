@@ -2,7 +2,7 @@
 
 # Database schema
 
-36 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+37 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## activity
 
@@ -212,6 +212,23 @@ Checks:
 - `CHECK (verdict IN ('affected','unknown'))`
 - `CHECK (level IN ('now','soon','watch'))`
 
+## hook_compose
+
+Go types:
+
+- `store.HookCompose` (internal/store): HookCompose is a finding of a third-party image a compose stack of Repo starts, as owed or pushed to the hook. It outlives the finding, so the finding is not pushed twice.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `repo` | TEXT | no |  | 1 |
+| `image` | TEXT | no |  | 2 |
+| `vuln_id` | TEXT | no |  | 3 |
+| `fixed_in` | TEXT | no |  | 4 |
+| `level` | TEXT | no | `''` |  |
+| `tag` | TEXT | no | `''` |  |
+| `checked_at` | INTEGER | no |  |  |
+| `queued_at` | INTEGER | yes |  |  |
+
 ## hook_delivery
 
 Go types:
@@ -279,6 +296,7 @@ Indexes:
 
 Go types:
 
+- `store.ComposeContainer` (internal/store): ComposeContainer is a watchlist product's container that runs in a compose project beside an own image.
 - `store.HostImage` (internal/store): HostImage is a container a host's agent saw, keyed by its name so a recreated container keeps its row.
 - `store.ReportedImage` (internal/store): ReportedImage is one distinct image digest hosts currently report for an own-image product.
 
@@ -297,6 +315,7 @@ Go types:
 | `last_seen` | INTEGER | no |  |  |
 | `version_env` | TEXT | no | `''` |  |
 | `version_source` | TEXT | no | `''` |  |
+| `compose_project` | TEXT | no | `''` |  |
 
 Foreign keys:
 
@@ -885,6 +904,16 @@ erDiagram
         TEXT clean_in
         INTEGER fix_known
     }
+    hook_compose {
+        TEXT repo PK
+        TEXT image PK
+        TEXT vuln_id PK
+        TEXT fixed_in PK
+        TEXT level
+        TEXT tag
+        INTEGER checked_at
+        INTEGER queued_at
+    }
     hook_delivery {
         INTEGER id PK
         INTEGER alert_id FK
@@ -928,6 +957,7 @@ erDiagram
         INTEGER last_seen
         TEXT version_env
         TEXT version_source
+        TEXT compose_project
     }
     host_image_product {
         INTEGER host_id PK, FK

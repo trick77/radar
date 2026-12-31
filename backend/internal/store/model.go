@@ -125,6 +125,8 @@ type HostImage struct {
 	VersionSource string
 	// LastSeen is the last report that listed the container.
 	LastSeen time.Time
+	// ComposeProject is the container's compose project, "" when none was reported.
+	ComposeProject string
 	// Extra are the further products the container feeds (HostImageProduct), by product id; nil when none.
 	Extra []HostImageProduct
 }
@@ -152,6 +154,18 @@ type ReportedImage struct {
 	Version string
 	// Arch is the architecture of a host running the digest, "" when no such host reported one.
 	Arch string
+}
+
+// ComposeContainer is a watchlist product's container that runs in a compose project beside an own image.
+//
+// Table: host_image
+type ComposeContainer struct {
+	ProductID string
+	Version   string
+	// Image is the ref as reported.
+	Image string
+	// Repo is the own image's GitHub owner/name.
+	Repo string
 }
 
 // HostPackage is a package a host's agent saw installed.
@@ -224,7 +238,7 @@ type HookText struct {
 // Table: hook_delivery
 type HookDelivery struct {
 	ID int64
-	// AlertID is nil for texts and once the alert is gone; the delivery keeps its own payload.
+	// AlertID is nil for texts and compose images and once the alert is gone; the delivery keeps its own payload.
 	AlertID *int64
 	// Payload is the JSON body.
 	Payload   string
@@ -237,6 +251,27 @@ type HookDelivery struct {
 	LastAttempt *time.Time
 	// GaveUpAt is when the delivery was dropped for good; nil while it may still go.
 	GaveUpAt *time.Time
+}
+
+// HookCompose is a finding of a third-party image a compose stack of Repo starts, as owed or pushed to the hook. It
+// outlives the finding, so the finding is not pushed twice.
+//
+// Table: hook_compose
+type HookCompose struct {
+	// Repo is the GitHub owner/name of the own image in the same compose project.
+	Repo string
+	// Image is the ref the container runs, without digest.
+	Image   string
+	VulnID  string
+	FixedIn string
+	// Level is the level it was last pushed at, "" while waiting.
+	Level string
+	// Tag is the registry tag found to carry the fix, "" while none.
+	Tag string
+	// CheckedAt is the last registry check.
+	CheckedAt time.Time
+	// QueuedAt is when it was last queued for the hook; nil while it waits for the tag.
+	QueuedAt *time.Time
 }
 
 // SourceState is how an upstream source last went: its last success and failure, the failure's text and the
