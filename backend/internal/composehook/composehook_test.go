@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -276,6 +277,93 @@ func TestRun_onceUntilTheLevelRises(t *testing.T) {
 	e.finding(ghsa, store.LevelNow, "9.19.0")
 	e.run()
 	e.want(2, 1)
+}
+
+func TestRun_floatingTagStaysInItsLine(t *testing.T) {
+	e := newEnv(t)
+	e.report(third("gotenberg/gotenberg:9.18.0-chromium", "loom"), third(image, "loom"), ownC("loom", "loom"))
+	e.finding(ghsa, store.LevelSoon, "9.19.0")
+	e.reg.tags = []string{"10.0.0-chromium"}
+	e.run()
+	e.want(1, 2) // two questions: only the full version's tag may go to the next major
+	got := e.deliveries()[0].Findings
+	if len(got) != 1 || got[0].Image != "gotenberg/gotenberg:9.18.0-chromium" {
+		t.Errorf("findings = %+v, want the full version's only", got)
+	}
+
+	e.reg.tags = append(e.reg.tags, "9.19.0-chromium")
+	e.now = t0.Add(recheck)
+	e.run()
+	e.want(2, 3)
+	if got := e.deliveries()[1].Findings; len(got) != 1 || got[0].Image != image {
+		t.Errorf("findings = %+v, want the floating tag's", got)
+	}
+}
+
+func TestRun_wordPrefixedTag(t *testing.T) {
+	e := newEnv(t)
+	e.report(third("gotenberg/gotenberg:main-v9.18.0-stable", "loom"), ownC("loom", "loom"))
+	e.finding(ghsa, store.LevelSoon, "9.19.0")
+	e.reg.tags = []string{"9.19.0-stable", "main-v9.18.0-stable", "main-v9.19.0-stable"}
+	e.run()
+	e.want(1, 1)
+	if rows := e.rows(); len(rows) != 1 || rows[0].Tag != "main-v9.19.0-stable" {
+		t.Errorf("rows = %+v", rows)
+	}
+}
+
+func TestRun_splitsALargeDelivery(t *testing.T) {
+	e := newEnv(t)
+	e.stack()
+	for i := range findingsPerDelivery + 1 {
+		e.finding(fmt.Sprintf("CVE-2099-%04d", i+1), store.LevelSoon, "9.19.0")
+	}
+	e.run()
+	e.run()
+	e.want(2, 1)
+	seen := map[string]bool{}
+	var sizes []int
+	for _, d := range e.deliveries() {
+		sizes = append(sizes, len(d.Findings))
+		for _, f := range d.Findings {
+			seen[f.VulnID] = true
+		}
+	}
+	if !slices.Equal(sizes, []int{findingsPerDelivery, 1}) || len(seen) != findingsPerDelivery+1 {
+		t.Errorf("sizes = %v with %d vulns", sizes, len(seen))
+	}
+}
+
+func TestRun_reopenedIsPushedAgain(t *testing.T) {
+	e := newEnv(t)
+	e.stack()
+	f := e.finding(ghsa, store.LevelSoon, "9.19.0")
+	e.run()
+	e.want(1, 1)
+
+	e.must(e.st.ResolveFinding(t.Context(), f.ID, e.now))
+	e.run()
+	e.want(1, 1)
+	if rows := e.rows(); len(rows) != 0 {
+		t.Errorf("rows = %+v, want none once resolved", rows)
+	}
+
+	e.finding(ghsa, store.LevelSoon, "9.19.0")
+	e.run()
+	e.run()
+	e.want(2, 2)
+}
+
+func TestRun_unmutedIsNotPushedAgain(t *testing.T) {
+	e := newEnv(t)
+	e.stack()
+	f := e.finding(ghsa, store.LevelSoon, "9.19.0")
+	e.run()
+	e.must(e.st.SetMute(t.Context(), store.Mute{FindingID: f.ID, MutedAt: e.now, Level: f.Level}))
+	e.run()
+	e.must(e.st.ClearMute(t.Context(), f.ID))
+	e.run()
+	e.want(1, 1)
 }
 
 func TestRun_nothingToSend(t *testing.T) {

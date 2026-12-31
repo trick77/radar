@@ -295,6 +295,9 @@ func mergeVuln(ctx context.Context, tx *sql.Tx, into, from string) error {
 	if err := mergeFindings(ctx, tx, into, from); err != nil {
 		return err
 	}
+	if err := moveHookComposes(ctx, tx, into, from); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE vuln SET first_seen = min(first_seen,
 		(SELECT first_seen FROM vuln WHERE id = ?)) WHERE id = ?`, from, into); err != nil {
 		return err
@@ -398,6 +401,9 @@ func renameVuln(ctx context.Context, tx *sql.Tx, id string) (string, error) {
 		return "", err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE activity SET vuln_id = ? WHERE vuln_id = ?`, want, id); err != nil {
+		return "", err
+	}
+	if err := moveHookComposes(ctx, tx, want, id); err != nil {
 		return "", err
 	}
 	return want, nil

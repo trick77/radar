@@ -33,6 +33,9 @@ const (
 	registryTimeout = 60 * time.Second
 	// maxField is the longest text field the receiver takes, in runes.
 	maxField = 300
+	// findingsPerDelivery keeps a delivery of findings well under the 256 KiB the receiver takes: a finding is a few
+	// hundred bytes, which leaves each more than 2.5 KiB.
+	findingsPerDelivery = 100
 )
 
 // Lister reads a repository's version tags; *registry.Client is one.
@@ -107,17 +110,22 @@ func (o owed) row(now time.Time) store.HookCompose {
 		Tag: o.tag, CheckedAt: now}
 }
 
-// tagQuery is one question to a registry: the lowest tag of the variant suffix in repository carrying fixedIn.
+// tagQuery is one question to a registry: the lowest tag of the variant (prefix and suffix) in repository carrying
+// fixedIn, within the release line a floating tag follows ("" = any).
 type tagQuery struct {
-	repository, suffix, fixedIn string
-	scheme                      vercmp.Scheme
+	repository, prefix, line, suffix, fixedIn string
+	scheme                                    vercmp.Scheme
 }
 
-// Run queues a delivery per repo for the owed findings whose tag is out and not pushed yet at their level. The others
-// wait and are looked up again after an hour. Only a store error is returned; a cancelled ctx is none.
+// Run queues the deliveries, apart by repo, for the owed findings whose tag is out and not pushed yet at their level.
+// The others wait and are looked up again after an hour. What was pushed of a vuln without an open finding is forgotten
+// first, so one that opens again is pushed again. Only a store error is returned; a cancelled ctx is none.
 func (p *Pass) Run(ctx context.Context) error {
 	if !p.o.Hook || p.o.Registry == nil {
 		return nil
+	}
+	if err := p.o.Store.PruneHookComposes(ctx); err != nil {
+		return err
 	}
 	now := p.o.Now()
 	items, err := p.owed(ctx, now)
@@ -222,7 +230,7 @@ func owes(c store.ComposeContainer, prod store.Product, fx patch.Product, f stor
 	if !ok || ref.Tag == "" && ref.Digest != "" {
 		return owed{}, false
 	}
-	suffix, lead, ok := variant(tagOfRef(c.Image))
+	prefix, lead, suffix, ok := variant(tagOfRef(c.Image))
 	if !ok || !leadFits(lead, f.Running) {
 		return owed{}, false
 	}
@@ -233,7 +241,8 @@ func owes(c store.ComposeContainer, prod store.Product, fx patch.Product, f stor
 		}
 	}
 	return owed{key: key{c.Repo, image, f.VulnID, f.FixedIn}, f: f, query: tagQuery{repository: ref.Repository(),
-		suffix: suffix, fixedIn: f.FixedIn, scheme: patch.Scheme(prod.Kind)}}, true
+		prefix: prefix, line: lineOf(lead, f.Running), suffix: suffix, fixedIn: f.FixedIn,
+		scheme: patch.Scheme(prod.Kind)}}, true
 }
 
 // accepted reports whether the receiver takes s as a field, by its own rule: no control characters, maxField runes at
@@ -276,8 +285,8 @@ func (p *Pass) due(ctx context.Context, items []owed, now time.Time) ([]owed, er
 			out = append(out, it)
 			continue
 		}
-		p.o.Log.Debug("no tag with the fix yet", "repository", it.query.repository, "variant", it.query.suffix,
-			"vuln", it.vulnID, "fixed_in", it.fixedIn)
+		p.o.Log.Debug("no tag with the fix yet", "repository", it.query.repository, "prefix", it.query.prefix,
+			"line", it.query.line, "suffix", it.query.suffix, "vuln", it.vulnID, "fixed_in", it.fixedIn)
 		if err := p.o.Store.PutHookComposeCheck(ctx, it.row(now)); err != nil {
 			return nil, err
 		}
@@ -300,7 +309,7 @@ func (r tagReader) lowest(ctx context.Context, q tagQuery) string {
 	if r.failed[q.repository] {
 		return ""
 	}
-	valid, tagOf := tagRule(q.scheme, q.suffix, q.fixedIn)
+	valid, tagOf := tagRule(q)
 	compare := func(a, b string) int {
 		c, _ := vercmp.Compare(q.scheme, a, b) // both passed valid
 		return c
@@ -324,23 +333,25 @@ func (r tagReader) lowest(ctx context.Context, q tagQuery) string {
 	return tag
 }
 
-// queue queues one delivery per repo of due, which is ordered by repo.
+// queue queues the deliveries of due, which is ordered by repo: apart by repo, findingsPerDelivery each at most.
 func (p *Pass) queue(ctx context.Context, due []owed, now time.Time) error {
 	for len(due) > 0 {
 		n := slices.IndexFunc(due, func(it owed) bool { return it.repo != due[0].repo })
 		if n < 0 {
 			n = len(due)
 		}
-		if err := p.queueRepo(ctx, due[:n], now); err != nil {
-			return err
+		for items := range slices.Chunk(due[:n], findingsPerDelivery) {
+			if err := p.queueDelivery(ctx, items, now); err != nil {
+				return err
+			}
 		}
 		due = due[n:]
 	}
 	return nil
 }
 
-// queueRepo queues one delivery of items, all of one repo, with an activity each.
-func (p *Pass) queueRepo(ctx context.Context, items []owed, now time.Time) error {
+// queueDelivery queues one delivery of items, all of one repo, with an activity each.
+func (p *Pass) queueDelivery(ctx context.Context, items []owed, now time.Time) error {
 	payload := hookPayload{Schema: 1}
 	rows := make([]store.HookCompose, 0, len(items))
 	acts := make([]store.Activity, 0, len(items))

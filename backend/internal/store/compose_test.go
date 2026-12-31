@@ -4,6 +4,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/trick77/radar/internal/source"
 )
 
 const (
@@ -224,5 +226,47 @@ func TestDeleteWaitingHookComposes(t *testing.T) {
 	}
 	if got := left(); !reflect.DeepEqual(got, []string{"CVE-1/8.3.1"}) {
 		t.Errorf("nothing kept: left = %v, want the queued row", got)
+	}
+}
+
+func TestPruneHookComposes(t *testing.T) {
+	s := open(t)
+	ctx := t.Context()
+	addProduct(t, s, "p")
+	save := func(vulnID, running string) Finding {
+		upsert(t, s, source.Advisory{Source: "nvd", ID: vulnID}, t0)
+		return saveAt(t, s, vulnID, running, t0)
+	}
+	resolve := func(f Finding) {
+		if err := s.ResolveFinding(ctx, f.ID, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	muted := save("CVE-2026-1", "1.0")
+	if err := s.SetMute(ctx, Mute{FindingID: muted.ID, MutedAt: t0, Level: muted.Level}); err != nil {
+		t.Fatal(err)
+	}
+	resolve(save("CVE-2026-2", "1.0")) // still open at another running version
+	save("CVE-2026-2", "2.0")
+	resolve(save("CVE-2026-3", "1.0"))
+	resolve(save("CVE-2026-4", "1.0"))
+	save("CVE-2026-5", "1.0")
+
+	queued := []HookCompose{composeRow("CVE-2026-1"), composeRow("CVE-2026-2"), composeRow("CVE-2026-3")}
+	if err := s.QueueComposeHook(ctx, queued, []byte(`{}`), nil, t0); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"CVE-2026-4", "CVE-2026-5"} {
+		h := composeRow(id)
+		h.CheckedAt = t0
+		putCheck(t, s, h)
+	}
+
+	if err := s.PruneHookComposes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := ids(hookComposes(t, s), func(h HookCompose) string { return h.VulnID })
+	if want := []string{"CVE-2026-1", "CVE-2026-2", "CVE-2026-5"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("left = %v, want %v", got, want)
 	}
 }

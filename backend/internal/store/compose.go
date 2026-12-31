@@ -100,7 +100,7 @@ func (s *Store) QueueComposeHook(ctx context.Context, rows []HookCompose, payloa
 }
 
 // DeleteWaitingHookComposes deletes the rows still waiting for a tag whose key (repo, image, vuln, fixed version) is
-// not among keep. Queued rows always stay: they keep a finding from being pushed twice.
+// not among keep. Queued rows stay until PruneHookComposes: they keep a finding from being pushed twice.
 func (s *Store) DeleteWaitingHookComposes(ctx context.Context, keep []HookCompose) error {
 	keys := make([][4]string, 0, len(keep)) // never nil: json_each('null') yields a NULL row, which would keep every row
 	for _, h := range keep {
@@ -113,5 +113,29 @@ func (s *Store) DeleteWaitingHookComposes(ctx context.Context, keep []HookCompos
 	_, err = s.db.ExecContext(ctx, `DELETE FROM hook_compose WHERE queued_at IS NULL
 		AND (repo, image, vuln_id, fixed_in) NOT IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'),
 			json_extract(value, '$[2]'), json_extract(value, '$[3]') FROM json_each(?))`, string(b))
+	return err
+}
+
+// PruneHookComposes deletes the rows, queued or waiting, of the vulns without an open finding: one that opens again is
+// pushed again. A muted or downgraded finding is still open and keeps its rows.
+func (s *Store) PruneHookComposes(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM hook_compose
+		WHERE vuln_id NOT IN (SELECT vuln_id FROM finding WHERE resolved_at IS NULL)`)
+	return err
+}
+
+// moveHookComposes moves the rows of the vuln from to the vuln into, so a finding already pushed is not pushed again
+// under its new id. Of two that collide a queued one stays, into's when both or neither are.
+func moveHookComposes(ctx context.Context, tx *sql.Tx, into, from string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM hook_compose WHERE vuln_id = ? AND queued_at IS NULL
+		AND (repo, image, fixed_in) IN (SELECT repo, image, fixed_in FROM hook_compose
+			WHERE vuln_id = ? AND queued_at IS NOT NULL)`, into, from); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE OR IGNORE hook_compose SET vuln_id = ? WHERE vuln_id = ?`,
+		into, from); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM hook_compose WHERE vuln_id = ?`, from)
 	return err
 }

@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 
@@ -222,6 +223,58 @@ func TestUpsertAdvisory_bridgeMerges(t *testing.T) {
 	}
 	if o, ok, _ := s.LLMOutput(ctx, id, "plain"); !ok || o.Output != a {
 		t.Errorf("llm output = %+v, %v; want the older vuln's", o, ok)
+	}
+}
+
+// A compose-image row follows its vuln to the new id; of two that collide the queued one stays.
+func TestUpsertAdvisory_movesHookComposes(t *testing.T) {
+	const pysec, wpv, ghsa = "PYSEC-1", "WPV-2", "GHSA-X"
+	row := func(vulnID, fixedIn string) HookCompose {
+		h := composeRow(vulnID)
+		h.FixedIn = fixedIn
+		return h
+	}
+	for _, tc := range []struct {
+		name            string
+		aliases         []string // of the advisory that brings the GHSA id
+		queued, waiting []HookCompose
+		want            []string // fixed version and whether it is queued
+	}{
+		{name: "rename", aliases: []string{pysec}, queued: []HookCompose{row(pysec, "1")},
+			waiting: []HookCompose{row(pysec, "2")}, want: []string{"1 true", "2 false"}},
+		{name: "rename, new id has rows", aliases: []string{pysec},
+			queued:  []HookCompose{row(pysec, "1"), row(ghsa, "2"), row(pysec, "3"), row(ghsa, "3")},
+			waiting: []HookCompose{row(ghsa, "1"), row(pysec, "2")},
+			want:    []string{"1 true", "2 true", "3 true"}},
+		{name: "merge", aliases: []string{pysec, wpv},
+			queued:  []HookCompose{row(pysec, "1"), row(wpv, "2"), row(wpv, "3")},
+			waiting: []HookCompose{row(wpv, "1"), row(pysec, "2"), row(pysec, "4"), row(wpv, "4")},
+			want:    []string{"1 true", "2 true", "3 true", "4 false"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := open(t)
+			upsert(t, s, source.Advisory{Source: "osv", ID: pysec}, t0)
+			upsert(t, s, source.Advisory{Source: "wpvuln", ID: wpv}, t0.Add(time.Hour))
+			if err := s.QueueComposeHook(t.Context(), tc.queued, []byte(`{}`), nil, t0); err != nil {
+				t.Fatal(err)
+			}
+			for _, h := range tc.waiting {
+				h.CheckedAt = t0
+				putCheck(t, s, h)
+			}
+			if id, _ := upsert(t, s, source.Advisory{Source: "ghsa", ID: ghsa, Aliases: tc.aliases}, t0); id != ghsa {
+				t.Fatalf("id = %s, want %s", id, ghsa)
+			}
+			got := ids(hookComposes(t, s), func(h HookCompose) string {
+				if h.VulnID != ghsa {
+					t.Errorf("row left at %s", h.VulnID)
+				}
+				return h.FixedIn + " " + strconv.FormatBool(h.QueuedAt != nil)
+			})
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("rows = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
