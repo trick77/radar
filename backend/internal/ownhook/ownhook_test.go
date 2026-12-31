@@ -223,10 +223,11 @@ func TestRun_nothingToSend(t *testing.T) {
 			e.must(e.st.SetBundled(e.t.Context(), "trick77-radar", "1.0.0", store.PartSBOM, []store.Bundled{{Component: comp,
 				Ecosystem: "Go", Name: comp, Version: "v0.20.0", Upstream: "cosign"}}))
 		},
-		"scan pending":  func(e *env) { e.scan("trick77-radar", "") },
-		"no repo":       func(e *env) { e.must(e.st.SetProductRepo(e.t.Context(), "trick77-radar", "")) },
-		"not baselined": func(e *env) { e.exec(`UPDATE product SET baseline_at = NULL`) },
-		"watchlist":     func(e *env) { e.exec(`UPDATE product SET origin = 'file'`) },
+		"fixed by a release not deployed yet": func(e *env) { e.exec(`UPDATE finding SET deploy = '1.2.0'`) },
+		"scan pending":                        func(e *env) { e.scan("trick77-radar", "") },
+		"no repo":                             func(e *env) { e.must(e.st.SetProductRepo(e.t.Context(), "trick77-radar", "")) },
+		"not baselined":                       func(e *env) { e.exec(`UPDATE product SET baseline_at = NULL`) },
+		"watchlist":                           func(e *env) { e.exec(`UPDATE product SET origin = 'file'`) },
 		"text the receiver refuses": func(e *env) {
 			e.finding("radar", vuln1, "1.0.0", store.LevelSoon, strings.Repeat("9", hook.MaxField+1))
 		},

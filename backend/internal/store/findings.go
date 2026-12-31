@@ -65,10 +65,10 @@ func (s *Store) SaveFinding(ctx context.Context, f *Finding) (isNew bool, prevLe
 			}
 			isNew, prevLevel = true, ""
 			return tx.QueryRowContext(ctx, `INSERT INTO finding (vuln_id, product_id, component, running, version,
-					verdict, fixed_in, clean_in, fix_known, level, triggers, baseline, first_seen, last_seen)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+					verdict, fixed_in, clean_in, fix_known, deploy, level, triggers, baseline, first_seen, last_seen)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
 				f.VulnID, f.ProductID, f.Component, f.Running, f.Version, f.Verdict, f.FixedIn, f.CleanIn,
-				nullInt(f.FixKnown), f.Level, triggers, boolInt(f.Baseline), f.FirstSeen.Unix(),
+				nullInt(f.FixKnown), f.Deploy, f.Level, triggers, boolInt(f.Baseline), f.FirstSeen.Unix(),
 				f.LastSeen.Unix()).Scan(&f.ID)
 		}
 		if err != nil {
@@ -83,8 +83,9 @@ func (s *Store) SaveFinding(ctx context.Context, f *Finding) (isNew bool, prevLe
 			}
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE finding SET version = ?, verdict = ?, fixed_in = ?, clean_in = ?,
-			fix_known = ?, level = ?, triggers = ?, last_seen = ?, resolved_at = NULL WHERE id = ?`,
-			f.Version, f.Verdict, f.FixedIn, f.CleanIn, nullInt(f.FixKnown), f.Level, triggers, f.LastSeen.Unix(), id)
+			fix_known = ?, deploy = ?, level = ?, triggers = ?, last_seen = ?, resolved_at = NULL WHERE id = ?`,
+			f.Version, f.Verdict, f.FixedIn, f.CleanIn, nullInt(f.FixKnown), f.Deploy, f.Level, triggers,
+			f.LastSeen.Unix(), id)
 		return err
 	})
 	if err != nil {
@@ -134,7 +135,7 @@ func (s *Store) InheritFinding(ctx context.Context, from, to int64) error {
 }
 
 const findingCols = `id, vuln_id, product_id, component, running, version, verdict, fixed_in, clean_in, fix_known,
-	level, triggers, baseline, first_seen, last_seen, resolved_at, successor_id,
+	level, triggers, baseline, first_seen, last_seen, resolved_at, successor_id, deploy,
 	COALESCE((SELECT v.upstream FROM component_version v WHERE v.product_id = finding.product_id
 		AND v.component = finding.component AND v.running = finding.running), '')`
 
@@ -157,7 +158,7 @@ func scanFinding(row interface{ Scan(dest ...any) error }) (Finding, error) {
 	)
 	if err := row.Scan(&f.ID, &f.VulnID, &f.ProductID, &f.Component, &f.Running, &f.Version, &f.Verdict, &f.FixedIn,
 		&f.CleanIn, &fixKnown, &f.Level, &triggers, &f.Baseline, &firstSeen, &lastSeen, &resolved,
-		&successor, &f.Upstream); err != nil {
+		&successor, &f.Deploy, &f.Upstream); err != nil {
 		return Finding{}, err
 	}
 	if fixKnown.Valid {

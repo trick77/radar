@@ -61,6 +61,9 @@ export type FindingRow = {
   // fixRelease is the lowest stable product release that carries the fix, unset
   // when not known; fixedIn is the advisory's version and may never have shipped.
   fixRelease?: string;
+  // deploy is an own image's newest release when that no longer has the vuln:
+  // nothing is left to do but deploy it.
+  deploy?: string;
   // nofixReason says why there is nothing to patch to: set for every nofix
   // finding and for a watch finding without a stable fix.
   nofixReason?: NofixReason;
@@ -104,7 +107,7 @@ export type RunningRow = {
 };
 
 // RunningUpgrade: version is the product release to go to ("" when only
-// libraries have a fix), closes how many of the open findings it closes.
+// libraries have a fix; an own image's is out and only to be deployed), closes how many of the open findings it closes.
 // components are the libraries with a fixed version of their own.
 export type RunningUpgrade = {
   version: string;

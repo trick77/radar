@@ -174,6 +174,7 @@ type judged struct {
 	inherits *store.Finding // the finding of the running version this one replaces
 	fixKnown *int           // affected advisories hitting the fix; nil when not checked
 	cleanIn  string         // the lowest checked version at or above the fix with none known
+	deploy   string         // the own image's newest release, when that no longer has the vuln
 }
 
 // judgeProduct judges every running version and component of prod: findings are saved, the open findings no longer
@@ -198,9 +199,14 @@ func (p *Poller) judgeProduct(ctx context.Context, ps *pass, idx recordIndex, pr
 	if err != nil {
 		return nil, err
 	}
-	compVer := map[[2]string]string{}
+	compVer, upstream := map[[2]string]string{}, map[[2]string]bool{}
 	for _, cv := range cvs {
 		compVer[[2]string{cv.Running, cv.Component}] = cv.Version
+		upstream[[2]string{cv.Running, cv.Component}] = cv.Upstream != ""
+	}
+	newest, _, err := st.ImageRelease(ctx, prod.ID)
+	if err != nil {
+		return nil, err
 	}
 	openList, err := st.Findings(ctx, store.FindingQuery{ProductID: prod.ID})
 	if err != nil {
@@ -263,6 +269,20 @@ func (p *Poller) judgeProduct(ctx context.Context, ps *pass, idx recordIndex, pr
 			}
 			judgedAny = true
 			verdicts := judgeScheme(idx, t.Packages, ver, bundled)
+			var left map[string]bool // the vulns newest still has in t
+			deployable := false
+			if bundled && len(verdicts) > 0 && len(t.Packages) > 0 && lower(patch.Scheme(prod.Kind), run, newest.Version) {
+				up, others := upstream[[2]string{run, t.Component.Name}], map[string]bool{}
+				for _, o := range targets {
+					k := [2]string{run, o.Component.Name}
+					if v, ok := compVer[k]; ok && upstream[k] != up && slices.Equal(o.Packages, t.Packages) {
+						for vulnID := range judgeScheme(idx, o.Packages, v, true) {
+							others[vulnID] = true
+						}
+					}
+				}
+				left, deployable = leftInRelease(idx, newest, t.Packages[0], up, others)
+			}
 			for _, vulnID := range slices.Sorted(maps.Keys(verdicts)) {
 				key := findingKey{vulnID, t.Component.Name, run}
 				produced[key] = true
@@ -270,7 +290,11 @@ func (p *Poller) judgeProduct(ctx context.Context, ps *pass, idx recordIndex, pr
 				vd := verdicts[vulnID]
 				j := judged{key: key, t: t, ver: ver, vd: vd, quiet: quiet, old: old, had: had}
 				if bundled {
-					// No release list: the fix is the fixed version the advisories name above ver, nothing else.
+					// No release list: the fix is the fixed version the advisories name above ver, nothing else; the
+					// newest release only tells whether it is out.
+					if deployable && !left[vulnID] {
+						j.deploy = newest.Version
+					}
 					todo = append(todo, j)
 					continue
 				}
@@ -582,14 +606,14 @@ func (p *Poller) saveFinding(ctx context.Context, ps *pass, prod store.Product, 
 		verdictText = store.VerdictUnknown
 	}
 	f := &store.Finding{VulnID: vulnID, ProductID: prod.ID, Component: t.Component.Name, Running: run, Version: ver,
-		Verdict: verdictText, FixedIn: vd.fixed, CleanIn: j.cleanIn, FixKnown: j.fixKnown, Level: lvl,
+		Verdict: verdictText, FixedIn: vd.fixed, CleanIn: j.cleanIn, FixKnown: j.fixKnown, Deploy: j.deploy, Level: lvl,
 		Triggers: triggers, Baseline: j.quiet, LastSeen: ps.now}
 	isNew, prev, err := st.SaveFinding(ctx, f)
 	if err != nil {
 		return err
 	}
 	if isNew || !had || old.Version != f.Version || old.Verdict != f.Verdict || old.FixedIn != f.FixedIn ||
-		old.CleanIn != f.CleanIn || !sameCount(old.FixKnown, f.FixKnown) ||
+		old.CleanIn != f.CleanIn || !sameCount(old.FixKnown, f.FixKnown) || old.Deploy != f.Deploy ||
 		old.Level != f.Level || !slices.Equal(old.Triggers, f.Triggers) {
 		ps.changed = true
 	}

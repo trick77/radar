@@ -356,7 +356,8 @@ function UpgradeTodo({
   return (
     <div className="todo">
       <div className="todo-act">
-        Upgrade to <span className="ver">{u.version}</span>
+        {p.origin === "image" ? "Deploy" : "Upgrade to"}{" "}
+        <span className="ver">{u.version}</span>
       </div>
       {from}
       <Meter u={u} />

@@ -1089,12 +1089,22 @@ func (i *inspector) Inspect(_ context.Context, _, _, _ string) (registry.Image, 
 	return i.img, i.err
 }
 
+func (i *inspector) Digest(_ context.Context, _, tag string) (string, error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.n++
+	return "sha256:" + tag, i.err
+}
+
 func TestInspectImageRefusesForeignRepository(t *testing.T) {
 	ins := &inspector{img: registry.Image{Labels: map[string]string{"a": "b"}, SBOM: []byte("not json")}}
 	own := func(r string) bool { return r == ownRepo }
 	s := NewSources(nil, SourceConfig{Inspector: ins, OwnImage: own})
 	if _, err := s.InspectImage(ctx, "evil.example/trick77/radar", "sha256:d1", ""); !errors.Is(err, ErrNotOwnImage) {
 		t.Errorf("foreign repository: %v", err)
+	}
+	if _, err := s.LatestImage(ctx, "evil.example/trick77/radar"); !errors.Is(err, ErrNotOwnImage) {
+		t.Errorf("foreign repository's latest: %v", err)
 	}
 	if _, err := NewSources(nil, SourceConfig{Inspector: ins}).InspectImage(ctx, ownRepo, "sha256:d1", ""); !errors.Is(err,
 		ErrNotOwnImage) {

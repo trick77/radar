@@ -108,8 +108,9 @@ func Stable(sc vercmp.Scheme, rels []store.Release) []string {
 type Product struct {
 	Scheme vercmp.Scheme
 	// Bundled marks an own image (kind image): every component is a package bundled in it, without a release list;
-	// a finding is patchable when its fixed version is known, and that version is its release, unless the package is
-	// only in programs copied from upstream (store.Finding.Upstream).
+	// a finding is patchable when the image's newest release no longer has it (store.Finding.Deploy), or its fixed
+	// version is known, and that version is its release, unless the package is only in programs copied from upstream
+	// (store.Finding.Upstream).
 	Bundled bool
 	// Self is the self component's name, "" without one.
 	Self string
@@ -253,15 +254,19 @@ func Load(ctx context.Context, st *store.Store, p store.Product) (Product, error
 func (p Product) Patchable(f store.Finding) bool { return p.Target(f) != "" }
 
 // Target is the version of f's component to install for f, "" when there is none; without a fixed version there never
-// is. Release decides for an own image and where the self component's releases are known. Else (a library, whose fixed
+// is, but for an own image whose newest release dropped the package. Release decides for an own image and where the
+// self component's releases are known. Else (a library, whose fixed
 // version is no product release, or a product without stored releases) it is the fixed version the advisory names,
 // unless that is a pre-release, at or below the installed one or does not parse. Where the scheme is not known nothing
 // can be ordered: any fixed version but the installed one counts, or the fix of such a library would never be told.
 func (p Product) Target(f store.Finding) string {
+	if p.Bundled {
+		return p.Release(f)
+	}
 	if f.FixedIn == "" {
 		return ""
 	}
-	if p.Bundled || p.Self != "" && f.Component == p.Self && p.known {
+	if p.Self != "" && f.Component == p.Self && p.known {
 		return p.Release(f)
 	}
 	sc, installed := p.installed(f)
@@ -295,11 +300,14 @@ func (p Product) FixedBelow(f store.Finding) bool {
 // parse, and when it cannot be decided (f is not of the self component, no self release is stored). Also "" when the
 // fix shipped on an older line only (FixedBelow): a newer release is no evidence of a fix, and neither is f's clean
 // version (its check ignores f's own vuln). Once upstream fixes the running line, the advisory's fixed version moves
-// above the running one and the search below applies. Of an own image (Bundled) it is f's fixed version,
-// "" when only upstream can build it in (ReasonUpstream).
+// above the running one and the search below applies. Of an own image (Bundled) it is the release that is only to be
+// deployed (store.Finding.Deploy), else f's fixed version, "" when only upstream can build it in (ReasonUpstream).
 func (p Product) Release(f store.Finding) string {
 	if p.Bundled {
-		if f.Upstream != "" {
+		switch {
+		case f.Deploy != "":
+			return f.Deploy
+		case f.Upstream != "":
 			return ""
 		}
 		return f.FixedIn

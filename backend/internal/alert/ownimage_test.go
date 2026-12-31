@@ -320,6 +320,38 @@ func TestOwnImages_waitsForUpstream(t *testing.T) {
 	}
 }
 
+// A release with the fix is what to deploy, in the group's line and in a push of its own, and it ends the wait for
+// upstream.
+func TestOwnImages_deploy(t *testing.T) {
+	e := newEnv(t)
+	id := e.ownImage("ship-agent")
+	c := xnet
+	c.Upstream = "cosign"
+	if err := e.st.SetBundled(t.Context(), id, ownRunning, store.PartSBOM, []store.Bundled{c}); err != nil {
+		t.Fatal(err)
+	}
+	e.vuln("GHSA-1", "x")
+	f := e.ownFinding(id, "GHSA-1", store.LevelSoon, "0.23.0", "high")
+	e.run()
+	e.wantPushes(1)
+	f.Deploy = "0.2.1"
+	if _, _, err := e.st.SaveFinding(t.Context(), &f); err != nil {
+		t.Fatal(err)
+	}
+	e.run()
+	e.run()
+	e.wantPushes(2)
+	if m := e.snd.sent[1]; !strings.Contains(m.Body, "Stable fix released: 0․2․1") ||
+		!strings.Contains(m.Body, "→ deploy ship-agent 0․2․1") {
+		t.Errorf("push = %+v", m)
+	}
+	_, body := findingMessage(findingInput{finding: f, product: store.Product{Name: "ship-agent", Kind: store.KindImage},
+		upgradeTo: "0.2.1"}, links{})
+	if !strings.Contains(body, "Fix: deploy ship-agent 0․2․1") {
+		t.Errorf("body = %q", body)
+	}
+}
+
 // The fix of a vuln told "no fix yet" for several images is told once for all of them.
 func TestOwnImages_fixAppearsOncePerVuln(t *testing.T) {
 	e := newEnv(t)

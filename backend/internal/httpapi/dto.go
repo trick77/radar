@@ -98,6 +98,8 @@ type FindingRow struct {
 	// FixRelease is the lowest stable product release that carries the fix, left out when it is not known: FixedIn
 	// is the advisory's version, which may be a pre-release or never have shipped.
 	FixRelease string `json:"fixRelease,omitempty"`
+	// Deploy is an own image's newest release when that no longer has the vuln: nothing is left to do but deploy it.
+	Deploy string `json:"deploy,omitempty"`
 	// NoFixReason says why there is no stable fix: "prerelease", "older-line", "noimage", "upstream" or "unknown". Set
 	// for every Action "nofix" and for a watch finding without one; left out when there is a fix to install.
 	NoFixReason string `json:"nofixReason,omitempty"`
@@ -1114,7 +1116,7 @@ func (r *reader) findingRow(f store.Finding) (FindingRow, error) {
 		ProductName: r.byID[f.ProductID].Name, Component: f.Component, Ecosystem: pkg.Ecosystem, Package: pkg.Name,
 		Version: f.Version, Running: f.Running,
 		Verdict: f.Verdict, FixedIn: f.FixedIn, CleanIn: f.CleanIn, FixKnown: f.FixKnown, Level: f.Level,
-		Action: action, FixRelease: fixRelease, NoFixReason: reason, NoFixRelease: noFixRelease,
+		Action: action, FixRelease: fixRelease, Deploy: f.Deploy, NoFixReason: reason, NoFixRelease: noFixRelease,
 		Upstream: upstream, Triggers: list(f.Triggers), Signals: vi.signals, Needs: vi.needs, FirstSeen: ts(f.FirstSeen),
 		ResolvedAt: tsPtr(f.ResolvedAt), Muted: muted,
 	}, nil

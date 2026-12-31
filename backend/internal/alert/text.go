@@ -171,6 +171,8 @@ func findingMessage(in findingInput, l links) (title, body string) {
 		rest = append(rest, checkUse(in.product.Name, f.Component))
 	}
 	switch {
+	case f.Deploy != "":
+		rest = append(rest, "Fix: "+deployFix(in))
 	case f.FixedIn == "":
 		rest = append(rest, "No fixed version known yet")
 	case in.noFix && in.reason == patch.ReasonOlderLine:
@@ -224,6 +226,11 @@ func findingMessage(in findingInput, l links) (title, body string) {
 		title = clip(title, runes(title)-over)
 	}
 	return title, body
+}
+
+// deployFix is what is left to do when the own image's newest release no longer has the finding.
+func deployFix(in findingInput) string {
+	return "deploy " + in.product.Name + " " + notify.Plain(in.finding.Deploy, maxVersion)
 }
 
 // fixLine is the fix line of a finding with a fixed version: a warning when the fix has known vulnerabilities of
@@ -543,6 +550,8 @@ func imageLine(in findingInput) string {
 		fix = "waits for upstream (" + notify.Plain(f.Upstream, maxID) + ")"
 	}
 	switch {
+	case f.Deploy != "":
+		fix = deployFix(in)
 	case !in.noFix && f.FixedIn != "":
 		fix = notify.Plain(f.FixedIn, maxVersion)
 	case in.shield && bundled(in.product):

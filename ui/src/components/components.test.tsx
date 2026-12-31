@@ -126,6 +126,10 @@ test("UpgradeCell names the fix and what it carries", () => {
   expect(cell(finding({ fixKnown: 1, cleanIn: "8.3.36" }))).toHaveTextContent(
     "has 1 other known vulnerability",
   );
+  // The newest release dropped the package: no fixed version is known.
+  expect(cell(finding({ fixedIn: "", deploy: "0.1.25" }))).toHaveTextContent(
+    /^deploy 0\.1\.25$/,
+  );
   // A prerelease fix is no upgrade.
   const pre = cell(bazarrFinding());
   expect(pre).toHaveTextContent("no stable fix yet · 1.6.3-beta.11");

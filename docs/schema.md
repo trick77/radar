@@ -2,7 +2,7 @@
 
 # Database schema
 
-38 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+39 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## activity
 
@@ -196,6 +196,7 @@ Go types:
 | `successor_id` | INTEGER | yes |  |  |
 | `clean_in` | TEXT | no | `''` |  |
 | `fix_known` | INTEGER | yes |  |  |
+| `deploy` | TEXT | no | `''` |  |
 
 Foreign keys:
 
@@ -389,6 +390,24 @@ Foreign keys:
 Indexes:
 
 - `host_package_product` (`product_id`) where `product_id IS NOT NULL`
+
+## image_release
+
+Go types:
+
+- `store.ImageRelease` (internal/store): ImageRelease is what the newest release of an own-image product contains, read while a host runs another image.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `product_id` | TEXT | no |  | 1 |
+| `digest` | TEXT | no |  |  |
+| `version` | TEXT | no |  |  |
+| `packages` | TEXT | no |  |  |
+| `read_at` | INTEGER | no |  |  |
+
+Foreign keys:
+
+- `product_id` → `product` (`id`), on delete CASCADE
 
 ## image_scan
 
@@ -917,6 +936,7 @@ erDiagram
         INTEGER successor_id FK
         TEXT clean_in
         INTEGER fix_known
+        TEXT deploy
     }
     hook_compose {
         TEXT repo PK
@@ -992,6 +1012,13 @@ erDiagram
         TEXT version
         TEXT product_id FK
         INTEGER last_seen
+    }
+    image_release {
+        TEXT product_id PK, FK
+        TEXT digest
+        TEXT version
+        TEXT packages
+        INTEGER read_at
     }
     image_scan {
         TEXT product_id PK, FK
@@ -1211,6 +1238,7 @@ erDiagram
     host_image_product }o--|| product : "product_id"
     host_package }o--o| product : "product_id"
     host_package }o--|| host : "host_id"
+    image_release |o--|| product : "product_id"
     image_scan }o--|| product : "product_id"
     image_version }o--|| product : "product_id"
     llm_output }o--|| vuln : "vuln_id"

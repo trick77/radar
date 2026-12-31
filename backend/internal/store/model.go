@@ -223,6 +223,19 @@ type ImageScan struct {
 	NPMError  string
 }
 
+// ImageRelease is what the newest release of an own-image product contains, read while a host runs another image.
+//
+// Table: image_release
+type ImageRelease struct {
+	ProductID string
+	// Digest is what the tag latest pointed at, Version the image's version label.
+	Digest  string
+	Version string
+	// Packages is every package bundled in it, as its ComponentVersions would be.
+	Packages []Bundled
+	ReadAt   time.Time
+}
+
 // HookText is a vuln's plain text for the hook.
 //
 // Table: hook_text
@@ -481,6 +494,9 @@ type Finding struct {
 	// SuccessorID is the finding that inherited this one's alerts and mute after the running version changed; 0
 	// when none did.
 	SuccessorID int64
+	// Deploy is the own image's newest release when that no longer has the vuln: the fix is only to be deployed; empty
+	// when there is none.
+	Deploy string
 	// Upstream is the Upstream of the component version the finding is about, read with it and never saved.
 	Upstream string
 }
