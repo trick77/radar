@@ -113,6 +113,9 @@ func long(ss ...string) bool {
 	return false
 }
 
+// isControl reports whether r is an ASCII control character.
+func isControl(r rune) bool { return r < 0x20 || r == 0x7f }
+
 // containerFault is why a container is skipped; "" when it is kept.
 func containerFault(i int, c agentwire.Container) string {
 	switch {
@@ -292,6 +295,9 @@ func (s *Service) mapReport(rep agentwire.Report, stored map[[2]string]store.Hos
 		if long(c.VersionLabel) {
 			c.VersionLabel = ""
 		}
+		if long(c.ComposeProject) || strings.ContainsFunc(c.ComposeProject, isControl) {
+			c.ComposeProject = ""
+		}
 		c.RepoDigests = shortOnly(c.RepoDigests, 0)
 		env := versionEnv(c.VersionEnv)
 		if len(c.VersionEnv) == 0 {
@@ -313,7 +319,8 @@ func (s *Service) mapReport(rep agentwire.Report, stored map[[2]string]store.Hos
 		}
 		out.Images = append(out.Images, store.HostImage{Socket: c.Socket, Container: c.Name, Runtime: c.Runtime,
 			Image: c.Image, Digest: repoDigest(c.RepoDigests, matched), ImageID: c.ImageID, VersionLabel: c.VersionLabel,
-			ProductID: a.ProductID, Version: a.Version, VersionEnv: env, VersionSource: a.Source,
+			ComposeProject: c.ComposeProject,
+			ProductID:      a.ProductID, Version: a.Version, VersionEnv: env, VersionSource: a.Source,
 			Extra: extra(s.o.Mapper.Also(c.Image, c.RepoDigests, c.VersionLabel, env))})
 	}
 	seenP := map[[2]string]bool{}
