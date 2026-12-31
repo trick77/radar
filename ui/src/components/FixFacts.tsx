@@ -7,7 +7,8 @@ import { isWaiting, nofixReason, noFixWords, upgradeFor } from "./Upgrade";
 // fix tells.
 function alsoHit(stable: boolean, reason: NofixReason | undefined): string {
   if (stable) return "and every release between it and the fix";
-  if (reason === "noimage") return "and every image there is so far";
+  if (reason === "noimage" || reason === "upstream")
+    return "and every image there is so far";
   if (reason === "prerelease") return "and every stable release after it";
   if (reason === "older-line") return "and every release of this line";
   return "and every release after it so far";
@@ -28,7 +29,7 @@ export function FixFacts({
   // A fix that is no upgrade target (a prerelease, an older line, no image)
   // is said in words, never named as the version to go to.
   const stable = f.fixedIn !== "" && !isWaiting(f) && reason !== "older-line";
-  const words = noFixWords(reason, f.fixedIn, f.nofixRelease);
+  const words = noFixWords(reason, f.fixedIn, f.nofixRelease, f.upstream);
   const up = upgradeFor(f.fixedIn, f.cleanIn, f.fixKnown, f.fixRelease);
   const fixNote =
     up.note && up.target !== f.fixedIn

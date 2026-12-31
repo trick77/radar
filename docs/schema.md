@@ -126,6 +126,7 @@ Go types:
 | `component` | TEXT | no |  | 2 |
 | `running` | TEXT | no |  | 3 |
 | `version` | TEXT | no |  |  |
+| `upstream` | TEXT | no | `''` |  |
 
 Foreign keys:
 
@@ -878,6 +879,7 @@ erDiagram
         TEXT component PK
         TEXT running PK
         TEXT version
+        TEXT upstream
     }
     core_fetch {
         TEXT product_id PK, FK

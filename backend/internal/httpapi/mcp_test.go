@@ -359,6 +359,28 @@ func TestMCP_storeFailureHidesItsText(t *testing.T) {
 	}
 }
 
+// A package only in a program copied from upstream: every answer says that nothing in the repo fixes it.
+func TestUpstreamFinding(t *testing.T) {
+	fx := newFixture(t)
+	o := fx.ownImages(t)
+	must(t, fx.st.SetBundled(t.Context(), ownRadar, "1.4.0", store.PartSBOM, []store.Bundled{
+		{Component: "golang.org/x/net", Ecosystem: "Go", Name: "golang.org/x/net", Version: "0.30.0", Upstream: "cosign"}}))
+
+	var list FindingList
+	fx.getJSON(t, "/api/v1/findings?level=nofix&product="+ownRadar, &list)
+	if len(list.Findings) != 1 || list.Findings[0].VulnID != o.g1.VulnID || list.Findings[0].FixRelease != "" ||
+		list.Findings[0].NoFixReason != "upstream" || list.Findings[0].Upstream != "cosign" {
+		t.Errorf("findings = %+v", list.Findings)
+	}
+	const waits = ", fixed in 0.31.0, waits for upstream's next build of cosign"
+	for tool, args := range map[string]map[string]any{"list_findings": {"repo": "trick77/radar"},
+		"get_vulnerability": {"id": o.g1.VulnID}} {
+		if text := fx.call(t, tool, args).text(); !strings.Contains(text, waits) {
+			t.Errorf("%s = %q, lacks %q", tool, text, waits)
+		}
+	}
+}
+
 func TestMCP_listFindings(t *testing.T) {
 	fx := newFixture(t)
 	o := fx.ownImages(t)

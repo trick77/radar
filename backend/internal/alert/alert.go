@@ -547,6 +547,9 @@ func (p *planner) fixLost(ctx context.Context, prod store.Product, f store.Findi
 	if err != nil || !fx.Shield(f) {
 		return err
 	}
+	if fx.Reason(f) == patch.ReasonUpstream {
+		return nil // the fix is still out, the image only gets it from upstream
+	}
 	rows, err := p.alertsFor(ctx, f.ID)
 	if err != nil {
 		return err

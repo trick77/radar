@@ -92,9 +92,10 @@ export function upgradeOf(findings: FindingRow[], fix: Fix): Upgrade {
 
 // waitingFix is a finding behind the fix agreed on when that fix is no
 // upgrade target: every finding it covers has no stable release to patch to
-// (a prerelease, an older line, no image yet, none known). Its nofixReason is
-// the one they share, unknown when they differ. Null when there is a stable
-// fix to name, or no single fix.
+// (a prerelease, an older line, no image yet, upstream's build, none known).
+// Its nofixReason is the one they share, unknown when they differ; upstream
+// names the programs of all. Null when there is a stable fix to name, or no
+// single fix.
 export function waitingFix(
   findings: FindingRow[],
   fix: Fix,
@@ -106,9 +107,11 @@ export function waitingFix(
   );
   if (rows.length === 0 || !rows.every(isWaiting)) return null;
   const reasons = new Set(rows.map((f) => nofixReason(f) ?? "unknown"));
+  const programs = rows.flatMap((f) => f.upstream?.split(", ") ?? []);
   return {
     ...rows[0],
     nofixReason: reasons.size === 1 ? nofixReason(rows[0]) : "unknown",
+    upstream: uniq(programs).join(", ") || undefined,
   };
 }
 
@@ -208,6 +211,7 @@ export function verdictTitle(v: VulnDetail): string {
       waiting.nofixReason,
       fix.version,
       waiting.nofixRelease,
+      waiting.upstream,
     );
     return `${levelLabel.nofix}: ${w.sub}`;
   }

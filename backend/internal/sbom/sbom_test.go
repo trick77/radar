@@ -1,8 +1,10 @@
 package sbom
 
 import (
+	"maps"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -11,7 +13,7 @@ func TestParseBuildKitStatement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := Parse(data)
+	got, _, err := Parse(data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +39,7 @@ func TestParseBareDocument(t *testing.T) {
 		{"referenceType":"purl","referenceLocator":"pkg:golang/stdlib@1.22.3"},
 		{"referenceType":"purl","referenceLocator":"pkg:golang/golang.org/x/crypto"},
 		{"referenceType":"purl","referenceLocator":"pkg:golang/example.com/%41b/c@v1.0.0"}]}]}`
-	got, err := Parse([]byte(doc))
+	got, _, err := Parse([]byte(doc))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,8 +49,48 @@ func TestParseBareDocument(t *testing.T) {
 	}
 }
 
+// As syft writes it: every module names its binary and is a DEPENDENCY_OF the binary's main module, whose own purl has
+// no version when we built it.
+func TestParsePrograms(t *testing.T) {
+	pkg := func(id, name, purl, path string) string {
+		return `{"SPDXID":"` + id + `","name":"` + name + `","sourceInfo":"acquired package info from go module information: ` +
+			path + `","externalRefs":[{"referenceType":"purl","referenceLocator":"pkg:golang/` + purl + `"}]}`
+	}
+	dep := func(id string) string {
+		return `{"spdxElementId":"` + id + `","relatedSpdxElement":"main","relationshipType":"DEPENDENCY_OF"}`
+	}
+	doc := `{"spdxVersion":"SPDX-2.3","packages":[` + strings.Join([]string{
+		pkg("a", "github.com/trick77/ship/agent", "github.com/trick77/ship/agent", "/agent"),
+		pkg("a1", "stdlib", "stdlib@1.27.5", "/agent"),
+		pkg("c", "github.com/sigstore/cosign/v3", "github.com/sigstore/cosign/v3@v3.1.7", "/usr/local/bin/cosign"),
+		pkg("c1", "stdlib", "stdlib@1.27.4", "/usr/local/bin/cosign"),
+		pkg("d", "github.com/docker/compose/v5", "github.com/docker/compose/v5@v5.8.1", "/docker-compose"),
+		pkg("d1", "stdlib", "stdlib@1.27.4", "/docker-compose"),
+		pkg("x", "example.org/one", "example.org/one@v1.0.0", "/odd"),
+		pkg("y", "example.org/two", "example.org/two@v1.0.0", "/odd"),
+	}, ",") + `],"relationships":[` + dep("a1") + "," + dep("c1") + "," + dep("d1") + `]}`
+	_, got, err := Parse([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cosign := Program{"/usr/local/bin/cosign", "github.com/sigstore/cosign/v3"}
+	compose := Program{"/docker-compose", "github.com/docker/compose/v5"}
+	want := map[Package][]Program{
+		{"Go", "stdlib", "1.27.5"}:                        {{"/agent", "github.com/trick77/ship/agent"}},
+		{"Go", "stdlib", "1.27.4"}:                        {cosign, compose},
+		{"Go", "github.com/sigstore/cosign/v3", "v3.1.7"}: {cosign},
+		{"Go", "github.com/docker/compose/v5", "v5.8.1"}:  {compose},
+		// Two candidates: the main module is not known.
+		{"Go", "example.org/one", "v1.0.0"}: {{"/odd", ""}},
+		{"Go", "example.org/two", "v1.0.0"}: {{"/odd", ""}},
+	}
+	if !maps.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("programs =\n%v\nwant\n%v", got, want)
+	}
+}
+
 func TestParseNoMatchingPackages(t *testing.T) {
-	got, err := Parse([]byte(`{"spdxVersion":"SPDX-2.3","packages":[]}`))
+	got, _, err := Parse([]byte(`{"spdxVersion":"SPDX-2.3","packages":[]}`))
 	if err != nil || len(got) != 0 {
 		t.Errorf("Parse = %v, %v; want none, no error", got, err)
 	}
@@ -64,7 +106,7 @@ func TestParseErrors(t *testing.T) {
 		"spdx 3":          `{"spdxVersion":"SPDX-3.0","packages":[]}`,
 		"array":           `[]`,
 	} {
-		if _, err := Parse([]byte(doc)); err == nil {
+		if _, _, err := Parse([]byte(doc)); err == nil {
 			t.Errorf("%s: Parse succeeded, want an error", name)
 		}
 	}

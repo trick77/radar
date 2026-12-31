@@ -177,7 +177,7 @@ func (s *Store) PutComponentVersions(ctx context.Context, productID, running str
 
 // ComponentVersions lists a product's component versions by running version, then component.
 func (s *Store) ComponentVersions(ctx context.Context, productID string) ([]ComponentVersion, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT product_id, component, running, version FROM component_version
+	rows, err := s.db.QueryContext(ctx, `SELECT product_id, component, running, version, upstream FROM component_version
 		WHERE product_id = ? ORDER BY running, component`, productID)
 	if err != nil {
 		return nil, err
@@ -186,7 +186,7 @@ func (s *Store) ComponentVersions(ctx context.Context, productID string) ([]Comp
 	var out []ComponentVersion
 	for rows.Next() {
 		var cv ComponentVersion
-		if err := rows.Scan(&cv.ProductID, &cv.Component, &cv.Running, &cv.Version); err != nil {
+		if err := rows.Scan(&cv.ProductID, &cv.Component, &cv.Running, &cv.Version, &cv.Upstream); err != nil {
 			return nil, err
 		}
 		out = append(out, cv)

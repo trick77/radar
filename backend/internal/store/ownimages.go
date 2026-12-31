@@ -100,6 +100,8 @@ type Bundled struct {
 	Ecosystem string
 	Name      string
 	Version   string
+	// Upstream is ComponentVersion.Upstream.
+	Upstream string
 }
 
 // The parts of an own image's content, each read and stored on its own.
@@ -182,9 +184,10 @@ func putBundled(ctx context.Context, tx *sql.Tx, productID, running string, p Bu
 		ON CONFLICT DO NOTHING`, id, p.Ecosystem, p.Name); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO component_version (product_id, component, running, version)
-		VALUES (?, ?, ?, ?) ON CONFLICT (product_id, component, running) DO UPDATE SET version = excluded.version`,
-		productID, p.Component, running, p.Version)
+	_, err := tx.ExecContext(ctx, `INSERT INTO component_version (product_id, component, running, version, upstream)
+		VALUES (?, ?, ?, ?, ?) ON CONFLICT (product_id, component, running)
+		DO UPDATE SET version = excluded.version, upstream = excluded.upstream`,
+		productID, p.Component, running, p.Version, p.Upstream)
 	return err
 }
 

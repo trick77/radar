@@ -9,8 +9,10 @@ export type Action = Level | "nofix";
 
 // NofixReason is why there is no stable release to patch to: the fix is out
 // only as a prerelease, exists only on an older release line, is released but
-// has no image published yet, or no release with the fix is known.
-export type NofixReason = "prerelease" | "older-line" | "noimage" | "unknown";
+// has no image published yet, has to be built in by the maker of a program an
+// own image copies, or no release with the fix is known.
+export type NofixReason =
+  "prerelease" | "older-line" | "noimage" | "upstream" | "unknown";
 
 export type Severity = "none" | "low" | "medium" | "high" | "critical";
 
@@ -65,6 +67,9 @@ export type FindingRow = {
   // nofixRelease is the released version that carries the fix but has no
   // image yet; set only with nofixReason "noimage".
   nofixRelease?: string;
+  // upstream names the copied programs the package is in ("cosign,
+  // docker-compose"); set only with nofixReason "upstream".
+  upstream?: string;
   triggers: string[];
   signals: Signals;
   needs: string;
@@ -146,6 +151,7 @@ export type NewestFinding = {
   fixedIn: string;
   nofixReason?: NofixReason;
   nofixRelease?: string;
+  upstream?: string;
   // component is the package the finding is in when the product is an own
   // image: Radar does not know whether the image uses it.
   component?: string;

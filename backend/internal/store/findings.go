@@ -134,7 +134,9 @@ func (s *Store) InheritFinding(ctx context.Context, from, to int64) error {
 }
 
 const findingCols = `id, vuln_id, product_id, component, running, version, verdict, fixed_in, clean_in, fix_known,
-	level, triggers, baseline, first_seen, last_seen, resolved_at, successor_id`
+	level, triggers, baseline, first_seen, last_seen, resolved_at, successor_id,
+	COALESCE((SELECT v.upstream FROM component_version v WHERE v.product_id = finding.product_id
+		AND v.component = finding.component AND v.running = finding.running), '')`
 
 // nullInt is *n, NULL when nil.
 func nullInt(n *int) any {
@@ -155,7 +157,7 @@ func scanFinding(row interface{ Scan(dest ...any) error }) (Finding, error) {
 	)
 	if err := row.Scan(&f.ID, &f.VulnID, &f.ProductID, &f.Component, &f.Running, &f.Version, &f.Verdict, &f.FixedIn,
 		&f.CleanIn, &fixKnown, &f.Level, &triggers, &f.Baseline, &firstSeen, &lastSeen, &resolved,
-		&successor); err != nil {
+		&successor, &f.Upstream); err != nil {
 		return Finding{}, err
 	}
 	if fixKnown.Valid {

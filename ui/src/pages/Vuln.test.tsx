@@ -152,6 +152,13 @@ test("waitingFix needs every finding behind the fix to wait", () => {
   expect(waitingFix([nofix, older], fixFor([nofix, older]))?.nofixReason).toBe(
     "unknown",
   );
+  // Two images that wait for upstream: the programs of both.
+  const up = (id: number, upstream: string) =>
+    bazarrFinding({ id, nofixReason: "upstream", upstream });
+  const both = [up(11, "cosign, docker-compose"), up(12, "cosign, crane")];
+  expect(waitingFix(both, fixFor(both))?.upstream).toBe(
+    "cosign, docker-compose, crane",
+  );
 });
 
 test("byPackage merges and runningFor ties versions to packages", () => {
@@ -505,13 +512,20 @@ test("reasons put what speaks for urgency first", () => {
   expect(none).toContain("No exploitation forecast yet");
 });
 
-test.each<[string, Partial<FindingRow>, string]>([
+test.each<[string, Partial<FindingRow>, string, string]>([
   [
     "no image",
     { fixedIn: "1.6.4", nofixReason: "noimage", nofixRelease: "1.6.5" },
+    "no image yet",
     "fixed in 1.6.5, no image yet",
   ],
-])("no fix yet, %s: no upgrade to it", async (_, over, sub) => {
+  [
+    "upstream's build",
+    { fixedIn: "1.27.5", nofixReason: "upstream", upstream: "cosign" },
+    "waits for upstream",
+    "fixed in 1.27.5, waits for upstream's next build of cosign",
+  ],
+])("no fix yet, %s: no upgrade to it", async (_, over, text, sub) => {
   const v = java();
   v.level = "nofix";
   v.findings = [bazarrFinding({ vulnId: "CVE-2026-114938", ...over })];
@@ -522,7 +536,7 @@ test.each<[string, Partial<FindingRow>, string]>([
   ).toBeInTheDocument();
   expect(screen.queryByText(/upgrade/i)).toBeNull();
   expect(document.querySelector(".fixfacts dl")).toHaveTextContent(
-    `Fixed inno image yet${sub}`,
+    `Fixed in${text}${sub}`,
   );
 });
 

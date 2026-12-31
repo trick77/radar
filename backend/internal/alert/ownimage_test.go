@@ -276,6 +276,38 @@ func TestOwnImages_noFixPushAndFixAppears(t *testing.T) {
 	}
 }
 
+// A package only in programs copied from upstream: the push says what it waits for. One told as patchable before is no
+// lost fix, the package only turned out to be upstream's to raise.
+func TestOwnImages_waitsForUpstream(t *testing.T) {
+	e := newEnv(t)
+	upstream := func(id string) {
+		t.Helper()
+		c := xnet
+		c.Upstream = "cosign, docker-compose"
+		if err := e.st.SetBundled(t.Context(), id, ownRunning, store.PartSBOM, []store.Bundled{c}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	told, fresh := e.ownImage("radar"), e.ownImage("ship-agent")
+	e.vuln("GHSA-1", "x")
+	e.ownFinding(told, "GHSA-1", store.LevelNow, "0.23.0", "kev")
+	e.run()
+	e.wantPushes(1)
+	upstream(told)
+	e.run()
+	e.wantPushes(1)
+
+	upstream(fresh)
+	e.ownFinding(fresh, "GHSA-1", store.LevelNow, "0.23.0", "kev")
+	e.run()
+	e.run()
+	e.wantPushes(2)
+	if m := e.snd.sent[1]; !strings.HasPrefix(m.Title, "No fix, check use: ship-agent") || !strings.Contains(m.Body,
+		"→ waits for upstream (cosign, docker-compose), check whether it is used") {
+		t.Errorf("push = %+v", m)
+	}
+}
+
 // The fix of a vuln told "no fix yet" for several images is told once for all of them.
 func TestOwnImages_fixAppearsOncePerVuln(t *testing.T) {
 	e := newEnv(t)

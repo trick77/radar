@@ -164,7 +164,10 @@ func (f *fake) counts() (inspected, npm, batches int) {
 
 func TestOwnImageScan(t *testing.T) {
 	e := newOwnEnv(t)
-	e.src.content["sha256:d1"] = image(rev1, baseSBOM...)
+	content := image(rev1, baseSBOM...)
+	content.Programs = map[sbom.Package][]sbom.Program{{Ecosystem: "Go", Name: "stdlib", Version: "1.22.1"}: {
+		{Path: "/usr/local/bin/cosign", Main: "github.com/sigstore/cosign/v3"}}}
+	e.src.content["sha256:d1"] = content
 	e.src.npm["trick77/radar@"+rev1] = []repofile.Package{{Name: "left-pad", Version: "1.3.0"},
 		{Name: "left-pad", Version: "1.1.0"}, {Name: "react", Version: "19.0.0"}}
 	e.reportOwn(t, "a", "x86_64", map[string]string{"sha256:d1": "1.0.0"})
@@ -226,6 +229,10 @@ func TestOwnImageScan(t *testing.T) {
 		case "golang.org/x/text":
 			if action != patch.ActionNoFix || fx.Reason(f) != patch.ReasonUnknown {
 				t.Errorf("x/text action = %s, reason %s; want nofix, unknown", action, fx.Reason(f))
+			}
+		case "stdlib": // only in a program copied from upstream
+			if fx.Patchable(f) || fx.Reason(f) != patch.ReasonUpstream || f.Upstream != "cosign" {
+				t.Errorf("stdlib patchable %v, reason %s, upstream %q", fx.Patchable(f), fx.Reason(f), f.Upstream)
 			}
 		}
 	}
@@ -917,8 +924,32 @@ func TestOwnImageCopies(t *testing.T) {
 	}
 }
 
+func TestUpstreamPrograms(t *testing.T) {
+	own := sbom.Program{Path: "/agent", Main: "github.com/Trick77/ship/agent"}
+	cosign := sbom.Program{Path: "/ko-app/cosign", Main: "github.com/sigstore/cosign/v3"}
+	compose := sbom.Program{Path: "/plugins/docker-compose", Main: "github.com/docker/compose/v5"}
+	for _, tt := range []struct {
+		name, pkg, repo string
+		programs        []sbom.Program
+		want            string
+	}{
+		{"upstream only", "stdlib", "trick77/ship", []sbom.Program{compose, cosign, cosign}, "cosign, docker-compose"},
+		{"own too", "stdlib", "trick77/ship", []sbom.Program{cosign, own}, ""},
+		{"the program itself", "github.com/sigstore/cosign/v3", "trick77/ship", []sbom.Program{cosign}, ""},
+		{"module without a host", "stdlib", "trick77/ship", []sbom.Program{{Path: "/server", Main: "backend"}}, ""},
+		{"main module unknown", "stdlib", "trick77/ship", []sbom.Program{cosign, {Path: "/odd"}}, ""},
+		{"binary unknown", "stdlib", "trick77/ship", []sbom.Program{cosign, {}}, ""},
+		{"repo unknown", "stdlib", "", []sbom.Program{cosign}, ""},
+		{"no program", "openssl", "trick77/ship", nil, ""},
+	} {
+		if got := upstreamPrograms(tt.pkg, tt.programs, tt.repo); got != tt.want {
+			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
 func TestBundledCopies(t *testing.T) {
-	got := sbomBundled([]sbom.Package{
+	got := sbomBundled(image(rev1, []sbom.Package{
 		{Ecosystem: "Debian:12", Name: "openssl", Version: "3.0.13-1~deb12u1"},
 		{Ecosystem: "Go", Name: "golang.org/x/net", Version: "v0.21.0"},
 		{Ecosystem: "Debian:12", Name: "openssl", Version: "3.0.11-1~deb12u2"},
@@ -926,7 +957,7 @@ func TestBundledCopies(t *testing.T) {
 		{Ecosystem: "Go", Name: "golang.org/x/net", Version: "v0.21.0"},
 		{Ecosystem: "Go", Name: "golang.org/x/net", Version: "v0.9.0"},
 		{Ecosystem: "PyPI", Name: "x", Version: "1"},
-	})
+	}...), "trick77/radar")
 	want := []store.Bundled{
 		{Component: "deb:openssl", Ecosystem: "Debian:12", Name: "openssl", Version: "3.0.11-1~deb12u2"},
 		{Component: "deb:openssl#2", Ecosystem: "Debian:12", Name: "openssl", Version: "3.0.13-1~deb12u1"},

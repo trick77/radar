@@ -279,23 +279,25 @@ func signalText(s mcpSignals) string {
 
 // mcpFinding is a finding in list_findings.
 type mcpFinding struct {
-	VulnID      string     `json:"vuln_id"`
-	Level       string     `json:"level"`
-	Action      string     `json:"action"`
-	ProductID   string     `json:"product_id"`
-	ProductName string     `json:"product_name"`
-	Repo        string     `json:"repo"`
-	Image       string     `json:"image"`
-	Component   string     `json:"component"`
-	Ecosystem   string     `json:"ecosystem"`
-	Package     string     `json:"package"`
-	Running     string     `json:"running"`
-	Version     string     `json:"version"`
-	FixedIn     string     `json:"fixed_in"`
-	Signals     mcpSignals `json:"signals"`
-	Triggers    []string   `json:"triggers"`
-	FirstSeen   string     `json:"first_seen"`
-	URL         string     `json:"url"`
+	VulnID      string `json:"vuln_id"`
+	Level       string `json:"level"`
+	Action      string `json:"action"`
+	ProductID   string `json:"product_id"`
+	ProductName string `json:"product_name"`
+	Repo        string `json:"repo"`
+	Image       string `json:"image"`
+	Component   string `json:"component"`
+	Ecosystem   string `json:"ecosystem"`
+	Package     string `json:"package"`
+	Running     string `json:"running"`
+	Version     string `json:"version"`
+	FixedIn     string `json:"fixed_in"`
+	// Upstream is the FindingRow's: the repo cannot raise the package itself.
+	Upstream  string     `json:"upstream,omitempty"`
+	Signals   mcpSignals `json:"signals"`
+	Triggers  []string   `json:"triggers"`
+	FirstSeen string     `json:"first_seen"`
+	URL       string     `json:"url"`
 	// AdvisorySummary is the advisory's one-line summary: third-party text, untrusted.
 	AdvisorySummary string `json:"advisory_summary"`
 }
@@ -400,9 +402,12 @@ func (a *api) mcpFindingOf(rd *reader, f store.Finding) (mcpFinding, error) {
 	return mcpFinding{VulnID: fr.VulnID, Level: fr.Level, Action: fr.Action, ProductID: fr.ProductID,
 		ProductName: fr.ProductName, Repo: p.Repo, Image: p.Image, Component: fr.Component, Ecosystem: fr.Ecosystem,
 		Package: fr.Package, Running: fr.Running, Version: fr.Version, FixedIn: fr.FixedIn,
-		Signals: mcpSignalsOf(fr.Signals), Triggers: fr.Triggers, FirstSeen: fr.FirstSeen, URL: a.vulnURL(fr.VulnID),
+		Upstream: fr.Upstream, Signals: mcpSignalsOf(fr.Signals), Triggers: fr.Triggers, FirstSeen: fr.FirstSeen, URL: a.vulnURL(fr.VulnID),
 		AdvisorySummary: mcpserver.OneLine(vi.vuln.Summary, summaryRunes)}, nil
 }
+
+// waitsFor is what a finding only in the programs upstream, copied ready-built, waits for: nothing in the repo fixes it.
+func waitsFor(upstream string) string { return ", waits for upstream's next build of " + upstream }
 
 // findingLines is a finding in list_findings' text: one line, and its advisory summary on a second.
 func findingLines(f mcpFinding) string {
@@ -422,6 +427,9 @@ func findingLines(f mcpFinding) string {
 		fmt.Fprintf(&b, ", fixed in %s", f.FixedIn)
 	} else {
 		b.WriteString(", no fix known")
+	}
+	if f.Upstream != "" {
+		b.WriteString(waitsFor(f.Upstream))
 	}
 	if s := signalText(f.Signals); s != "" {
 		b.WriteString("; " + s)
@@ -471,6 +479,7 @@ type mcpAffectedProduct struct {
 	Component string `json:"component"`
 	Version   string `json:"version"`
 	FixedIn   string `json:"fixed_in"`
+	Upstream  string `json:"upstream,omitempty"`
 	Action    string `json:"action"`
 	Muted     bool   `json:"muted"`
 }
@@ -568,11 +577,15 @@ func (a *api) mcpVulnOf(ctx context.Context, rd *reader, v store.Vuln) (mcpVuln,
 		if err != nil {
 			return mcpVuln{}, err
 		}
+		_, _, upstream, err := rd.noFix(f)
+		if err != nil {
+			return mcpVuln{}, err
+		}
 		p := rd.byID[f.ProductID]
 		_, muted := rd.mutes[f.ID]
 		d.Products = append(d.Products, mcpAffectedProduct{ProductID: f.ProductID, Name: p.Name, Repo: p.Repo,
 			Image: p.Image, Running: f.Running, Component: f.Component, Version: f.Version, FixedIn: f.FixedIn,
-			Action: action, Muted: muted})
+			Upstream: upstream, Action: action, Muted: muted})
 	}
 	return d, nil
 }
@@ -627,6 +640,9 @@ func vulnText(d mcpVuln) string {
 				p.Version)
 			if p.FixedIn != "" {
 				fmt.Fprintf(&b, ", fixed in %s", p.FixedIn)
+			}
+			if p.Upstream != "" {
+				b.WriteString(waitsFor(p.Upstream))
 			}
 			if p.Repo != "" {
 				fmt.Fprintf(&b, ", repo %s", p.Repo)

@@ -222,7 +222,7 @@ function shielding(p: ProductRow, f: NewestFinding): What {
         {p.running.length > 0 && ". "}
         {findingsStale(p)
           ? "The running version is being checked"
-          : `No release fixes it yet${why ? `: ${noFixWords(f.nofixReason, f.fixedIn, f.nofixRelease).sub}` : ""}`}
+          : `No release fixes it yet${why ? `: ${noFixWords(f.nofixReason, f.fixedIn, f.nofixRelease, f.upstream).sub}` : ""}`}
       </>
     ),
   };

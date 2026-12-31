@@ -536,6 +536,9 @@ func groupMessage(g []groupEntry, publicURL string) (title, body string) {
 func imageLine(in findingInput) string {
 	f := in.finding
 	fix := "no fix yet"
+	if in.reason == patch.ReasonUpstream {
+		fix = "waits for upstream (" + notify.Plain(f.Upstream, maxID) + ")"
+	}
 	switch {
 	case !in.noFix && f.FixedIn != "":
 		fix = notify.Plain(f.FixedIn, maxVersion)

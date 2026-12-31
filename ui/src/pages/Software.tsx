@@ -405,7 +405,12 @@ function Todo({
       </span>
     ));
   if (level === "nofix") {
-    const w = noFixWords(n?.nofixReason, n?.fixedIn ?? "", n?.nofixRelease);
+    const w = noFixWords(
+      n?.nofixReason,
+      n?.fixedIn ?? "",
+      n?.nofixRelease,
+      n?.upstream,
+    );
     return (
       <div className="todo">
         <div className="todo-act todo-quiet capitalize-first">{w.text}</div>
