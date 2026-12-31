@@ -227,20 +227,20 @@ func (s *Store) PruneBundled(ctx context.Context, productID string, running []st
 // PutImageScan stores sc, replacing the row of its product and digest.
 func (s *Store) PutImageScan(ctx context.Context, sc ImageScan) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO image_scan (product_id, digest, version, repo, revision, sbom_status,
-			sbom_at, sbom_error, npm_status, npm_at, npm_error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			sbom_at, sbom_error, sbom_stale, npm_status, npm_at, npm_error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (product_id, digest) DO UPDATE SET version = excluded.version, repo = excluded.repo,
 			revision = excluded.revision, sbom_status = excluded.sbom_status, sbom_at = excluded.sbom_at,
-			sbom_error = excluded.sbom_error, npm_status = excluded.npm_status, npm_at = excluded.npm_at,
+			sbom_error = excluded.sbom_error, sbom_stale = excluded.sbom_stale, npm_status = excluded.npm_status, npm_at = excluded.npm_at,
 			npm_error = excluded.npm_error`,
 		sc.ProductID, sc.Digest, sc.Version, sc.Repo, sc.Revision, sc.SBOMStatus, nullTimePtr(sc.SBOMAt), sc.SBOMError,
-		sc.NPMStatus, nullTimePtr(sc.NPMAt), sc.NPMError)
+		boolInt(sc.SBOMStale), sc.NPMStatus, nullTimePtr(sc.NPMAt), sc.NPMError)
 	return err
 }
 
 // ImageScans lists a product's image scans, or every product's for productID "", by product, version and digest.
 func (s *Store) ImageScans(ctx context.Context, productID string) ([]ImageScan, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT product_id, digest, version, repo, revision, sbom_status, sbom_at,
-		sbom_error, npm_status, npm_at, npm_error FROM image_scan WHERE ?1 = '' OR product_id = ?1
+		sbom_error, sbom_stale, npm_status, npm_at, npm_error FROM image_scan WHERE ?1 = '' OR product_id = ?1
 		ORDER BY product_id, version, digest`, productID)
 	if err != nil {
 		return nil, err
@@ -253,7 +253,7 @@ func (s *Store) ImageScans(ctx context.Context, productID string) ([]ImageScan, 
 			sbomAt, npm sql.NullInt64
 		)
 		if err := rows.Scan(&sc.ProductID, &sc.Digest, &sc.Version, &sc.Repo, &sc.Revision, &sc.SBOMStatus, &sbomAt,
-			&sc.SBOMError, &sc.NPMStatus, &npm, &sc.NPMError); err != nil {
+			&sc.SBOMError, &sc.SBOMStale, &sc.NPMStatus, &npm, &sc.NPMError); err != nil {
 			return nil, err
 		}
 		sc.SBOMAt, sc.NPMAt = ptrFromNull(sbomAt), ptrFromNull(npm)

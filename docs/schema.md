@@ -409,6 +409,7 @@ Go types:
 | `npm_status` | TEXT | no | `''` |  |
 | `npm_at` | INTEGER | yes |  |  |
 | `npm_error` | TEXT | no | `''` |  |
+| `sbom_stale` | INTEGER | no | `0` |  |
 
 Foreign keys:
 
@@ -1004,6 +1005,7 @@ erDiagram
         TEXT npm_status
         INTEGER npm_at
         TEXT npm_error
+        INTEGER sbom_stale
     }
     image_version {
         TEXT repository PK

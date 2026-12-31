@@ -176,6 +176,9 @@ func findingMessage(in findingInput, l links) (title, body string) {
 	case in.noFix && in.reason == patch.ReasonOlderLine:
 		rest = append(rest, "No newer stable release carries the fix (fixed in "+notify.Plain(f.FixedIn, maxVersion)+
 			" on an older line)")
+	case in.noFix && in.reason == patch.ReasonUpstream:
+		rest = append(rest, "Fixed in "+notify.Plain(f.FixedIn, maxVersion)+", waits for upstream's next build of "+
+			notify.Plain(f.Upstream, maxID))
 	case in.noFix && in.reason == patch.ReasonPrerelease:
 		rest = append(rest, "No stable release with the fix yet (fixed in "+notify.Plain(f.FixedIn, maxVersion)+")")
 	case in.noFix:

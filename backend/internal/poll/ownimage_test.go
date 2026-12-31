@@ -165,8 +165,10 @@ func (f *fake) counts() (inspected, npm, batches int) {
 func TestOwnImageScan(t *testing.T) {
 	e := newOwnEnv(t)
 	content := image(rev1, baseSBOM...)
-	content.Programs = map[sbom.Package][]sbom.Program{{Ecosystem: "Go", Name: "stdlib", Version: "1.22.1"}: {
-		{Path: "/usr/local/bin/cosign", Main: "github.com/sigstore/cosign/v3"}}}
+	content.Programs = map[sbom.Package][]sbom.Program{
+		{Ecosystem: "Go", Name: "stdlib", Version: "1.22.1"}: {
+			{Path: "/usr/local/bin/cosign", Main: "github.com/sigstore/cosign/v3"}},
+		{Ecosystem: "Go", Name: "golang.org/x/net", Version: "v0.22.0"}: {{Path: "/radar", Main: "github.com/trick77/radar"}}}
 	e.src.content["sha256:d1"] = content
 	e.src.npm["trick77/radar@"+rev1] = []repofile.Package{{Name: "left-pad", Version: "1.3.0"},
 		{Name: "left-pad", Version: "1.1.0"}, {Name: "react", Version: "19.0.0"}}
@@ -929,21 +931,97 @@ func TestUpstreamPrograms(t *testing.T) {
 	cosign := sbom.Program{Path: "/ko-app/cosign", Main: "github.com/sigstore/cosign/v3"}
 	compose := sbom.Program{Path: "/plugins/docker-compose", Main: "github.com/docker/compose/v5"}
 	for _, tt := range []struct {
-		name, pkg, repo string
-		programs        []sbom.Program
-		want            string
+		name, pkg, owner string
+		programs         []sbom.Program
+		want             string
 	}{
-		{"upstream only", "stdlib", "trick77/ship", []sbom.Program{compose, cosign, cosign}, "cosign, docker-compose"},
-		{"own too", "stdlib", "trick77/ship", []sbom.Program{cosign, own}, ""},
-		{"the program itself", "github.com/sigstore/cosign/v3", "trick77/ship", []sbom.Program{cosign}, ""},
-		{"module without a host", "stdlib", "trick77/ship", []sbom.Program{{Path: "/server", Main: "backend"}}, ""},
-		{"main module unknown", "stdlib", "trick77/ship", []sbom.Program{cosign, {Path: "/odd"}}, ""},
-		{"binary unknown", "stdlib", "trick77/ship", []sbom.Program{cosign, {}}, ""},
-		{"repo unknown", "stdlib", "", []sbom.Program{cosign}, ""},
-		{"no program", "openssl", "trick77/ship", nil, ""},
+		{"upstream only", "stdlib", "trick77", []sbom.Program{compose, cosign, cosign}, "cosign, docker-compose"},
+		{"own too", "stdlib", "trick77", []sbom.Program{cosign, own}, ""},
+		{"the program itself", "github.com/sigstore/cosign/v3", "trick77", []sbom.Program{cosign}, ""},
+		{"module without a host", "stdlib", "trick77", []sbom.Program{{Path: "/server", Main: "backend"}}, ""},
+		{"main module unknown", "stdlib", "trick77", []sbom.Program{cosign, {Path: "/odd"}}, ""},
+		{"binary unknown", "stdlib", "trick77", []sbom.Program{cosign, {}}, ""},
+		{"owner unknown", "stdlib", "", []sbom.Program{cosign}, ""},
+		{"no program", "openssl", "trick77", nil, ""},
 	} {
-		if got := upstreamPrograms(tt.pkg, tt.programs, tt.repo); got != tt.want {
+		if got := upstreamPrograms(tt.pkg, tt.programs, tt.owner); got != tt.want {
 			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
+// The own copy keeps the plain name whichever version is higher. Without a program of its own (a fork that keeps its
+// module path) an image has none from upstream either.
+func TestBundledUpstream(t *testing.T) {
+	std := func(v string) sbom.Package { return sbom.Package{Ecosystem: "Go", Name: "stdlib", Version: v} }
+	bundled := func(comp, v, upstream string) store.Bundled {
+		return store.Bundled{Component: comp, Ecosystem: "Go", Name: "stdlib", Version: v, Upstream: upstream}
+	}
+	cosign := []sbom.Program{{Path: "/cosign", Main: "github.com/sigstore/cosign/v3"}}
+	own := []sbom.Program{{Path: "/agent", Main: "github.com/trick77/ship/agent"}}
+	for _, tt := range []struct {
+		name     string
+		programs map[sbom.Package][]sbom.Program
+		want     []store.Bundled
+	}{
+		{"upstream older", map[sbom.Package][]sbom.Program{std("1.27.4"): cosign, std("1.27.5"): own},
+			[]store.Bundled{bundled("stdlib", "1.27.5", ""), bundled("stdlib#2", "1.27.4", "cosign")}},
+		{"upstream newer", map[sbom.Package][]sbom.Program{std("1.27.4"): own, std("1.27.5"): cosign},
+			[]store.Bundled{bundled("stdlib", "1.27.4", ""), bundled("stdlib#2", "1.27.5", "cosign")}},
+		{"no own program", map[sbom.Package][]sbom.Program{std("1.27.4"): cosign, std("1.27.5"): cosign},
+			[]store.Bundled{bundled("stdlib", "1.27.4", ""), bundled("stdlib#2", "1.27.5", "")}},
+	} {
+		c := ImageContent{Packages: []sbom.Package{std("1.27.4"), std("1.27.5")}, Programs: tt.programs}
+		if got := sbomBundled(c, "trick77/ship"); !slices.Equal(got, tt.want) {
+			t.Errorf("%s: %v\nwant %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// An SBOM read by an older version is read again in the slow pass. While the registry does not have the digest any
+// more its contents stay valid: a new vuln is still found.
+func TestOwnImageStaleSBOM(t *testing.T) {
+	e := newOwnEnv(t)
+	e.src.content["sha256:d1"] = image(rev1, baseSBOM...)
+	e.src.npmNoUI["trick77/radar@"+rev1] = true
+	e.reportOwn(t, "a", "amd64", map[string]string{"sha256:d1": "1.0.0"})
+	e.scan(t)
+	before := len(e.ownFindings(t))
+	sc := e.scans(t)[0]
+	sc.SBOMStale = true
+	if err := e.st.PutImageScan(ctx, sc); err != nil {
+		t.Fatal(err)
+	}
+
+	e.src.mu.Lock()
+	e.src.inspectErr["sha256:d1"] = errors.New("registry ghcr.io: trick77/radar: status 404")
+	e.src.bundled = append(e.src.bundled, bundledAdv("GO-2026-0009", source.SeverityCritical, goNet,
+		vercmp.Range{Fixed: "0.24.0"}))
+	e.src.mu.Unlock()
+	e.run(t, e.p.PassSlow)
+	e.run(t, e.p.PassFast)
+	if got := e.scans(t)[0]; got.SBOMStatus != scanOK || !got.SBOMStale {
+		t.Errorf("scan after a failed read = %+v", got)
+	}
+	if got := e.ownFindings(t); len(got) != before+1 {
+		t.Errorf("findings = %q, want the new vuln too", got)
+	}
+
+	content := image(rev1, baseSBOM...)
+	content.Programs = map[sbom.Package][]sbom.Program{
+		{Ecosystem: "Go", Name: "golang.org/x/net", Version: "v0.22.0"}: {{Path: "/cosign", Main: "github.com/sigstore/cosign/v3"}},
+		{Ecosystem: "Go", Name: "stdlib", Version: "1.22.1"}:            {{Path: "/radar", Main: "github.com/trick77/radar"}}}
+	e.src.mu.Lock()
+	delete(e.src.inspectErr, "sha256:d1")
+	e.src.content["sha256:d1"] = content
+	e.src.mu.Unlock()
+	e.run(t, e.p.PassSlow)
+	if got := e.scans(t)[0]; got.SBOMStatus != scanOK || got.SBOMStale {
+		t.Errorf("scan after the read = %+v", got)
+	}
+	for _, f := range e.findings(t, store.FindingQuery{ProductID: ownID}) {
+		if want := map[string]string{"golang.org/x/net": "cosign"}[f.Component]; f.Upstream != want {
+			t.Errorf("%s upstream = %q, want %q", f.Component, f.Upstream, want)
 		}
 	}
 }

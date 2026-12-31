@@ -215,6 +215,8 @@ type ImageScan struct {
 	SBOMStatus string
 	SBOMAt     *time.Time
 	SBOMError  string
+	// SBOMStale marks an SBOM read by an older version that kept less of it: valid, but to be read again.
+	SBOMStale bool
 	// NPMStatus is "ok", "none" (no lockfile) or "error", "" while not tried; NPMAt is the last attempt.
 	NPMStatus string
 	NPMAt     *time.Time
