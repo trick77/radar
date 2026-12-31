@@ -21,6 +21,7 @@ import (
 	"github.com/trick77/toolkit/notify"
 
 	"github.com/trick77/radar/internal/alert"
+	"github.com/trick77/radar/internal/composehook"
 	"github.com/trick77/radar/internal/config"
 	"github.com/trick77/radar/internal/enroll"
 	"github.com/trick77/radar/internal/hook"
@@ -286,6 +287,12 @@ func serve(log *slog.Logger) error {
 		rc = registry.New(nil, cfg.RegistryAuth, "radar/"+version.String()+" (+https://github.com/trick77/radar)")
 		rc.SetLogger(log.With("area", "registry"))
 	}
+	composeOpts := composehook.Options{Store: st, Hook: cfg.HookURL != "", PublicURL: cfg.PublicURL,
+		DropAfter: cfg.HostDropAfter, Log: log.With("area", "composehook")}
+	if rc != nil { // a nil *registry.Client in the interface would not be nil
+		composeOpts.Registry = rc
+	}
+	composeHooks := composehook.New(composeOpts)
 	var poller *poll.Poller
 	if cfg.Offline {
 		log.Info("offline: poller not started")
@@ -309,6 +316,9 @@ func serve(log *slog.Logger) error {
 			AfterPass: func(ctx context.Context) {
 				if err := alerter.Run(ctx); err != nil && ctx.Err() == nil {
 					log.Error("alerts", logging.Err(err))
+				}
+				if err := composeHooks.Run(ctx); err != nil && ctx.Err() == nil {
+					log.Error("compose hook", logging.Err(err))
 				}
 				if err := hooks.Run(ctx); err != nil && ctx.Err() == nil {
 					log.Error("hooks", logging.Err(err))
