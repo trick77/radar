@@ -171,7 +171,7 @@ func (s *Store) HostByToken(ctx context.Context, tokenHash []byte) (Host, bool, 
 // HostImages lists a host's images, or every host's for hostID 0, by host, socket and container.
 func (s *Store) HostImages(ctx context.Context, hostID int64) ([]HostImage, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT host_id, socket, container, runtime, image, digest, image_id,
-		version_label, product_id, version, version_env, version_source, last_seen FROM host_image
+		version_label, product_id, version, version_env, version_source, last_seen, compose_project FROM host_image
 		WHERE ? = 0 OR host_id = ? ORDER BY host_id, socket, container`, hostID, hostID)
 	if err != nil {
 		return nil, err
@@ -186,7 +186,8 @@ func (s *Store) HostImages(ctx context.Context, hostID int64) ([]HostImage, erro
 			lastSeen int64
 		)
 		if err := rows.Scan(&im.HostID, &im.Socket, &im.Container, &im.Runtime, &im.Image, &im.Digest, &im.ImageID,
-			&im.VersionLabel, &product, &im.Version, &env, &im.VersionSource, &lastSeen); err != nil {
+			&im.VersionLabel, &product, &im.Version, &env, &im.VersionSource, &lastSeen,
+			&im.ComposeProject); err != nil {
 			return nil, err
 		}
 		if im.VersionEnv, err = decodeEnv(env); err != nil {
@@ -340,16 +341,17 @@ func putImages(ctx context.Context, tx *sql.Tx, hostID int64, images []HostImage
 		// since the report was mapped: the report read the image_version table before the answer landed, and the
 		// resolver does not ask again for a digest it has answered. Both CASEs read the row as it was.
 		if _, err := tx.ExecContext(ctx, `INSERT INTO host_image (host_id, socket, container, runtime, image, digest,
-			image_id, version_label, product_id, version, version_env, version_source, last_seen)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			image_id, version_label, product_id, version, version_env, version_source, last_seen, compose_project)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (host_id, socket, container) DO UPDATE SET runtime = excluded.runtime, image = excluded.image,
 				digest = excluded.digest, image_id = excluded.image_id, version_label = excluded.version_label,
 				product_id = excluded.product_id, version_env = excluded.version_env, last_seen = excluded.last_seen,
+				compose_project = excluded.compose_project,
 				version = CASE WHEN `+keepDigestVersion+` THEN host_image.version ELSE excluded.version END,
 				version_source = CASE WHEN `+keepDigestVersion+` THEN host_image.version_source
 					ELSE excluded.version_source END`,
 			hostID, im.Socket, im.Container, im.Runtime, im.Image, im.Digest, im.ImageID, im.VersionLabel,
-			nullString(im.ProductID), im.Version, env, im.VersionSource, now.Unix()); err != nil {
+			nullString(im.ProductID), im.Version, env, im.VersionSource, now.Unix(), im.ComposeProject); err != nil {
 			return err
 		}
 		if err := putExtra(ctx, tx, hostID, im.Socket, im.Container, im.Extra); err != nil {
